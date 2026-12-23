@@ -9,7 +9,7 @@ MVNW       := ./mvnw -B
 NATIVE_IMG := $(if $(JAVA_HOME),$(JAVA_HOME)/bin/native-image,native-image)
 HAS_UI     := $(wildcard ui/package.json)
 
-.PHONY: help build test lint format server cli cli-native ui run-local clean
+.PHONY: help build test codegen lint format server cli cli-native ui run-local clean
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -23,6 +23,13 @@ test: ## Run all tests (unit and Spring context tests)
 	$(MVNW) verify
 ifneq ($(HAS_UI),)
 	cd ui && npm test -- --watch=false
+endif
+
+codegen: ## Export api/openapi.json from the server, then regenerate the Java models and the TypeScript client
+	$(MVNW) -q test -pl server -am -Dtest=OpenApiSnapshotTest -Dsurefire.failIfNoSpecifiedTests=false -Dtaskplan.openapi.update=true
+	$(MVNW) -q test -pl client -Dtest=ModelsAreCurrentTest -Dtaskplan.codegen.update=true
+ifneq ($(HAS_UI),)
+	cd ui && npm run codegen
 endif
 
 lint: ## Quality gate: formatting check plus compile with warnings as errors

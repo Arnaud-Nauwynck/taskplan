@@ -14,6 +14,7 @@ import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.TypeCatalog;
+import org.taskplan.server.openapi.OpenApiDocuments;
 import org.taskplan.server.store.file.FileResourceStore;
 import org.taskplan.server.watch.WatchHub;
 
@@ -59,6 +60,11 @@ class TaskplanConfiguration {
     @Bean
     Plans plans(ResourceStore store, TypeCatalog types) {
         return new Plans(store, types);
+    }
+
+    @Bean
+    OpenApiDocuments openApiDocuments(TypeCatalog types) {
+        return new OpenApiDocuments(types);
     }
 
     /** Removes expired resources every second (PRD-technical.md, Leases and expiry). Stopped with the context. */

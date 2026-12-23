@@ -140,6 +140,9 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 **OpenAPI and MCP**
 
 - OpenAPI document generated at runtime from built-in and registered types (one schema per type, generic paths instantiated per type).
+- `GET /openapi.json` serves OpenAPI 3.1 and changes, with its `ETag`, when a type is registered, changed or removed. New endpoints are added to `OpenApiGenerator`; a test compares the document with the served routes.
+- Names are stable, clients and tools are generated from them. Type `my-item` has `createMyItem`, `listMyItems`, `getMyItem`, `replaceMyItem`, `patchMyItem`, `deleteMyItem`; the fixed operations are `createPlan`, `getPlan`, `deletePlan`, `watchTypes`, `serverInfo`, `openapiDocument`. A watch is the list operation with `watch=true`, as OpenAPI allows one operation per path and method.
+- Schemas per type: `MyItem` (system and body fields), `MyItem_Body` (the registered schema), `MyItem_Create`, `MyItem_Replace`, `MyItem_List`, `MyItem_Event`; shared ones are `Api_*`. The merged schemas leave out whole-object rules such as `oneOf`; `MyItem_Body` has them all.
 - MCP server in-process (Spring AI MCP, Streamable HTTP at `/mcp`); tools generated from the same operation list; on type registration, emit `notifications/tools/list_changed`.
 - Same authentication filter chain for REST, watch and MCP.
 

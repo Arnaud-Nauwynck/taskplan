@@ -8,6 +8,9 @@
     "start": "ng serve",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",
+    "codegen": "node scripts/generate-api.mjs",
+    "codegen:check": "node scripts/generate-api.mjs --check",
+    "pretest": "npm run codegen:check",
     "test": "ng test --watch=false",
     "lint": "eslint ."
   },

@@ -1,0 +1,1886 @@
+{
+  "openapi" : "3.1.0",
+  "info" : {
+    "title" : "taskplan API",
+    "version" : "v1",
+    "description" : "Create, get, list, replace, merge-patch, delete and watch JSON resources identified by type, plan and id. The document is generated from the registered types."
+  },
+  "servers" : [
+    {
+      "url" : "/api/v1"
+    }
+  ],
+  "paths" : {
+    "/info" : {
+      "get" : {
+        "operationId" : "serverInfo",
+        "summary" : "Server facts",
+        "tags" : [
+          "server"
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "Version, timezone, current day and revision",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Api_ServerInfo"
+                }
+              }
+            }
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/openapi.json" : {
+      "get" : {
+        "operationId" : "openapiDocument",
+        "summary" : "This document, for the current types",
+        "tags" : [
+          "server"
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "An OpenAPI 3.1 document",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/plans" : {
+      "post" : {
+        "operationId" : "createPlan",
+        "summary" : "Create a plan under an existing parent plan",
+        "tags" : [
+          "plan"
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Plan_Create"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "The created resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "Location" : {
+                "description" : "Path of the resource.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/plans/{plan}" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Plan"
+        }
+      ],
+      "get" : {
+        "operationId" : "getPlan",
+        "summary" : "Get a plan",
+        "tags" : [
+          "plan"
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "delete" : {
+        "operationId" : "deletePlan",
+        "summary" : "Delete an empty plan; returns its last state",
+        "tags" : [
+          "plan"
+        ],
+        "parameters" : [
+          {
+            "name" : "cascade",
+            "in" : "query",
+            "description" : "Also delete the contents. Needs the admin role.",
+            "schema" : {
+              "type" : "boolean",
+              "default" : false
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/watch" : {
+      "get" : {
+        "operationId" : "watchTypes",
+        "summary" : "Watch several types across every plan",
+        "tags" : [
+          "server"
+        ],
+        "parameters" : [
+          {
+            "name" : "types",
+            "in" : "query",
+            "required" : true,
+            "description" : "Comma-separated type names; plan is one of them.",
+            "style" : "form",
+            "explode" : false,
+            "schema" : {
+              "type" : "array",
+              "minItems" : 1,
+              "items" : {
+                "type" : "string"
+              }
+            }
+          },
+          {
+            "$ref" : "#/components/parameters/LabelSelector"
+          },
+          {
+            "$ref" : "#/components/parameters/SinceVersion"
+          },
+          {
+            "$ref" : "#/components/parameters/TimeoutSeconds"
+          },
+          {
+            "$ref" : "#/components/parameters/LastEventId"
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The event stream",
+            "content" : {
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Api_AnyEvent",
+                  "description" : "One line of the stream."
+                }
+              },
+              "text/event-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "description" : "Frames with id (the revision), event (the kind) and data (a Api_AnyEvent)."
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "410" : {
+            "$ref" : "#/components/responses/Gone"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/plans/{plan}/task" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Plan"
+        }
+      ],
+      "post" : {
+        "operationId" : "createTask",
+        "summary" : "Create a task",
+        "tags" : [
+          "task"
+        ],
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Task_Create"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "The created resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "Location" : {
+                "description" : "Path of the resource.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "get" : {
+        "operationId" : "listTasks",
+        "summary" : "List or watch the resources of type task",
+        "tags" : [
+          "task"
+        ],
+        "description" : "Returns one page. With watch=true it is an event stream instead: sinceVersion and timeoutSeconds apply, and sort, limit and continue are ignored. To follow a list, watch from the version it returned.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/LabelSelector"
+          },
+          {
+            "name" : "fieldSelector",
+            "in" : "query",
+            "description" : "Comma-separated requirements on fields, e.g. id=x. Fields: blockedBy, createdBy, createdTime, expireTime, id, parent, plan, priority, status, type, updatedBy, updatedTime, version, workspace.",
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "sort",
+            "in" : "query",
+            "description" : "Comma-separated fields, - for descending; createdTime by default. Fields: createdBy, createdTime, expireTime, id, parent, plan, priority, status, type, updatedBy, updatedTime, version, workspace.",
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "$ref" : "#/components/parameters/Limit"
+          },
+          {
+            "$ref" : "#/components/parameters/Continue"
+          },
+          {
+            "$ref" : "#/components/parameters/Watch"
+          },
+          {
+            "$ref" : "#/components/parameters/SinceVersion"
+          },
+          {
+            "$ref" : "#/components/parameters/TimeoutSeconds"
+          },
+          {
+            "$ref" : "#/components/parameters/LastEventId"
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "One page, or the event stream when watch=true",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Task_List"
+                }
+              },
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Task_Event",
+                  "description" : "One line of the stream."
+                }
+              },
+              "text/event-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "description" : "Frames with id (the revision), event (the kind) and data (a Task_Event)."
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "410" : {
+            "$ref" : "#/components/responses/Gone"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/plans/{plan}/task/{id}" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Plan"
+        },
+        {
+          "$ref" : "#/components/parameters/Id"
+        }
+      ],
+      "get" : {
+        "operationId" : "getTask",
+        "summary" : "Get a task of the plan or one of its ancestors",
+        "tags" : [
+          "task"
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "put" : {
+        "operationId" : "replaceTask",
+        "summary" : "Replace a task",
+        "tags" : [
+          "task"
+        ],
+        "description" : "Needs the expected version, in If-Match or in the version member; both must agree if sent.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Task_Replace"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "patch" : {
+        "operationId" : "patchTask",
+        "summary" : "Change some fields of a task",
+        "tags" : [
+          "task"
+        ],
+        "description" : "JSON merge-patch (RFC 7396): null removes a field, arrays are replaced whole. Without If-Match it applies to the latest version. The result must be a valid Task.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/merge-patch+json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Api_MergePatch"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "delete" : {
+        "operationId" : "deleteTask",
+        "summary" : "Delete a task; returns its last state",
+        "tags" : [
+          "task"
+        ],
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/plans/root/type" : {
+      "post" : {
+        "operationId" : "createType",
+        "summary" : "Create a type",
+        "tags" : [
+          "type"
+        ],
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Type_Create"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "The created resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "Location" : {
+                "description" : "Path of the resource.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Type"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "get" : {
+        "operationId" : "listTypes",
+        "summary" : "List or watch the resources of type type",
+        "tags" : [
+          "type"
+        ],
+        "description" : "Returns one page. With watch=true it is an event stream instead: sinceVersion and timeoutSeconds apply, and sort, limit and continue are ignored. To follow a list, watch from the version it returned.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/LabelSelector"
+          },
+          {
+            "name" : "fieldSelector",
+            "in" : "query",
+            "description" : "Comma-separated requirements on fields, e.g. id=x. Fields: createdBy, createdTime, expireTime, id, idStrategy, plan, scope, type, updatedBy, updatedTime, version.",
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "sort",
+            "in" : "query",
+            "description" : "Comma-separated fields, - for descending; createdTime by default. Fields: createdBy, createdTime, expireTime, id, idStrategy, plan, scope, type, updatedBy, updatedTime, version.",
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "$ref" : "#/components/parameters/Limit"
+          },
+          {
+            "$ref" : "#/components/parameters/Continue"
+          },
+          {
+            "$ref" : "#/components/parameters/Watch"
+          },
+          {
+            "$ref" : "#/components/parameters/SinceVersion"
+          },
+          {
+            "$ref" : "#/components/parameters/TimeoutSeconds"
+          },
+          {
+            "$ref" : "#/components/parameters/LastEventId"
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "One page, or the event stream when watch=true",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Type_List"
+                }
+              },
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Type_Event",
+                  "description" : "One line of the stream."
+                }
+              },
+              "text/event-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "description" : "Frames with id (the revision), event (the kind) and data (a Type_Event)."
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "410" : {
+            "$ref" : "#/components/responses/Gone"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/plans/root/type/{id}" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Id"
+        }
+      ],
+      "get" : {
+        "operationId" : "getType",
+        "summary" : "Get a type of the plan or one of its ancestors",
+        "tags" : [
+          "type"
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Type"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "put" : {
+        "operationId" : "replaceType",
+        "summary" : "Replace a type",
+        "tags" : [
+          "type"
+        ],
+        "description" : "Needs the expected version, in If-Match or in the version member; both must agree if sent.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Type_Replace"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Type"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "patch" : {
+        "operationId" : "patchType",
+        "summary" : "Change some fields of a type",
+        "tags" : [
+          "type"
+        ],
+        "description" : "JSON merge-patch (RFC 7396): null removes a field, arrays are replaced whole. Without If-Match it applies to the latest version. The result must be a valid Type.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/merge-patch+json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Api_MergePatch"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Type"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "delete" : {
+        "operationId" : "deleteType",
+        "summary" : "Delete a type; returns its last state",
+        "tags" : [
+          "type"
+        ],
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Type"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components" : {
+    "schemas" : {
+      "Api_Resource" : {
+        "type" : "object",
+        "description" : "A resource of any type: the system fields, plus the body fields of its type.",
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          },
+          "plan" : {
+            "type" : "string",
+            "description" : "Dotted path of the owning plan."
+          },
+          "id" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the last write."
+          },
+          "createdTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdBy" : {
+            "type" : "string"
+          },
+          "updatedBy" : {
+            "type" : "string"
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        },
+        "required" : [
+          "type",
+          "plan",
+          "id",
+          "version",
+          "createdTime",
+          "updatedTime",
+          "createdBy",
+          "updatedBy"
+        ]
+      },
+      "Api_Resource_Change" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string",
+            "enum" : [
+              "ADDED",
+              "MODIFIED",
+              "DELETED"
+            ]
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the change: resume from it."
+          },
+          "object" : {
+            "$ref" : "#/components/schemas/Api_Resource",
+            "description" : "State after the change; the last state for DELETED."
+          }
+        },
+        "required" : [
+          "event",
+          "version",
+          "object"
+        ]
+      },
+      "Api_AnyEvent" : {
+        "description" : "One event of a watch. Ignore events of an unknown kind.",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/Api_Resource_Change"
+          },
+          {
+            "$ref" : "#/components/schemas/Api_Bookmark"
+          },
+          {
+            "$ref" : "#/components/schemas/Api_WatchError"
+          }
+        ]
+      },
+      "Api_Bookmark" : {
+        "type" : "object",
+        "description" : "Everything up to version was delivered: resume from it.",
+        "properties" : {
+          "event" : {
+            "type" : "string",
+            "const" : "BOOKMARK"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [
+          "event",
+          "version"
+        ]
+      },
+      "Api_WatchError" : {
+        "type" : "object",
+        "description" : "The watch cannot be resumed: list again. The stream ends after it.",
+        "properties" : {
+          "event" : {
+            "type" : "string",
+            "const" : "ERROR"
+          },
+          "error" : {
+            "type" : "object",
+            "properties" : {
+              "code" : {
+                "type" : "string"
+              },
+              "status" : {
+                "type" : "integer"
+              },
+              "title" : {
+                "type" : "string"
+              },
+              "detail" : {
+                "type" : "string"
+              }
+            },
+            "required" : [
+              "code",
+              "status",
+              "title",
+              "detail"
+            ]
+          }
+        },
+        "required" : [
+          "event",
+          "error"
+        ]
+      },
+      "Api_MergePatch" : {
+        "type" : "object",
+        "description" : "The fields to change: body fields, labels and expireTime."
+      },
+      "Api_ServerInfo" : {
+        "type" : "object",
+        "properties" : {
+          "version" : {
+            "type" : "string",
+            "description" : "Server build version."
+          },
+          "apiVersions" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "timezone" : {
+            "type" : "string",
+            "description" : "IANA timezone of day ids."
+          },
+          "today" : {
+            "type" : "string",
+            "format" : "date",
+            "description" : "The server's current day in that timezone."
+          },
+          "revision" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the last write."
+          }
+        },
+        "required" : [
+          "version",
+          "apiVersions",
+          "timezone",
+          "today",
+          "revision"
+        ]
+      },
+      "Api_Problem" : {
+        "type" : "object",
+        "description" : "An error (RFC 9457). Some codes add members of their own.",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "format" : "uri-reference"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "integer"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "instance" : {
+            "type" : "string",
+            "format" : "uri-reference"
+          },
+          "code" : {
+            "type" : "string",
+            "description" : "Stable error code to switch on. New codes may be added.",
+            "examples" : [
+              "not_found",
+              "unknown_type",
+              "inherited_object",
+              "plan_not_empty",
+              "already_exists",
+              "type_in_use",
+              "builtin_type",
+              "version_conflict",
+              "invalid",
+              "invalid_type",
+              "schema_violation",
+              "cycle",
+              "idempotency_mismatch",
+              "invalid_reference",
+              "unauthorized",
+              "forbidden",
+              "compacted",
+              "admission_denied",
+              "too_many_requests",
+              "internal"
+            ]
+          },
+          "errors" : {
+            "type" : "array",
+            "description" : "The offending places of the request body.",
+            "items" : {
+              "type" : "object",
+              "properties" : {
+                "pointer" : {
+                  "type" : "string",
+                  "description" : "JSON pointer."
+                },
+                "message" : {
+                  "type" : "string"
+                }
+              },
+              "required" : [
+                "pointer",
+                "message"
+              ]
+            }
+          },
+          "resourceKey" : {
+            "type" : "string",
+            "description" : "type/plan/id concerned."
+          }
+        },
+        "required" : [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      },
+      "Plan_Body" : {
+        "type" : "object"
+      },
+      "Plan" : {
+        "type" : "object",
+        "description" : "A plan: a container of resources. Its id is its dotted path.",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "const" : "plan"
+          },
+          "plan" : {
+            "type" : "string",
+            "description" : "Dotted path of the owning plan."
+          },
+          "id" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the last write."
+          },
+          "createdTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdBy" : {
+            "type" : "string"
+          },
+          "updatedBy" : {
+            "type" : "string"
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        },
+        "required" : [
+          "type",
+          "plan",
+          "id",
+          "version",
+          "createdTime",
+          "updatedTime",
+          "createdBy",
+          "updatedBy"
+        ]
+      },
+      "Plan_Create" : {
+        "type" : "object",
+        "description" : "Input to create it. Plan_Body has the full rules of the body.",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "description" : "The id."
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        },
+        "required" : [
+          "id"
+        ]
+      },
+      "Task_Body" : {
+        "type" : "object"
+      },
+      "Task" : {
+        "type" : "object",
+        "description" : "A resource of type task.",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "const" : "task"
+          },
+          "plan" : {
+            "type" : "string",
+            "description" : "Dotted path of the owning plan."
+          },
+          "id" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the last write."
+          },
+          "createdTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdBy" : {
+            "type" : "string"
+          },
+          "updatedBy" : {
+            "type" : "string"
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        },
+        "required" : [
+          "type",
+          "plan",
+          "id",
+          "version",
+          "createdTime",
+          "updatedTime",
+          "createdBy",
+          "updatedBy"
+        ]
+      },
+      "Task_Create" : {
+        "type" : "object",
+        "description" : "Input to create it. Task_Body has the full rules of the body.",
+        "properties" : {
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        }
+      },
+      "Task_Replace" : {
+        "type" : "object",
+        "description" : "The whole new state; fields left out are removed. Task_Body has the full rules of the body.",
+        "properties" : {
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "The version to replace, when If-Match is not sent."
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        }
+      },
+      "Task_List" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Task"
+            }
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the list: watch from it to follow later changes."
+          },
+          "continue" : {
+            "type" : [
+              "string",
+              "null"
+            ],
+            "description" : "Token of the next page, null on the last one."
+          }
+        },
+        "required" : [
+          "items",
+          "version",
+          "continue"
+        ]
+      },
+      "Task_Change" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string",
+            "enum" : [
+              "ADDED",
+              "MODIFIED",
+              "DELETED"
+            ]
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the change: resume from it."
+          },
+          "object" : {
+            "$ref" : "#/components/schemas/Task",
+            "description" : "State after the change; the last state for DELETED."
+          }
+        },
+        "required" : [
+          "event",
+          "version",
+          "object"
+        ]
+      },
+      "Task_Event" : {
+        "description" : "One event of a watch. Ignore events of an unknown kind.",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/Task_Change"
+          },
+          {
+            "$ref" : "#/components/schemas/Api_Bookmark"
+          },
+          {
+            "$ref" : "#/components/schemas/Api_WatchError"
+          }
+        ]
+      },
+      "Type_Body" : {
+        "type" : "object"
+      },
+      "Type" : {
+        "type" : "object",
+        "description" : "A resource of type type.",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "const" : "type"
+          },
+          "plan" : {
+            "type" : "string",
+            "description" : "Dotted path of the owning plan."
+          },
+          "id" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the last write."
+          },
+          "createdTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdBy" : {
+            "type" : "string"
+          },
+          "updatedBy" : {
+            "type" : "string"
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        },
+        "required" : [
+          "type",
+          "plan",
+          "id",
+          "version",
+          "createdTime",
+          "updatedTime",
+          "createdBy",
+          "updatedBy"
+        ]
+      },
+      "Type_Create" : {
+        "type" : "object",
+        "description" : "Input to create it. Type_Body has the full rules of the body.",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "description" : "The id."
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        },
+        "required" : [
+          "id"
+        ]
+      },
+      "Type_Replace" : {
+        "type" : "object",
+        "description" : "The whole new state; fields left out are removed. Type_Body has the full rules of the body.",
+        "properties" : {
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "The version to replace, when If-Match is not sent."
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          }
+        }
+      },
+      "Type_List" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Type"
+            }
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the list: watch from it to follow later changes."
+          },
+          "continue" : {
+            "type" : [
+              "string",
+              "null"
+            ],
+            "description" : "Token of the next page, null on the last one."
+          }
+        },
+        "required" : [
+          "items",
+          "version",
+          "continue"
+        ]
+      },
+      "Type_Change" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string",
+            "enum" : [
+              "ADDED",
+              "MODIFIED",
+              "DELETED"
+            ]
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the change: resume from it."
+          },
+          "object" : {
+            "$ref" : "#/components/schemas/Type",
+            "description" : "State after the change; the last state for DELETED."
+          }
+        },
+        "required" : [
+          "event",
+          "version",
+          "object"
+        ]
+      },
+      "Type_Event" : {
+        "description" : "One event of a watch. Ignore events of an unknown kind.",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/Type_Change"
+          },
+          {
+            "$ref" : "#/components/schemas/Api_Bookmark"
+          },
+          {
+            "$ref" : "#/components/schemas/Api_WatchError"
+          }
+        ]
+      }
+    },
+    "parameters" : {
+      "Plan" : {
+        "name" : "plan",
+        "in" : "path",
+        "description" : "Dotted path of the plan, e.g. a.b.",
+        "required" : true,
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "Id" : {
+        "name" : "id",
+        "in" : "path",
+        "description" : "Id of the resource.",
+        "required" : true,
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "IfMatch" : {
+        "name" : "If-Match",
+        "in" : "header",
+        "description" : "Expected version, quoted as in ETag.",
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "IdempotencyKey" : {
+        "name" : "Idempotency-Key",
+        "in" : "header",
+        "description" : "Makes a retry safe: the same key and body return the first result.",
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "Inherit" : {
+        "name" : "inherit",
+        "in" : "query",
+        "description" : "Include the resources of the ancestor plans.",
+        "schema" : {
+          "type" : "boolean",
+          "default" : true
+        }
+      },
+      "LabelSelector" : {
+        "name" : "labelSelector",
+        "in" : "query",
+        "description" : "Comma-separated requirements on labels, e.g. ready=true.",
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "Limit" : {
+        "name" : "limit",
+        "in" : "query",
+        "description" : "Page size.",
+        "schema" : {
+          "type" : "integer",
+          "minimum" : 1,
+          "maximum" : 500,
+          "default" : 100
+        }
+      },
+      "Continue" : {
+        "name" : "continue",
+        "in" : "query",
+        "description" : "The continue token of the previous page, with the same other parameters.",
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "Watch" : {
+        "name" : "watch",
+        "in" : "query",
+        "description" : "Stream changes instead of listing: NDJSON, or SSE with Accept: text/event-stream.",
+        "schema" : {
+          "type" : "boolean",
+          "default" : false
+        }
+      },
+      "SinceVersion" : {
+        "name" : "sinceVersion",
+        "in" : "query",
+        "description" : "Watch the changes after this revision; new changes only when absent.",
+        "schema" : {
+          "type" : "integer",
+          "format" : "int64",
+          "minimum" : 0
+        }
+      },
+      "TimeoutSeconds" : {
+        "name" : "timeoutSeconds",
+        "in" : "query",
+        "description" : "End the stream after this time; the server may end it earlier.",
+        "schema" : {
+          "type" : "integer",
+          "format" : "int64",
+          "minimum" : 1
+        }
+      },
+      "LastEventId" : {
+        "name" : "Last-Event-ID",
+        "in" : "header",
+        "description" : "Resume a watch after this revision; wins over sinceVersion. Sent by SSE clients.",
+        "schema" : {
+          "type" : "integer",
+          "format" : "int64",
+          "minimum" : 0
+        }
+      }
+    },
+    "responses" : {
+      "BadRequest" : {
+        "description" : "The request is malformed.",
+        "content" : {
+          "application/problem+json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/Api_Problem"
+            }
+          }
+        }
+      },
+      "Forbidden" : {
+        "description" : "Not allowed.",
+        "content" : {
+          "application/problem+json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/Api_Problem"
+            }
+          }
+        }
+      },
+      "NotFound" : {
+        "description" : "The plan, type or resource does not exist.",
+        "content" : {
+          "application/problem+json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/Api_Problem"
+            }
+          }
+        }
+      },
+      "Conflict" : {
+        "description" : "The request conflicts with the current state, e.g. another version.",
+        "content" : {
+          "application/problem+json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/Api_Problem"
+            }
+          }
+        }
+      },
+      "Gone" : {
+        "description" : "The revision is no longer available: list again.",
+        "content" : {
+          "application/problem+json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/Api_Problem"
+            }
+          }
+        }
+      },
+      "Unprocessable" : {
+        "description" : "The request is well-formed but breaks a rule of the type.",
+        "content" : {
+          "application/problem+json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/Api_Problem"
+            }
+          }
+        }
+      },
+      "Error" : {
+        "description" : "Any other error.",
+        "content" : {
+          "application/problem+json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/Api_Problem"
+            }
+          }
+        }
+      }
+    }
+  }
+}

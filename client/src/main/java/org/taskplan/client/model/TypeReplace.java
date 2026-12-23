@@ -1,0 +1,25 @@
+// Generated from api/openapi.json by `make codegen`. Do not edit.
+package org.taskplan.client.model;
+
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** The whole new state; fields left out are removed. Type_Body has the full rules of the body. */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record TypeReplace(
+        Long version,
+        Map<String, String> labels,
+        Instant expireTime,
+        @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {
+
+    public TypeReplace {
+        additionalProperties = additionalProperties == null
+                ? Map.of()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(additionalProperties));
+    }
+}
