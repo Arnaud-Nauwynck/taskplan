@@ -17,6 +17,7 @@ import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import org.taskplan.server.core.ApiException;
+import org.taskplan.server.core.ApiExceptions.TooManyRequestsException;
 import org.taskplan.server.core.ErrorCode;
 
 /**
@@ -39,6 +40,12 @@ public class ProblemAdvice extends ResponseEntityExceptionHandler {
     @ExceptionHandler(ApiException.class)
     protected ResponseEntity<Object> handleApi(ApiException ex, WebRequest request) {
         ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatusCode.valueOf(ex.status()), ex.getMessage());
+        HttpHeaders headers = new HttpHeaders();
+        if (ex instanceof TooManyRequestsException throttled && throttled.retryAfter() != null) {
+            headers.set(
+                    HttpHeaders.RETRY_AFTER,
+                    String.valueOf(throttled.retryAfter().toSeconds()));
+        }
         body.setTitle(ex.code().title());
         body.setProperty("code", ex.code().code());
         if (!ex.errors().isEmpty()) {
@@ -51,14 +58,14 @@ public class ProblemAdvice extends ResponseEntityExceptionHandler {
             body.setProperty("resourceKey", ex.resourceKey());
         }
         ex.properties().forEach(body::setProperty);
-        return handleExceptionInternal(ex, body, new HttpHeaders(), HttpStatusCode.valueOf(ex.status()), request);
+        return handleExceptionInternal(ex, body, headers, HttpStatusCode.valueOf(ex.status()), request);
     }
 
     @ExceptionHandler(Exception.class)
     protected ResponseEntity<Object> handleUnexpected(Exception ex, WebRequest request) {
         if (ex instanceof ErrorResponse response) {
             return handleExceptionInternal(
-                    ex, response.getBody(), new HttpHeaders(), response.getStatusCode(), request);
+                    ex, response.getBody(), response.getHeaders(), response.getStatusCode(), request);
         }
         LOG.error("Unhandled error while serving {}", request.getDescription(false), ex);
         ProblemDetail body =

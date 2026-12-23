@@ -56,16 +56,45 @@ public record WatchFilter(
         return new WatchFilter(type, Set.of(), false, null, null, null);
     }
 
-    /** True when the event passes the filter. */
-    public boolean matches(Event event) {
+    /**
+     * The event this watch delivers for {@code event}, or {@code null} when it sees nothing of it. The result differs from
+     * {@code event} only for a label selector transition (PRD.md, Watch semantics):
+     *
+     * <ul>
+     *   <li>a MODIFIED that stops matching becomes a DELETED with the same object (its new state) and version;
+     *   <li>a MODIFIED that starts matching becomes an ADDED;
+     *   <li>a MODIFIED matching before and after stays MODIFIED, not matching either way is dropped;
+     *   <li>any other event is delivered as is when its object matches now.
+     * </ul>
+     *
+     * A MODIFIED without its previous labels is judged on the new state alone, as before transitions were tracked.
+     */
+    public Event deliver(Event event) {
         if (!types.contains(event.key().type())) {
-            return false;
+            return null;
         }
         if (!plans.isEmpty()
                 && plans.stream().noneMatch(p -> inScope(p, event.key().plan()))) {
-            return false;
+            return null;
         }
-        return labels.matches(event.object().labels()) && fields.matches(event.object()) && access.test(event);
+        if (!fields.matches(event.object())) {
+            return null;
+        }
+        Event out = event;
+        boolean matchesNow = labels.matches(event.object().labels());
+        if (event.type() == Event.EventType.MODIFIED && event.previousLabels() != null) {
+            boolean matchedBefore = labels.matches(event.previousLabels());
+            if (matchedBefore && !matchesNow) {
+                out = new Event(Event.EventType.DELETED, event.key(), event.version(), event.object());
+            } else if (!matchedBefore && matchesNow) {
+                out = new Event(Event.EventType.ADDED, event.key(), event.version(), event.object());
+            } else if (!matchedBefore) {
+                return null;
+            }
+        } else if (!matchesNow) {
+            return null;
+        }
+        return access.test(out) ? out : null;
     }
 
     private boolean inScope(String plan, String candidate) {

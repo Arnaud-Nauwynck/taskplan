@@ -1,0 +1,53 @@
+{
+  "id": "admission-hook",
+  "idStrategy": "name",
+  "scope": "plan",
+  "builtin": true,
+  "indexedFields": ["mode", "failurePolicy"],
+  "printerColumns": [
+    { "name": "NAME", "jsonPath": "$.id", "type": "string" },
+    { "name": "MODE", "jsonPath": "$.mode", "type": "string" },
+    { "name": "FAILURE_POLICY", "jsonPath": "$.failurePolicy", "type": "string" },
+    { "name": "PLAN", "jsonPath": "$.plan", "type": "string" }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["mode", "match", "failurePolicy"],
+    "properties": {
+      "mode": { "enum": ["mutating", "validating"] },
+      "match": {
+        "type": "object",
+        "required": ["types"],
+        "additionalProperties": false,
+        "properties": {
+          "types": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "verbs": {
+            "type": "array",
+            "items": { "enum": ["create", "update", "patch", "delete"] }
+          },
+          "labelSelector": { "type": "string" }
+        }
+      },
+      "expression": { "type": "string" },
+      "webhook": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "url": { "type": "string" },
+          "caBundle": { "type": "string" },
+          "timeout": { "type": "string" }
+        }
+      },
+      "builtin": { "type": "string" },
+      "message": { "type": "string" },
+      "order": { "type": "integer" },
+      "failurePolicy": { "enum": ["fail", "ignore"] }
+    },
+    "oneOf": [
+      { "required": ["expression"] },
+      { "required": ["webhook"] },
+      { "required": ["builtin"] }
+    ]
+  }
+}

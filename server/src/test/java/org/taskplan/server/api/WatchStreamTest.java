@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -44,7 +45,8 @@ class WatchStreamTest {
     private static String run(WatchHub hub, WatchSubscription subscription, WatchStream.Format format)
             throws Exception {
         MockHttpServletResponse response = new MockHttpServletResponse();
-        new WatchStream(hub, Duration.ofSeconds(20)).run(subscription, 0, format, Duration.ofMinutes(1), response);
+        new WatchStream(hub, Duration.ofSeconds(20))
+                .run(subscription, 0, List.of(), format, Duration.ofMinutes(1), response);
         return response.getContentAsString();
     }
 

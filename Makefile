@@ -9,10 +9,33 @@ MVNW       := ./mvnw -B
 NATIVE_IMG := $(if $(JAVA_HOME),$(JAVA_HOME)/bin/native-image,native-image)
 HAS_UI     := $(wildcard ui/package.json)
 
-.PHONY: help build test codegen lint format server cli cli-native ui run-local clean
+# Release packaging (cli-release). The version comes from the root pom; the host platform names the archive.
+VERSION    := $(shell sed -n '0,/<version>/s:.*<version>\([^<]*\)</version>.*:\1:p' pom.xml)
+DIST_DIR   := dist
+HOST_OS    := $(shell case "$$(uname -s)" in (Linux) echo linux;; (Darwin) echo macos;; (MINGW*|MSYS*|CYGWIN*) echo windows;; (*) uname -s | tr '[:upper:]' '[:lower:]';; esac)
+HOST_ARCH  := $(shell case "$$(uname -m)" in (x86_64|amd64) echo amd64;; (aarch64|arm64) echo arm64;; (*) uname -m;; esac)
+ifeq ($(HOST_OS),windows)
+EXE_EXT    := .exe
+ARCHIVE_EXT := zip
+else
+EXE_EXT    :=
+ARCHIVE_EXT := tar.gz
+endif
+# Linux release binaries are linked statically against musl when a musl toolchain is present (GraalVM --libc=musl).
+ifeq ($(HOST_OS),linux)
+ifneq ($(shell command -v musl-gcc 2>/dev/null),)
+NATIVE_PROFILES := native,native-musl
+endif
+endif
+NATIVE_PROFILES ?= native
+ARCHIVE    := taskplan_$(VERSION)_$(HOST_OS)_$(HOST_ARCH).$(ARCHIVE_EXT)
+PORTABLE_JAR := taskplan_$(VERSION)_portable.jar
+CHECKSUMS  := taskplan_$(VERSION)_checksums.txt
+
+.PHONY: help build test test-e2e codegen lint format server cli cli-native cli-release ui image run-local clean
 
 help: ## List targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
 build: ## Build everything (UI, server jar, CLI) without running tests
 	@$(MAKE) --no-print-directory ui
@@ -31,6 +54,15 @@ codegen: ## Export api/openapi.json from the server, then regenerate the Java mo
 ifneq ($(HAS_UI),)
 	cd ui && npm run codegen
 endif
+
+# CLI golden tests against a real server (cli/src/test/java/org/taskplan/cli/e2e). The native executable is tested when
+# cli/bin/taskplan is one (see cli-native), else the portable jar. UPDATE_GOLDENS=1 rewrites cli/src/test/testdata/golden.
+CLI_UNDER_TEST = $(shell if [ -f cli/bin/taskplan ] && [ "$$(head -c 2 cli/bin/taskplan | od -An -tx1 | tr -d ' ')" != 2321 ]; then echo $(abspath cli/bin/taskplan); fi)
+
+test-e2e: ## CLI golden tests: builds the server jar, runs the CLI against a real server (UPDATE_GOLDENS=1 to regenerate)
+	$(MVNW) -q package -pl server -am -DskipTests
+	$(MVNW) verify -Pe2e -pl cli -am -Dtaskplan.server.jar=$(abspath server/target/taskplan-server.jar) \
+	  $(if $(CLI_UNDER_TEST),-Dtaskplan.cli.binary=$(CLI_UNDER_TEST)) $(if $(UPDATE_GOLDENS),-Dgolden.update=true)
 
 lint: ## Quality gate: formatting check plus compile with warnings as errors
 	$(MVNW) -q spotless:check
@@ -54,6 +86,22 @@ cli-native: ## Build the native executable cli/target/taskplan (needs GraalVM fo
 	$(MVNW) -q package -Pnative -pl cli -am -DskipTests
 	mkdir -p cli/bin && cp -f cli/target/taskplan cli/bin/taskplan
 
+cli-release: ## Release artifacts in dist/: host-platform native archive, portable jar, checksums (needs GraalVM native-image)
+	@if [ -z "$$(command -v $(NATIVE_IMG) 2>/dev/null)" ] && [ -z "$$(command -v native-image 2>/dev/null)" ]; then \
+	  echo "cli-release: GraalVM native-image not found (set JAVA_HOME to GraalVM for JDK 25); see the build matrix in README.md" >&2; exit 1; fi
+	$(MVNW) -q package $(addprefix -P,$(NATIVE_PROFILES)) -pl cli -am -DskipTests
+	rm -rf $(DIST_DIR) && mkdir -p $(DIST_DIR)/stage
+	cp -f cli/target/taskplan$(EXE_EXT) $(DIST_DIR)/stage/taskplan$(EXE_EXT)
+ifeq ($(ARCHIVE_EXT),zip)
+	cd $(DIST_DIR)/stage && zip -q ../$(ARCHIVE) taskplan$(EXE_EXT)
+else
+	tar -C $(DIST_DIR)/stage -czf $(DIST_DIR)/$(ARCHIVE) taskplan$(EXE_EXT)
+endif
+	cp -f cli/target/taskplan.jar $(DIST_DIR)/$(PORTABLE_JAR)
+	rm -rf $(DIST_DIR)/stage
+	cd $(DIST_DIR) && if command -v sha256sum >/dev/null 2>&1; then sha256sum $(ARCHIVE) $(PORTABLE_JAR); else shasum -a 256 $(ARCHIVE) $(PORTABLE_JAR); fi > $(CHECKSUMS)
+	@echo "cli-release: $(DIST_DIR)/$(ARCHIVE), $(DIST_DIR)/$(PORTABLE_JAR), $(DIST_DIR)/$(CHECKSUMS)"
+
 .PHONY: cli-launcher
 cli-launcher:
 	@mkdir -p cli/bin
@@ -73,6 +121,15 @@ endif
 else
 	@echo "ui/ not created yet: skipping"
 endif
+
+# OCI image of the server (server/docker/Dockerfile). Engine: docker if present, else podman; override with CONTAINER_ENGINE=.
+# Built locally only (no push: no registry configured). Tag defaults to taskplan-server:<version>.
+CONTAINER_ENGINE ?= $(if $(shell command -v docker 2>/dev/null),docker,podman)
+IMAGE            ?= taskplan-server:$(VERSION)
+
+image: server ## Build the server OCI image taskplan-server:<version> (needs docker or podman; no push)
+	$(CONTAINER_ENGINE) build $(if $(filter podman,$(CONTAINER_ENGINE)),--format docker) -f server/docker/Dockerfile -t $(IMAGE) server/target
+	@echo "image: $(IMAGE)"
 
 run-local: server ## Run the server locally on :8080 with the file backend in .taskplan-data/
 	$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java) -jar server/target/taskplan-server.jar --taskplan.data-dir=.taskplan-data

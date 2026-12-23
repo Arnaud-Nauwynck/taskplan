@@ -1,0 +1,18 @@
+{
+  "step" : "create-release",
+  "exit" : 0,
+  "stdout" : {
+    "type" : "task",
+    "plan" : "golden",
+    "id" : "<id-5>",
+    "version" : "<version>",
+    "createdTime" : "<time>",
+    "updatedTime" : "<time>",
+    "createdBy" : "user:admin",
+    "updatedBy" : "<principal>",
+    "title" : "Release notes",
+    "spec" : "",
+    "blockedBy" : [ "<id-4>" ],
+    "status" : "unstarted"
+  }
+}

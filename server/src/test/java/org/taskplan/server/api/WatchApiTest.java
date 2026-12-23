@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.taskplan.server.TestDataDir;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.watch.WatchHub;
 import tools.jackson.databind.JsonNode;
@@ -95,7 +96,8 @@ class WatchApiTest extends HttpApiTest {
     }
 
     private Stream open(String path, String accept, String... headers) throws IOException, InterruptedException {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Authorization", "Bearer " + TestDataDir.ADMIN_TOKEN);
         if (accept != null) {
             request.header("Accept", accept);
         }
@@ -227,6 +229,43 @@ class WatchApiTest extends HttpApiTest {
     }
 
     @Test
+    void labelSelectorTransitionReachesTheStreamAsDeleted() throws Exception {
+        create(plan, "w-item", plan + "-t", ",\"labels\":{\"k\":\"v\"}");
+        String since = "&sinceVersion=" + store.currentRevision();
+        try (Stream stream = open(items(plan) + "?watch=true&labelSelector=k%3Dv" + since, null)) {
+            send("PATCH", items(plan) + "/" + plan + "-t", PATCH_TYPE, null, "{\"labels\":{\"k\":\"w\"}}");
+            JsonNode event = stream.change();
+            assertThat(event.get("event").stringValue()).isEqualTo("DELETED");
+            assertThat(id(event)).isEqualTo(plan + "-t");
+            assertThat(event.get("object").get("labels").get("k").stringValue()).isEqualTo("w");
+        }
+    }
+
+    @Test
+    void sendInitialEventsListsTheCurrentStateThenLiveEvents() throws Exception {
+        create(plan, "w-item", plan + "-a", ",\"status\":\"open\"");
+        create(plan, "w-item", plan + "-b", ",\"status\":\"done\"");
+        long listed = store.currentRevision();
+        try (Stream stream =
+                open(items(plan) + "?watch=true&sendInitialEvents=true&fieldSelector=status%3Dopen", null)) {
+            JsonNode initial = stream.change();
+            assertThat(initial.get("event").stringValue()).isEqualTo("ADDED");
+            assertThat(id(initial)).isEqualTo(plan + "-a");
+            JsonNode bookmark = JSON.readTree(stream.lines().readLine());
+            assertThat(bookmark.get("event").stringValue()).isEqualTo("BOOKMARK");
+            assertThat(bookmark.get("version").longValue()).isEqualTo(listed);
+
+            long live = create(plan, "w-item", plan + "-c", ",\"status\":\"open\"");
+            JsonNode event = stream.change();
+            assertThat(id(event)).isEqualTo(plan + "-c");
+            assertThat(event.get("version").longValue()).isEqualTo(live);
+        }
+        assertThat(send("GET", items(plan) + "?watch=true&sendInitialEvents=true&sinceVersion=0", null, null, null)
+                        .statusCode())
+                .isEqualTo(400);
+    }
+
+    @Test
     void crossPlanWatchFollowsSeveralTypesInEveryPlan() throws Exception {
         long since = store.currentRevision();
         String other = plan + "x";
@@ -282,14 +321,17 @@ class WatchApiTest extends HttpApiTest {
 
     @Test
     void aDisconnectedClientIsUnsubscribed() throws Exception {
+        // the built-in operators hold their own informer watches, so count against the subscribers before this client
+        int before = hub.subscriberCount();
         try (Stream stream = open(items(plan) + "?watch=true", null)) {
             stream.lines().readLine();
-            assertThat(hub.subscriberCount()).isPositive();
+            assertThat(hub.subscriberCount()).isGreaterThan(before);
         }
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (hub.subscriberCount() > 0 && System.nanoTime() < deadline) {
+        while (hub.subscriberCount() > before && System.nanoTime() < deadline) {
             Thread.sleep(50);
         }
-        assertThat(hub.subscriberCount()).isZero();
+        // the operators' informers may reconnect in between, so the count may sit below the baseline, not above it
+        assertThat(hub.subscriberCount()).isLessThanOrEqualTo(before);
     }
 }

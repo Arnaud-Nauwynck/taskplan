@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.taskplan.server.TestDataDir;
 import org.taskplan.server.watch.WatchHub;
 
 /**
@@ -44,7 +45,8 @@ class WatchLoadTest extends HttpApiTest {
         try {
             long heapBefore = usedHeap();
             int threadsBefore = ManagementFactory.getThreadMXBean().getThreadCount();
-            byte[] request = "GET /api/v1/plans/load/load-item?watch=true HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            byte[] request = ("GET /api/v1/plans/load/load-item?watch=true HTTP/1.1\r\nHost: localhost\r\n"
+                            + "Authorization: Bearer " + TestDataDir.ADMIN_TOKEN + "\r\n\r\n")
                     .getBytes(StandardCharsets.US_ASCII);
             for (int i = 0; i < WATCHES; i++) {
                 Socket socket = new Socket("localhost", port);

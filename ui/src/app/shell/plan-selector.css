@@ -1,0 +1,72 @@
+.selector {
+  position: relative;
+}
+
+.toggle {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid #4a5878;
+  border-radius: 4px;
+  background: #2b3857;
+  color: #fff;
+  cursor: pointer;
+}
+
+.panel {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  z-index: 10;
+  width: 18rem;
+  padding: 0.5rem 0;
+  border: 1px solid #d8dde8;
+  border-radius: 4px;
+  background: #fff;
+  color: #1d2330;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 15%);
+}
+
+.tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 20rem;
+  overflow-y: auto;
+}
+
+.tree button {
+  display: block;
+  width: 100%;
+  padding: 0.3rem 0.5rem;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree button:hover {
+  background: #e6ebf5;
+}
+
+.tree button.current {
+  font-weight: 600;
+}
+
+.add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.5rem;
+  border-top: 1px solid #d8dde8;
+}
+
+.add input {
+  flex: 1;
+  min-width: 0;
+}
+
+.error {
+  flex-basis: 100%;
+  margin: 0;
+  color: #b42318;
+  font-size: 0.85rem;
+}

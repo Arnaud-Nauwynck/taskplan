@@ -1,6 +1,7 @@
 package org.taskplan.server.core;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -25,6 +26,10 @@ import tools.jackson.databind.node.ObjectNode;
  * @param labels client-settable labels; never null
  * @param expireTime optional expiry in server time, or null
  * @param body every top-level field that is not a system field; the node is copied on construction and on access
+ * @param ownerReferences objects that own this one (client-settable); never null, empty when none
+ * @param finalizers names that block the removal of a deleting object until their owner removes them (client-settable);
+ *     never null, empty when none
+ * @param deletionTime server time of the delete that found finalizers, or null; set by the server only
  */
 public record Resource(
         String type,
@@ -37,11 +42,21 @@ public record Resource(
         String updatedBy,
         Map<String, String> labels,
         Instant expireTime,
-        ObjectNode body) {
+        ObjectNode body,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
+        Instant deletionTime) {
 
-    /** Field names owned by the server. Clients may not send them in a body. {@code labels} and {@code expireTime} are client-settable. */
-    public static final Set<String> SERVER_FIELDS =
-            Set.of("type", "plan", "id", "version", "createdTime", "updatedTime", "createdBy", "updatedBy");
+    /**
+     * Finalizer that the garbage collector puts on an owner deleted with {@code propagation=orphan}: it removes the owner
+     * from its dependents' {@code ownerReferences}, then removes this finalizer.
+     */
+    public static final String ORPHAN_FINALIZER = "gc.taskplan/orphan";
+
+    /** Field names owned by the server. Clients may not send them in a body. {@code labels}, {@code expireTime},
+     * {@code ownerReferences} and {@code finalizers} are client-settable. */
+    public static final Set<String> SERVER_FIELDS = Set.of(
+            "type", "plan", "id", "version", "createdTime", "updatedTime", "createdBy", "updatedBy", "deletionTime");
 
     /** All system field names, including the client-settable ones. */
     public static final Set<String> SYSTEM_FIELDS = Set.of(
@@ -54,7 +69,40 @@ public record Resource(
             "createdBy",
             "updatedBy",
             "labels",
-            "expireTime");
+            "expireTime",
+            "ownerReferences",
+            "finalizers",
+            "deletionTime");
+
+    /** A resource without owners, finalizers or a deletion time. */
+    public Resource(
+            String type,
+            String plan,
+            String id,
+            long version,
+            Instant createdTime,
+            Instant updatedTime,
+            String createdBy,
+            String updatedBy,
+            Map<String, String> labels,
+            Instant expireTime,
+            ObjectNode body) {
+        this(
+                type,
+                plan,
+                id,
+                version,
+                createdTime,
+                updatedTime,
+                createdBy,
+                updatedBy,
+                labels,
+                expireTime,
+                body,
+                List.of(),
+                List.of(),
+                null);
+    }
 
     public Resource {
         ResourceNames.checkType(type);
@@ -75,12 +123,47 @@ public record Resource(
             }
         }
         body = body.deepCopy();
+        ownerReferences = ownerReferences == null ? List.of() : List.copyOf(ownerReferences);
+        finalizers = finalizers == null ? List.of() : checkFinalizers(finalizers);
+        if (ownerReferences.stream().distinct().count() != ownerReferences.size()) {
+            throw new ResourceValidationException("ownerReferences must not repeat an owner");
+        }
     }
 
     /** A copy of this resource with {@code version} replaced (used by stores when they assign revisions). */
     public Resource withVersion(long newVersion) {
         return new Resource(
-                type, plan, id, newVersion, createdTime, updatedTime, createdBy, updatedBy, labels, expireTime, body);
+                type,
+                plan,
+                id,
+                newVersion,
+                createdTime,
+                updatedTime,
+                createdBy,
+                updatedBy,
+                labels,
+                expireTime,
+                body,
+                ownerReferences,
+                finalizers,
+                deletionTime);
+    }
+
+    /** True once a delete has been accepted while finalizers were present: the object is waiting for them to go. */
+    public boolean isDeleting() {
+        return deletionTime != null;
+    }
+
+    private static List<String> checkFinalizers(List<String> names) {
+        for (String name : names) {
+            if (name == null || name.isBlank()) {
+                throw new ResourceValidationException("finalizers must be non-blank strings");
+            }
+        }
+        if (names.stream().distinct().count() != names.size()) {
+            throw new ResourceValidationException("finalizers must not repeat a name");
+        }
+        return List.copyOf(names);
     }
 
     @Override

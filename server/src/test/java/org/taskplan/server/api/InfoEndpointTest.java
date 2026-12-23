@@ -38,6 +38,7 @@ class InfoEndpointTest {
     void infoReportsTimezoneTodayAndRevision() {
         http.get()
                 .uri("/api/v1/info")
+                .headers(headers -> headers.setBearerAuth(TestDataDir.ADMIN_TOKEN))
                 .exchange()
                 .expectStatus()
                 .isOk()
@@ -52,6 +53,20 @@ class InfoEndpointTest {
                 .isNotEmpty()
                 .jsonPath("$.today")
                 .isEqualTo(LocalDate.now(ZoneOffset.UTC).toString());
+    }
+
+    @Test
+    void oidcClientIsAbsentWithoutAnIssuer() {
+        http.get().uri("/api/v1/oidc").exchange().expectStatus().isNotFound();
+        http.get()
+                .uri("/api/v1/info")
+                .headers(headers -> headers.setBearerAuth(TestDataDir.ADMIN_TOKEN))
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.oidc")
+                .doesNotExist();
     }
 
     @Test

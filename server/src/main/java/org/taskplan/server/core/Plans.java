@@ -94,8 +94,8 @@ public final class Plans {
                         type + "/" + plan + "/" + id);
             }
         }
-        boolean inSubPlan = store.list(new ListQuery(type, Set.of(plan), true, null, null, 0, null)).items().stream()
-                .anyMatch(resource -> resource.id().equals(id));
+        boolean inSubPlan =
+                store.withId(type, id).stream().anyMatch(resource -> PlanPath.isAncestorOrSelf(plan, resource.plan()));
         if (inSubPlan) {
             throw new AlreadyExistsException(
                     "id '" + id + "' of type '" + type + "' is already used in a sub-plan of '" + plan + "'",
@@ -112,6 +112,37 @@ public final class Plans {
         requireExists(plan);
         Set<String> scope = inherit ? Set.copyOf(PlanPath.ancestorsOrSelf(plan)) : Set.of(plan);
         return store.list(query.withPlans(scope));
+    }
+
+    /**
+     * One page of {@code query} within {@code plan} and all its sub-plans (the plan's own objects and those of every
+     * descendant). Used by operators that must see the whole plan tree.
+     *
+     * @throws NotFoundException when the plan does not exist
+     */
+    public ListResult listSubtree(ListQuery query, String plan) {
+        requireExists(plan);
+        return store.list(new ListQuery(
+                query.type(),
+                Set.of(plan),
+                true,
+                query.labelSelector(),
+                query.fieldSelector(),
+                query.sort(),
+                query.limit(),
+                query.continueToken(),
+                query.textSearch()));
+    }
+
+    /**
+     * One page of {@code query} in every plan of the server: the query's plan set must be empty. Used by operators that index
+     * every top-level plan tree (each top-level plan is isolated, so a subtree list of {@code root} does not reach them).
+     */
+    public ListResult listEveryPlan(ListQuery query) {
+        if (!query.plans().isEmpty()) {
+            throw new IllegalArgumentException("listEveryPlan takes a query without plans");
+        }
+        return store.list(query);
     }
 
     /** True when the plan still has sub-plans or resources of any served type. */

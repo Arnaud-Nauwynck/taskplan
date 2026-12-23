@@ -1,0 +1,27 @@
+{
+  "ref": "refs/heads/feature/hello",
+  "before": "1111111111111111111111111111111111111111",
+  "after": "2222222222222222222222222222222222222222",
+  "repository": {
+    "full_name": "octo/hello",
+    "default_branch": "main"
+  },
+  "commits": [
+    {
+      "id": "2222222222222222222222222222222222222222",
+      "url": "https://github.com/octo/hello/commit/2222222222222222222222222222222222222222",
+      "message": "Add hello route\n\nTaskplan: 2026-12-19:123",
+      "added": ["server/Hello.java"],
+      "modified": [],
+      "removed": []
+    },
+    {
+      "id": "3333333333333333333333333333333333333333",
+      "url": "https://github.com/octo/hello/commit/3333333333333333333333333333333333333333",
+      "message": "Fix typo in readme",
+      "added": [],
+      "modified": ["README.md"],
+      "removed": []
+    }
+  ]
+}

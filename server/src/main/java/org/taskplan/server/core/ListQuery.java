@@ -19,6 +19,7 @@ import org.taskplan.server.core.Selectors.SortKey;
  * @param sort sort keys; empty means the default order, {@code createdTime} ascending. Ties are broken by plan and id.
  * @param limit maximum items per page, or 0 for no limit
  * @param continueToken opaque token from a previous page, or null for the first page
+ * @param textSearch the full-text condition ({@code q=}); {@link TextSearch#NONE} for none
  */
 public record ListQuery(
         String type,
@@ -28,7 +29,8 @@ public record ListQuery(
         FieldSelector fieldSelector,
         List<SortKey> sort,
         int limit,
-        String continueToken) {
+        String continueToken,
+        TextSearch textSearch) {
 
     /** Sort order when a query names none. */
     public static final List<SortKey> DEFAULT_SORT = List.of(new SortKey("createdTime", false));
@@ -39,9 +41,23 @@ public record ListQuery(
         labelSelector = labelSelector == null ? LabelSelector.NONE : labelSelector;
         fieldSelector = fieldSelector == null ? FieldSelector.NONE : fieldSelector;
         sort = sort == null ? List.of() : List.copyOf(sort);
+        textSearch = textSearch == null ? TextSearch.NONE : textSearch;
         if (limit < 0) {
             throw new IllegalArgumentException("limit must be non-negative");
         }
+    }
+
+    /** A query without a full-text condition. */
+    public ListQuery(
+            String type,
+            Set<String> plans,
+            boolean includeSubPlans,
+            LabelSelector labelSelector,
+            FieldSelector fieldSelector,
+            List<SortKey> sort,
+            int limit,
+            String continueToken) {
+        this(type, plans, includeSubPlans, labelSelector, fieldSelector, sort, limit, continueToken, TextSearch.NONE);
     }
 
     /** A query with equality selectors given as maps and no sort; the form used before selectors existed. */
@@ -71,7 +87,8 @@ public record ListQuery(
 
     /** The same query restricted to {@code scope} plans. */
     public ListQuery withPlans(Set<String> scope) {
-        return new ListQuery(type, scope, includeSubPlans, labelSelector, fieldSelector, sort, limit, continueToken);
+        return new ListQuery(
+                type, scope, includeSubPlans, labelSelector, fieldSelector, sort, limit, continueToken, textSearch);
     }
 
     /**
@@ -89,6 +106,8 @@ public record ListQuery(
                 + "|fields="
                 + fieldSelector.canonical()
                 + "|sort="
-                + (sort.isEmpty() ? DEFAULT_SORT : sort);
+                + (sort.isEmpty() ? DEFAULT_SORT : sort)
+                + "|"
+                + textSearch.canonical();
     }
 }

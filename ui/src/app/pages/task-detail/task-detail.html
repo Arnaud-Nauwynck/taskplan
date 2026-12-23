@@ -1,0 +1,268 @@
+@if (task(); as task) {
+  <header class="detail-header">
+    @if (editingTitle()) {
+      <form class="title-form" (submit)="$event.preventDefault(); saveTitle(task)">
+        <input name="title" aria-label="Title" [value]="titleDraft()" (input)="setDraft(titleDraft, $event)" />
+        <button type="submit" [disabled]="titleDraft().trim() === ''">Save</button>
+        <button type="button" (click)="editingTitle.set(false)">Cancel</button>
+      </form>
+    } @else {
+      <h1>
+        {{ task.title }}
+        <button type="button" class="link-button" (click)="startEditTitle(task)">edit</button>
+      </h1>
+    }
+    <p class="meta">
+      <code>{{ task.id }}</code>
+      <span class="connection" [attr.data-status]="connection()">{{ connection() }}</span>
+    </p>
+    <div class="fields">
+      <label>
+        Status
+        <select name="status" (change)="setStatus(task, $any($event.target).value)">
+          @for (status of statuses; track status) {
+            <option [value]="status" [selected]="statusOf(task) === status">{{ status }}</option>
+          }
+        </select>
+      </label>
+      @if (task.priority !== undefined) {
+        <span class="field">priority <strong>P{{ task.priority }}</strong></span>
+      }
+      @if (task.kind) {
+        <span class="field">kind <strong>{{ task.kind }}</strong></span>
+      }
+      @if (task.size !== undefined) {
+        <span class="field">size <strong>{{ task.size }}</strong></span>
+      }
+      @if (task.closeReason) {
+        <span class="field">closed as <strong>{{ task.closeReason }}</strong></span>
+      }
+      @for (label of task.labels | keyvalue; track label.key) {
+        <span class="label">{{ label.key }}={{ label.value }}</span>
+      }
+    </div>
+    @if (actionError(); as message) {
+      <p class="error" role="alert">{{ message }}</p>
+    }
+  </header>
+
+  <section class="panel" aria-labelledby="spec-title">
+    <h2 id="spec-title">Spec</h2>
+    <div class="markdown" (click)="onTaskLinkClick($event)" [innerHTML]="specHtml()"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="claim-title">
+    <h2 id="claim-title">Claim</h2>
+    @if (claim(); as claim) {
+      <p>
+        Held by <strong>{{ claim.holder ?? 'unknown' }}</strong>
+        @if (claim.agent) {
+          (agent <code>{{ claim.agent }}</code>)
+        }
+        @if (claim.remaining !== null) {
+          <span class="expiry">expires in {{ claim.remaining }}</span>
+        } @else {
+          <span class="expiry">no expiry</span>
+        }
+      </p>
+    } @else {
+      <p class="muted">Not claimed.</p>
+    }
+  </section>
+
+  <section class="panel" aria-labelledby="outputs-title">
+    <h2 id="outputs-title">Outputs</h2>
+    @if (task.outputSummary) {
+      <div class="markdown" (click)="onTaskLinkClick($event)" [innerHTML]="summaryHtml()"></div>
+    } @else {
+      <p class="muted">No summary yet.</p>
+    }
+    @if (task.outputFiles?.length) {
+      <h3>Files</h3>
+      <ul>
+        @for (file of task.outputFiles; track file) {
+          <li><code>{{ file }}</code></li>
+        }
+      </ul>
+    }
+    @if (task.outputRefs?.length) {
+      <h3>References</h3>
+      <ul>
+        @for (ref of task.outputRefs; track ref.ref) {
+          <li>{{ ref.kind }}: <code>{{ ref.ref }}</code></li>
+        }
+      </ul>
+    }
+  </section>
+
+  <section class="panel" aria-labelledby="deps-title" (click)="onTaskLinkClick($event)">
+    <h2 id="deps-title">Dependencies</h2>
+    @if (task.parent) {
+      <p>
+        Parent:
+        <a [href]="linkTo(task.parent)" [attr.data-task]="task.parent">{{ task.parent }}</a>
+      </p>
+    }
+    <h3>Blocked by</h3>
+    @if (blockers().length === 0) {
+      <p class="muted">Nothing blocks this task.</p>
+    } @else {
+      <ul class="links">
+        @for (blocker of blockers(); track blocker.id) {
+          <li>
+            <a [href]="linkTo(blocker.id)" [attr.data-task]="blocker.id">{{ blocker.id }}</a>
+            @if (blocker.known) {
+              <span class="status" [attr.data-status]="blocker.status">{{ blocker.status }}</span>
+              {{ blocker.title }}
+            } @else {
+              <span class="muted">not in this plan</span>
+            }
+            <button type="button" (click)="removeBlocker(task, blocker.id)" [attr.aria-label]="'Remove blocker ' + blocker.id">remove</button>
+          </li>
+        }
+      </ul>
+    }
+    <form class="inline-form" (submit)="$event.preventDefault(); addBlocker(task)">
+      <label>
+        Add blocker (task id)
+        <input name="blocker" [value]="blockerDraft()" (input)="setDraft(blockerDraft, $event)" />
+      </label>
+      <button type="submit">Add</button>
+      @if (blockerError(); as message) {
+        <span class="error" role="alert">{{ message }}</span>
+      }
+    </form>
+    <h3>Blocks</h3>
+    @if (dependants().length === 0) {
+      <p class="muted">No task waits for this one.</p>
+    } @else {
+      <ul class="links">
+        @for (dependant of dependants(); track dependant.id) {
+          <li>
+            <a [href]="linkTo(dependant.id)" [attr.data-task]="dependant.id">{{ dependant.id }}</a>
+            <span class="status" [attr.data-status]="dependant.status">{{ dependant.status }}</span>
+            {{ dependant.title }}
+          </li>
+        }
+      </ul>
+    }
+    @if (children().length > 0) {
+      <h3>Children</h3>
+      <ul class="links">
+        @for (child of children(); track child.id) {
+          <li>
+            <a [href]="linkTo(child.id)" [attr.data-task]="child.id">{{ child.id }}</a>
+            <span class="status" [attr.data-status]="child.status">{{ child.status }}</span>
+            {{ child.title }}
+          </li>
+        }
+      </ul>
+    }
+  </section>
+
+  <section class="panel" aria-labelledby="comments-title">
+    <h2 id="comments-title">Comments</h2>
+    @for (comment of notes().comments; track comment.id) {
+      <article class="note" [attr.data-comment]="comment.id">
+        <header>
+          <strong>{{ comment.createdBy }}</strong>
+          <time [attr.datetime]="comment.createdTime">{{ comment.createdTime | date: 'short' }}</time>
+          @if (comment.updatedTime !== comment.createdTime) {
+            <span class="muted">edited</span>
+          }
+          @if (canEdit(comment) && editingNote() !== comment.id) {
+            <button type="button" class="link-button" (click)="startEditNote(comment)">edit</button>
+          }
+        </header>
+        @if (editingNote() === comment.id) {
+          <form (submit)="$event.preventDefault(); saveNote(comment)">
+            <textarea rows="3" aria-label="Comment body" [value]="editDraft()" (input)="setDraft(editDraft, $event)"></textarea>
+            <button type="submit">Save</button>
+            <button type="button" (click)="editingNote.set(null)">Cancel</button>
+          </form>
+        } @else {
+          <div class="markdown" (click)="onTaskLinkClick($event)" [innerHTML]="markdownOf(comment.body)"></div>
+        }
+      </article>
+    } @empty {
+      <p class="muted">No comments yet.</p>
+    }
+    <form class="note-form" (submit)="$event.preventDefault(); addNote(task, 'comment')">
+      <label>
+        New comment (Markdown)
+        <textarea name="comment" rows="3" [value]="noteDraft()" (input)="setDraft(noteDraft, $event)"></textarea>
+      </label>
+      <button type="submit" [disabled]="noteDraft().trim() === ''">Comment</button>
+    </form>
+  </section>
+
+  <section class="panel" aria-labelledby="context-title">
+    <h2 id="context-title">Context</h2>
+    @for (entry of notes().context; track entry.id) {
+      <article class="note context" [attr.data-context]="entry.id">
+        <header>
+          <strong>{{ entry.createdBy }}</strong>
+          <time [attr.datetime]="entry.createdTime">{{ entry.createdTime | date: 'short' }}</time>
+        </header>
+        <div class="markdown" (click)="onTaskLinkClick($event)" [innerHTML]="markdownOf(entry.body)"></div>
+      </article>
+    } @empty {
+      <p class="muted">No appended context.</p>
+    }
+    <form class="note-form" (submit)="$event.preventDefault(); addNote(task, 'context')">
+      <label>
+        Append context (Markdown)
+        <textarea name="context" rows="2" [value]="contextDraft()" (input)="setDraft(contextDraft, $event)"></textarea>
+      </label>
+      <button type="submit" [disabled]="contextDraft().trim() === ''">Append</button>
+    </form>
+  </section>
+
+  <section class="panel" aria-labelledby="runs-title">
+    <h2 id="runs-title">Taskruns</h2>
+    @if (runs().length === 0) {
+      <p class="muted">No taskruns.</p>
+    } @else {
+      <table>
+        <thead>
+          <tr><th>id</th><th>phase</th><th>executor</th><th>agent</th><th>started</th></tr>
+        </thead>
+        <tbody>
+          @for (run of runs(); track run.id) {
+            <tr [attr.data-taskrun]="run.id">
+              <td><code>{{ run.id }}</code></td>
+              <td>{{ run.phase }}</td>
+              <td>{{ run.executor }}</td>
+              <td>{{ run.agent ?? '' }}</td>
+              <td>{{ run.startTime ?? '' }}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    }
+  </section>
+
+  <section class="panel" aria-labelledby="activity-title">
+    <h2 id="activity-title">Activity</h2>
+    @if (activityFailed()) {
+      <p class="error" role="alert">The activity log could not be loaded.</p>
+    }
+    <ol class="activity">
+      @for (record of activity(); track record.revision) {
+        <li [attr.data-revision]="record.revision">
+          <time [attr.datetime]="record.time">{{ record.time | date: 'short' }}</time>
+          <strong>{{ record.actor }}</strong> {{ record.verb }}
+          @if (record.verb === 'patch' && record.patch) {
+            <code>{{ record.patch | json }}</code>
+          }
+        </li>
+      } @empty {
+        <li class="muted">No activity recorded.</li>
+      }
+    </ol>
+  </section>
+} @else if (loadFailed()) {
+  <p class="error" role="alert">Task {{ id() }} was not found in plan {{ plan() }}.</p>
+} @else {
+  <p class="muted">Loading task {{ id() }}…</p>
+}

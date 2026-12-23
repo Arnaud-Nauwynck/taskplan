@@ -1,0 +1,35 @@
+{
+  "step" : "next-after-close",
+  "exit" : 0,
+  "stdout" : {
+    "items" : [ {
+      "type" : "task",
+      "plan" : "golden",
+      "id" : "<id-2>",
+      "version" : "<version>",
+      "createdTime" : "<time>",
+      "updatedTime" : "<time>",
+      "createdBy" : "user:admin",
+      "updatedBy" : "<principal>",
+      "title" : "Implement the server",
+      "spec" : "",
+      "blockedBy" : [ "<id-1>" ],
+      "status" : "unstarted"
+    }, {
+      "type" : "task",
+      "plan" : "golden",
+      "id" : "<id-3>",
+      "version" : "<version>",
+      "createdTime" : "<time>",
+      "updatedTime" : "<time>",
+      "createdBy" : "user:admin",
+      "updatedBy" : "<principal>",
+      "title" : "Implement the CLI",
+      "spec" : "",
+      "blockedBy" : [ "<id-1>" ],
+      "status" : "unstarted"
+    } ],
+    "version" : "<version>",
+    "continue" : null
+  }
+}

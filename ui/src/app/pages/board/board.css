@@ -1,0 +1,151 @@
+:host {
+  display: block;
+}
+
+.board-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.board-header h1 {
+  margin: 0;
+}
+
+.connection {
+  margin-left: 0.5rem;
+  color: #5b6478;
+  font-size: 0.85rem;
+}
+
+.connection[data-status='live'] {
+  color: #1f7a3d;
+}
+
+.connection[data-status='error'] {
+  color: #b42318;
+}
+
+.filter input {
+  margin-left: 0.4rem;
+  min-width: 16rem;
+}
+
+.move-error {
+  color: #b42318;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(12rem, 1fr));
+  gap: 0.75rem;
+  align-items: start;
+  overflow-x: auto;
+}
+
+.column {
+  background: rgba(127, 127, 127, 0.08);
+  border-radius: 6px;
+  padding: 0.5rem;
+  min-height: 12rem;
+}
+
+.column h2 {
+  font-size: 0.95rem;
+  margin: 0.25rem 0 0.5rem;
+}
+
+.count {
+  color: #5b6478;
+  font-weight: normal;
+}
+
+.card {
+  background: canvas;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 4px;
+  padding: 0.5rem;
+  margin-bottom: 0.5rem;
+  cursor: grab;
+}
+
+.card-title {
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.card-meta {
+  display: flex;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: #5b6478;
+}
+
+.badges {
+  margin-top: 0.3rem;
+  display: flex;
+  gap: 0.3rem;
+}
+
+.badge,
+.label {
+  font-size: 0.75rem;
+  border-radius: 3px;
+  padding: 0 0.35rem;
+  margin-right: 0.25rem;
+}
+
+.badge.ready {
+  background: #d1f0dc;
+  color: #14532d;
+}
+
+.badge.claimed {
+  background: #fde7c4;
+  color: #7a4100;
+}
+
+.label {
+  background: rgba(127, 127, 127, 0.15);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.close-dialog {
+  background: canvas;
+  color: canvastext;
+  border-radius: 6px;
+  padding: 1rem 1.25rem;
+  width: min(32rem, 90vw);
+  display: grid;
+  gap: 0.6rem;
+}
+
+.close-dialog h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.close-dialog .title {
+  margin: 0;
+  color: #5b6478;
+}
+
+.close-dialog label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}

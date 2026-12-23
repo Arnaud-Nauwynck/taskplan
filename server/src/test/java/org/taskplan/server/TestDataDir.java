@@ -23,11 +23,21 @@ public final class TestDataDir {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> CREATED.forEach(TestDataDir::deleteTree)));
     }
 
+    /** Bootstrap admin token every Spring test context is configured with; tests send it as a bearer token. */
+    public static final String ADMIN_TOKEN = "tp_test-bootstrap-admin-token";
+
     private TestDataDir() {}
 
-    /** Sets {@code taskplan.data-dir} for a {@code @DynamicPropertySource} method; the supplier runs once per context. */
+    /**
+     * Sets {@code taskplan.data-dir} and the fixed bootstrap admin token for a {@code @DynamicPropertySource} method; the
+     * supplier runs once per context.
+     */
     public static void register(DynamicPropertyRegistry registry) {
         registry.add("taskplan.data-dir", () -> fresh().toString());
+        registry.add("taskplan.security.bootstrap-token", () -> ADMIN_TOKEN);
+        // Shared contexts send many requests as the same principal; the limits have their own unit tests
+        // (RateLimitFilterTest).
+        registry.add("taskplan.rate-limit.enabled", () -> "false");
     }
 
     private static Path fresh() {

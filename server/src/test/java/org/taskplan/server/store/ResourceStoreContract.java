@@ -24,6 +24,9 @@ import org.taskplan.server.core.ApiExceptions.GoneException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
 import org.taskplan.server.core.ApiExceptions.VersionConflictException;
+import org.taskplan.server.core.AuditPage;
+import org.taskplan.server.core.AuditQuery;
+import org.taskplan.server.core.AuditRecord;
 import org.taskplan.server.core.Event;
 import org.taskplan.server.core.Event.EventType;
 import org.taskplan.server.core.ListQuery;
@@ -33,6 +36,8 @@ import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.Selectors;
+import org.taskplan.server.core.WriteContext;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -282,6 +287,21 @@ public abstract class ResourceStoreContract {
     }
 
     @Test
+    void expiredUnderFindsOnlyTheExpiredKey() {
+        TestClock clock = new TestClock();
+        ResourceStore store = newStore(clock);
+        store.create(res("lease", "proj", "t1", "{\"holder\":\"a\"}", null, T0.plusSeconds(60)));
+        store.create(res("lease", "proj", "t2", "{\"holder\":\"b\"}", null, T0.plusSeconds(3600)));
+
+        assertThat(store.expiredUnder(key("lease", "proj", "t1"))).isEmpty();
+        clock.advance(Duration.ofSeconds(61));
+
+        assertThat(store.expiredUnder(key("lease", "proj", "t1"))).isPresent();
+        assertThat(store.expiredUnder(key("lease", "proj", "t2"))).isEmpty();
+        assertThat(store.expiredUnder(key("lease", "proj", "absent"))).isEmpty();
+    }
+
+    @Test
     void listFiltersByTypePlanLabelAndField() {
         ResourceStore store = newStore(new TestClock());
         store.create(res("task", "proj", "a", "{\"status\":\"open\"}", Map.of("area", "api"), null));
@@ -303,6 +323,24 @@ public abstract class ResourceStoreContract {
         List<String> byField =
                 ids(store.list(new ListQuery("task", null, false, null, Map.of("status", "open"), 0, null)));
         assertThat(byField).containsExactly("a", "c", "d");
+    }
+
+    @Test
+    void withIdFindsTheResourceInEveryPlanAndIgnoresOtherTypesAndExpired() {
+        TestClock clock = new TestClock();
+        ResourceStore store = newStore(clock);
+        store.create(res("task", "proj", "a", "{}", null, null));
+        store.create(res("task", "proj.sub", "a", "{}", null, null));
+        store.create(res("task", "proj.sub", "b", "{}", null, null));
+        store.create(res("comment", "proj", "a", "{}", null, null));
+        store.create(res("task", "other", "x", "{}", null, clock.instant().plusSeconds(5)));
+
+        assertThat(store.withId("task", "a")).extracting(r -> r.plan()).containsExactlyInAnyOrder("proj", "proj.sub");
+        assertThat(store.withId("task", "b")).extracting(r -> r.plan()).containsExactly("proj.sub");
+        assertThat(store.withId("task", "missing")).isEmpty();
+
+        clock.advance(Duration.ofSeconds(10));
+        assertThat(store.withId("task", "x")).isEmpty();
     }
 
     @Test
@@ -483,6 +521,130 @@ public abstract class ResourceStoreContract {
         assertThat(wins.get()).isEqualTo(1);
         assertThat(conflicts.get()).isEqualTo(writers - 1);
         assertThat(store.currentRevision()).isEqualTo(2);
+    }
+
+    @Test
+    void everyWriteAppendsOneAuditRecordWithItsVerbAndDiff() {
+        ResourceStore store = newStore(new TestClock());
+        Resource v1 = store.create(res("task", "proj", "t1", "{\"title\":\"a\",\"done\":false}"));
+        Resource v2 = store.update(res("task", "proj", "t1", "{\"title\":\"b\",\"done\":false}"), v1.version());
+        store.delete(key("task", "proj", "t1"), v2.version());
+
+        List<AuditRecord> records = store.audit(query(null)).items();
+        assertThat(records).hasSize(3);
+        assertThat(records).extracting(AuditRecord::verb).containsExactly("create", "replace", "delete");
+        assertThat(records).extracting(AuditRecord::revision).containsExactly(1L, 2L, 3L);
+        assertThat(records).allSatisfy(r -> assertThat(r.actor()).isEqualTo("agent-1"));
+        assertThat(records.get(0).patch().get(0).get("op").stringValue()).isEqualTo("add");
+        assertThat(records.get(0).patch().get(0).get("value").get("title").stringValue())
+                .isEqualTo("a");
+        // The diff covers the whole document, so the version changes too; the body change is one of its operations.
+        JsonNode diff = records.get(1).patch();
+        assertThat(diff)
+                .extracting(n -> n.get("path").stringValue())
+                .contains("/title")
+                .doesNotContain("/done");
+        JsonNode title = null;
+        for (JsonNode op : diff) {
+            if ("/title".equals(op.get("path").stringValue())) {
+                title = op;
+            }
+        }
+        assertThat(title).isNotNull();
+        assertThat(title.get("op").stringValue()).isEqualTo("replace");
+        assertThat(title.get("value").stringValue()).isEqualTo("b");
+        assertThat(records.get(2).patch().get(0).get("op").stringValue()).isEqualTo("remove");
+    }
+
+    @Test
+    void auditRecordsTheWriteContextOfTheRequest() {
+        ResourceStore store = newStore(new TestClock());
+        Resource v1 = store.create(res("task", "proj", "t1", "{\"title\":\"a\"}"));
+        WriteContext ctx = new WriteContext("alice", "patch", "req-42");
+        ScopedValue.where(WriteContext.CURRENT, ctx)
+                .run(() -> store.update(res("task", "proj", "t1", "{\"title\":\"b\"}"), v1.version()));
+
+        AuditRecord last = store.audit(query(null)).items().getLast();
+        assertThat(last.actor()).isEqualTo("alice");
+        assertThat(last.verb()).isEqualTo("patch");
+        assertThat(last.requestId()).isEqualTo("req-42");
+    }
+
+    @Test
+    void expiredResourceReplacedByCreateIsAuditedAsDeleteThenCreate() {
+        TestClock clock = new TestClock();
+        ResourceStore store = newStore(clock);
+        store.create(res("lease", "proj", "l1", "{}", null, T0.plusSeconds(10)));
+        clock.advance(Duration.ofSeconds(20));
+        store.create(res("lease", "proj", "l1", "{}"));
+
+        List<AuditRecord> records = store.audit(query(null)).items();
+        assertThat(records).extracting(AuditRecord::verb).containsExactly("create", "delete", "create");
+        assertThat(records).extracting(AuditRecord::revision).containsExactly(1L, 2L, 3L);
+    }
+
+    @Test
+    void auditSurvivesCompactionOfTheEventStream() {
+        ResourceStore store = newStore(new TestClock());
+        store.create(res("task", "proj", "t1", "{}"));
+        store.create(res("task", "proj", "t2", "{}"));
+        store.compact(store.currentRevision());
+
+        assertThat(store.audit(query(null)).items()).hasSize(2);
+    }
+
+    @Test
+    void auditQueryFiltersByTypePlanIdActorAndSince() {
+        TestClock clock = new TestClock();
+        ResourceStore store = newStore(clock);
+        store.create(res("task", "proj", "t1", "{}"));
+        clock.advance(Duration.ofMinutes(5));
+        store.create(res("comment", "proj.sub", "c1", "{}"));
+        store.create(res("task", "other", "t2", "{}"));
+
+        assertThat(store.audit(new AuditQuery("task", null, null, null, null, 10, null))
+                        .items())
+                .extracting(AuditRecord::id)
+                .containsExactly("t1", "t2");
+        assertThat(store.audit(new AuditQuery(null, "proj.sub", null, null, null, 10, null))
+                        .items())
+                .extracting(AuditRecord::id)
+                .containsExactly("c1");
+        assertThat(store.audit(new AuditQuery(null, null, "t2", null, null, 10, null))
+                        .items())
+                .extracting(AuditRecord::plan)
+                .containsExactly("other");
+        assertThat(store.audit(new AuditQuery(null, null, null, "nobody", null, 10, null))
+                        .items())
+                .isEmpty();
+        assertThat(store.audit(new AuditQuery(null, null, null, null, T0.plusSeconds(60), 10, null))
+                        .items())
+                .extracting(AuditRecord::id)
+                .containsExactly("c1", "t2");
+    }
+
+    @Test
+    void auditPagesCoverEveryRecordOnceInRevisionOrder() {
+        ResourceStore store = newStore(new TestClock());
+        for (int i = 0; i < 5; i++) {
+            store.create(res("task", "proj", "t" + i, "{}"));
+        }
+
+        List<Long> seen = new ArrayList<>();
+        String token = null;
+        do {
+            AuditPage page = store.audit(new AuditQuery(null, null, null, null, null, 2, token));
+            page.items().forEach(r -> seen.add(r.revision()));
+            token = page.continueToken();
+        } while (token != null);
+
+        assertThat(seen).containsExactly(1L, 2L, 3L, 4L, 5L);
+        assertThatThrownBy(() -> store.audit(new AuditQuery(null, null, null, null, null, 2, "!!!")))
+                .isInstanceOf(InvalidException.class);
+    }
+
+    private static AuditQuery query(String type) {
+        return new AuditQuery(type, null, null, null, null, 100, null);
     }
 
     private static List<String> ids(ListResult page) {

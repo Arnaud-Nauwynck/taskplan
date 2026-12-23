@@ -36,12 +36,22 @@ class SpaFallbackTest {
 
     @Test
     void unknownApiPathIsNotFallenBack() {
-        http.get().uri("/api/v1/unknown").exchange().expectStatus().isNotFound();
+        http.get()
+                .uri("/api/v1/unknown")
+                .headers(headers -> headers.setBearerAuth(TestDataDir.ADMIN_TOKEN))
+                .exchange()
+                .expectStatus()
+                .isNotFound();
     }
 
     @Test
     void apiPathsStillReachControllers() {
-        http.get().uri("/api/v1/info").exchange().expectStatus().isOk();
+        http.get()
+                .uri("/api/v1/info")
+                .headers(headers -> headers.setBearerAuth(TestDataDir.ADMIN_TOKEN))
+                .exchange()
+                .expectStatus()
+                .isOk();
     }
 
     @Test

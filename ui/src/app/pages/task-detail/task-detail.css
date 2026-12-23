@@ -1,0 +1,170 @@
+:host {
+  display: block;
+  max-width: 60rem;
+}
+
+.detail-header h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.5rem;
+}
+
+.meta {
+  margin: 0 0 0.5rem;
+}
+
+.connection {
+  margin-left: 0.5rem;
+  color: #5b6478;
+  font-size: 0.85rem;
+}
+
+.connection[data-status='live'] {
+  color: #1f7a3d;
+}
+
+.connection[data-status='error'] {
+  color: #b42318;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.fields label select {
+  margin-left: 0.4rem;
+}
+
+.field,
+.label {
+  font-size: 0.9rem;
+}
+
+.label {
+  background: rgba(127, 127, 127, 0.12);
+  border-radius: 4px;
+  padding: 0 0.35rem;
+}
+
+.panel {
+  margin-top: 1rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid rgba(127, 127, 127, 0.25);
+}
+
+.panel h2 {
+  font-size: 1.05rem;
+  margin: 0.25rem 0 0.5rem;
+}
+
+.panel h3 {
+  font-size: 0.95rem;
+  margin: 0.75rem 0 0.25rem;
+}
+
+.muted {
+  color: #5b6478;
+}
+
+.error {
+  color: #b42318;
+}
+
+.expiry {
+  color: #5b6478;
+}
+
+.link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #2563eb;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.markdown :first-child {
+  margin-top: 0;
+}
+
+.markdown pre {
+  overflow-x: auto;
+  background: rgba(127, 127, 127, 0.1);
+  padding: 0.5rem;
+  border-radius: 4px;
+}
+
+.status {
+  font-size: 0.8rem;
+  padding: 0 0.3rem;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.15);
+}
+
+.status[data-status='completed'] {
+  color: #1f7a3d;
+}
+
+.status[data-status='canceled'] {
+  color: #b42318;
+}
+
+.links {
+  padding-left: 1.25rem;
+}
+
+.inline-form,
+.note-form,
+.title-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.inline-form input,
+.title-form input {
+  min-width: 16rem;
+}
+
+.note-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.note {
+  border-left: 3px solid rgba(127, 127, 127, 0.35);
+  padding: 0.25rem 0.75rem;
+  margin: 0.5rem 0;
+}
+
+.note.context {
+  border-left-color: #2563eb;
+}
+
+.note header {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  font-size: 0.9rem;
+}
+
+.activity {
+  font-size: 0.9rem;
+  padding-left: 1.25rem;
+}
+
+table {
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.2rem 0.6rem 0.2rem 0;
+}

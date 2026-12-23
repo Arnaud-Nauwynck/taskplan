@@ -1,0 +1,24 @@
+<header class="top-bar">
+  <a class="brand" routerLink="/">taskplan</a>
+  <tp-plan-selector [current]="plan()" />
+  <span class="spacer"></span>
+  <tp-user-menu [whoami]="whoami()" (logout)="logout()" />
+</header>
+
+<div class="body">
+  <nav class="side-nav" aria-label="Main">
+    <ul>
+      @for (item of navItems(); track item.label) {
+        <li>
+          <a [routerLink]="item.link" routerLinkActive="active">{{ item.label }}</a>
+        </li>
+      }
+    </ul>
+  </nav>
+
+  <main class="content">
+    <router-outlet />
+  </main>
+</div>
+
+<tp-toast-host />

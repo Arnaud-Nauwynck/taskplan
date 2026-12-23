@@ -1,0 +1,38 @@
+<div class="selector">
+  <button type="button" class="toggle" [attr.aria-expanded]="open()" (click)="toggle()">
+    Plan: <strong>{{ current() }}</strong> ▾
+  </button>
+
+  @if (open()) {
+    <div class="panel" role="menu">
+      <ul class="tree">
+        @for (node of store.tree(); track node.id) {
+          <li>
+            <button
+              type="button"
+              role="menuitem"
+              [class.current]="node.id === current()"
+              [style.padding-left.rem]="0.5 + node.depth * 1.25"
+              (click)="select(node.id)"
+            >
+              {{ node.name }}
+            </button>
+          </li>
+        }
+      </ul>
+
+      <form class="add" (submit)="$event.preventDefault(); add()">
+        <input
+          placeholder="add a plan, e.g. a.b"
+          aria-label="Plan path to add"
+          [value]="newPlan()"
+          (input)="newPlan.set($any($event.target).value)"
+        />
+        <button type="submit">Add</button>
+        @if (addError()) {
+          <p class="error">{{ addError() }}</p>
+        }
+      </form>
+    </div>
+  }
+</div>

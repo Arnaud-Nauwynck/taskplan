@@ -85,6 +85,12 @@ A single server process keeps all resources in memory and persists them as an ap
 | Very fast reads (memory) | Ad-hoc SQL analytics impossible without export |
 | Data readable as plain JSON | Network file systems (Azure Files, NFS) have weak fsync and locking semantics: local SSD only |
 
+**Backup and restore (file backend)**
+
+- Backup is taken while the server runs; writers are not blocked. `taskplan admin backup --out <dir> [--data-dir <data dir>]` first calls `POST /api/v1/admin/snapshot` (admin role), which forces a snapshot and answers `{"revision": R}`. It then copies the data directory into `<dir>` (empty or new): the snapshot file for R first, then the log segments, audit files and the API key pepper. The `LOCK` file and unfinished `*.tmp` snapshots are not copied. A segment deleted by retention during the copy is skipped: the snapshot covers it.
+- The same copy by hand: `POST /admin/snapshot`, then copy `snapshot-<R>.json` before the other files of the data directory.
+- Restore: start a server with `taskplan.data-dir` pointing at the copy (a new directory, never over a live one). Startup loads the newest valid snapshot, replays later log lines and truncates a partial last line, so the restored revision is at least R. `FileResourceStoreBackupTest` checks that a backup taken under write load restores to exactly the committed history up to the restored revision.
+
 Decided: hide storage behind a small SPI (get, list, put-if-version, delete, watch-from-revision). Ship the file backend first (local mode and small teams), add PostgreSQL when HA or multi-instance is needed. The generic core keeps that SPI small. Both backends must pass the same SPI contract test suite.
 
 ## API server
@@ -131,7 +137,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 - Bookmark events every N seconds carry the current revision so idle watchers can resume without relisting.
 - Endpoints: `GET /plans/{plan}/{type}?watch=true` (list selectors and `inherit` apply) and `GET /watch?types=a,b` across every plan (`plan` is a valid type there). NDJSON by default, SSE with `Accept: text/event-stream`.
 - Event JSON: `{"event":"ADDED|MODIFIED|DELETED","version":N,"object":{...}}`, `{"event":"BOOKMARK","version":N}`, `{"event":"ERROR","error":{code,status,title,detail}}`. SSE frames carry the same JSON in `data`, the event name in `event` and the revision in `id`.
-- Start: after `sinceVersion`, or after `Last-Event-ID`, which wins; without either, new events only. Every stream opens with a bookmark at its starting revision. A compacted revision, or one ahead of the server (restored store), is a 410 before streaming.
+- Start: after `sinceVersion`, or after `Last-Event-ID`, which wins; without either, new events only, or with `sendInitialEvents=true` the current matching list as ADDED events first (then a bookmark at the list revision). Every stream opens with a bookmark at its starting revision. Semantics (merge order, selector transitions, RBAC, bookmark rules) are in PRD.md, "Watch semantics". A compacted revision, or one ahead of the server (restored store), is a 410 before streaming.
 - End: at `timeoutSeconds` (at most `taskplan.watch.timeout`, default 1h), on overflow or at shutdown the stream just ends and the client resumes from its last `version`; an `ERROR` event means it must list again. A silent stream gets a bookmark (or an SSE comment when the revision has not moved) every `taskplan.watch.heartbeat` (15s).
 - Each watch blocks one virtual thread, without Spring MVC async. 1000 idle watches: about 130 KiB of heap each, client sockets included (`WatchLoadTest`).
 - Slow consumer: bounded per-watch buffer; on overflow the server closes the stream, the client resumes from its last revision.
@@ -140,7 +146,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 **OpenAPI and MCP**
 
 - OpenAPI document generated at runtime from built-in and registered types (one schema per type, generic paths instantiated per type).
-- `GET /openapi.json` serves OpenAPI 3.1 and changes, with its `ETag`, when a type is registered, changed or removed. New endpoints are added to `OpenApiGenerator`; a test compares the document with the served routes.
+- `GET /api/v1/openapi.json` serves OpenAPI 3.1 and changes, with its `ETag`, when a type is registered, changed or removed. New endpoints are added to `OpenApiGenerator`; a test compares the document with the served routes.
 - Names are stable, clients and tools are generated from them. Type `my-item` has `createMyItem`, `listMyItems`, `getMyItem`, `replaceMyItem`, `patchMyItem`, `deleteMyItem`; the fixed operations are `createPlan`, `getPlan`, `deletePlan`, `watchTypes`, `serverInfo`, `openapiDocument`. A watch is the list operation with `watch=true`, as OpenAPI allows one operation per path and method.
 - Schemas per type: `MyItem` (system and body fields), `MyItem_Body` (the registered schema), `MyItem_Create`, `MyItem_Replace`, `MyItem_List`, `MyItem_Event`; shared ones are `Api_*`. The merged schemas leave out whole-object rules such as `oneOf`; `MyItem_Body` has them all.
 - MCP server in-process (Spring AI MCP, Streamable HTTP at `/mcp`); tools generated from the same operation list; on type registration, emit `notifications/tools/list_changed`.
@@ -159,7 +165,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 **Admission chain implementation**
 
 - Hook registry: informer on `admission-hook` resources, compiled and cached per (plan, type, verb); plan inheritance resolved by walking the plan’s ancestors.
-- Expression hooks: CEL via a JVM implementation (Google `cel-java` or `projectnessie/cel-java`), compiled once at hook registration, evaluated with a cost limit.
+- Expression hooks: CEL via Google `dev.cel:cel` (cel-java; `projectnessie/cel-java` is the fallback), compiled once at hook registration, evaluated with a server-wide cost limit (`taskplan.admission.cel.costLimit`). Variables: `object`, `oldObject`, `request` (`verb`, `user`, `plan`, `type`, `id`). Decided in PRD.md (open point on the expression language). In v1 expression hooks are validating only: a `mode: mutating` expression hook is refused with 400 when written (mutation via CEL is deferred). An expression that does not compile, or cannot return a bool, is refused with 422 when written; a stopped evaluation (cost limit) follows the hook's `failurePolicy`.
 - Webhooks: HTTP client with per-hook timeout and circuit breaker; validating webhooks called in parallel, mutating ones sequentially.
 - Webhook calls happen before the database transaction opens, so slow hooks never hold row locks; the transaction then re-checks `version` (a concurrent write in between yields 409 and the client retries).
 - Metrics per hook: latency, rejections, errors, timeouts.
@@ -186,10 +192,10 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 **Built-in operators (in-process, Java)**
 
 - Run inside the server process but go through an in-process API client with the same informer contract as external operators; no direct table access, so they stay replaceable.
-- Leader election per operator via a `lease` resource when several server instances run.
+- Leader election per operator via a `lease` resource named `operator.<name>` in the root plan (`expireTime`, renewed every TTL/3) when several server instances run; only the holder runs the operator.
 - Rate-limited work queue keyed by resource (client-go workqueue analogue): dedup, exponential requeue on error.
 - Set: ready-label, DAG validator (dangling ids after deletes, cycle backstop; labels `dagError=dangling|cycle`), pool, scheduler, workspace health, webhook dispatcher. No lease reaper operator: expiry is the core `expireTime` reaper.
-- Ready-label: in-memory DAG built from the task cache; on a task change, recompute only its dependants; write `ready` via merge-patch.
+- Ready-label: in-memory DAG built from the task cache; on a task change, recompute only its dependants; on a lease change for a task (create, delete, or the reaper's `DELETED` for an expired lease), recompute that task; write `ready` via merge-patch.
 - Operator SDKs for plugins: Java (same library as built-ins) and Go (shared with the runner).
 
 **Runner (`taskplan runner`, Go)**
@@ -203,9 +209,9 @@ Invocation: `taskplan runner --pool taskplan-backend --slots 4 --root /var/lib/t
 | Clean a slot | `git reset --hard`, `git clean -ffdx` excluding `cachePaths`, same inside submodules, `git fetch`, `git checkout --detach <baseRef>` |
 | Keep work before cleaning | Push `taskplan/<task-id>` branch (or store the diff as an artifact) |
 | `shell` executor | `bash -lc` in the slot, own process group, timeout, kill group on cancel; env `TASKPLAN_TASK`, `TASKPLAN_PLAN`, `TASKPLAN_URL`, scoped token |
-| `prompt` executor | Non-interactive agent CLI (e.g. `claude -p` with JSON output); prompt = `preprompt` + task `spec` + output of `contextCommands`; capture transcript, tokens, cost into the taskrun |
+| `prompt` executor | Non-interactive agent CLI (e.g. `claude -p` with JSON output); prompt = `preprompt` + task `spec` + output of `contextCommands`, each wrapped in `<task-data>` delimiters (PRD.md, Prompt composition); capture transcript, tokens, cost into the taskrun |
 | `container` executor | Docker/Podman, slot bind-mounted (`:ro` for `readOnly` runs), network policy per pool |
-| Logs and output | Chunked upload to the API (artifact resource) or object storage; live tail via the taskrun |
+| Logs and output | Chunked upload to the API (artifact resource; blob files on the server's disk in v1, object storage later); live tail via the taskrun |
 | Heartbeat | Renew workspace and task leases every TTL/3 |
 
 Caveat: worktrees plus submodules have rough edges (submodule metadata per worktree, `git submodule update` cost); validate on the target monorepo early, fall back to full clones per slot if needed.
@@ -232,8 +238,18 @@ Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the lic
 
 **Security**
 
-- Humans: OIDC (Entra ID, Keycloak, any provider). Machines: service-account tokens (JWT signed by the server), one per agent, runner and external operator, permissions from their role bindings; API keys stored as salted hashes (e.g. SHA-256 with server pepper), compared in constant time.
+- Humans: OIDC (Entra ID, Keycloak, any provider). Machines: service-account tokens (JWT signed by the server), one per agent, runner and external operator, permissions from their role bindings; API keys stored as salted hashes (e.g. SHA-256 with server pepper), compared in constant time; an API key may carry an optional `roles` subset, whose effective rights are the intersection with its service account’s bindings.
 - RBAC as resources: `role` (verbs on types) and `role-binding` (subjects → role, global, no per-plan bindings); compiled into an in-memory permission table refreshed by an informer; evaluated in the admission chain and in watch filtering.
+- Built-in roles (taskplan-dxp.5): created at startup when missing, label `builtin=true`, never overwritten (an operator's edit survives restart). Rules, as `{types: verbs}` (`READ` = get, list, watch; `WRITE` = create, update, patch, delete):
+  - `admin`: `*`: `*`.
+  - `planner`: `plan`, `task`, `comment`: READ, WRITE, `set-privileged-fields`.
+  - `agent`: `task`: READ, `patch`; `comment`: `create`; `lease`: `create`, `delete`.
+  - `runner`: `task`: READ, `patch`; `taskrun`, `workspace`, `lease`: READ, WRITE; `workspace-pool`: READ.
+  - `scheduler`: `task`, `workspace`: READ; `task`: `bind`.
+  - `viewer`: `*`: READ. The security types are excluded by the authorizer, not by the rule: a read of `role`, `role-binding`, `service-account`, `api-key` or `admission-hook` also needs `manage-security`, so a wildcard read grant does not expose them.
+  - Binding `bootstrap-admin` (`roleRef: admin`) grants the bootstrap admin principal `user:admin`. The break-glass principals bypass the table anyway, so the binding is the visible record, not the only grant.
+  - `runner` also holds `impersonate`, limited by its admission check to the agent of its taskrun and to comment create (see Security and permissions in PRD.md).
+  - Not yet enforced: `runner` may patch only `task.status`, and `agent` only its held tasks. Both are admission hooks (holder check and a status-only rule for runners), not field-level RBAC (decided in PRD.md). `set-privileged-fields` and `bind` have no enforcement point until taskplan-iac.10 and taskplan-iac.11.
 - Runner tokens can only write taskruns, leases and workspaces of their own pool.
 - `contextCommands` and `preprompt`: only principals with a dedicated permission may set them; runners execute them inside the slot sandbox (container executor or OS user per slot), never on the host as root.
 - Secrets never stored in task bodies; executors receive them from the runner host (env or secret store reference).
@@ -250,6 +266,17 @@ Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the lic
 
 - OpenTelemetry traces across CLI → API → DB and runner → executor (trace id propagated in headers and to taskruns).
 - Prometheus metrics: API latency per verb and type, watch count and lag, revision rate, claim conflicts, scheduling latency, queue depth, workspace phases per pool, run durations and outcomes.
+  - Exported on `/actuator/prometheus` (authenticated like the other `/actuator` paths except health and info). Meter names are dotted in code and underscored in Prometheus (`taskplan.api.requests` → `taskplan_api_requests_seconds_*`). Implemented in `server/.../metrics` (taskplan-17k.4):
+    - `taskplan.api.requests` (timer; tags `verb`, `type`, `status`): verbs `get`, `list`, `create`, `replace`, `patch`, `delete`; a type that is not registered counts as `unknown`.
+    - `taskplan.watch.requests` (counter, `status`), `taskplan.watch.subscribers` and `taskplan.revision.latest` (gauges). Watch lag is not measured yet.
+    - `taskplan.revisions` (counter, `type`): committed writes, the revision rate.
+    - `taskplan.claim.conflicts` (counter): lease creates answered 409.
+    - `taskplan.admission.hook` (timer; `hook`, `phase`, `outcome` = `allowed`, `rejected`, `error`, `timeout`): latency, rejections, errors and timeouts per hook.
+    - `taskplan.operator.queue.depth` (gauge, `controller`), `taskplan.operator.reconcile` (timer, `controller`, `result`), `taskplan.operator.leader` (gauge, `controller`).
+    - `taskplan.scheduling.latency` (timer): taskrun creation to start (bound → running; ready → bound is not measured yet).
+    - `taskplan.taskrun.outcomes` (counter, `phase`) and `taskplan.taskrun.duration` (timer, `phase`): finished taskruns.
+    - `taskplan.workspaces` (gauge, `pool`, `phase`): workspaces per pool and phase, from the `pool` label.
+  - The runner's own `/metrics` endpoint is not implemented yet.
 - Structured JSON logs with resource keys.
 
 **Testing**
@@ -281,11 +308,15 @@ Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the lic
 
   Decided: neither; local mode uses the file backend (zero dependency, one directory). Rejected: SQLite (a third backend to maintain), embedded PostgreSQL (heavy for local use).
 - [ ] Workspace slots: worktrees on a shared mirror (proposed) vs independent clones; validate with submodules.
-- [ ] Log and artifact storage: database, object storage (Azure Blob), or git branches.
+- [x] Log and artifact storage: database, object storage (Azure Blob), or git branches.
+
+  Decided: artifact metadata in the resource store; artifact content inline up to 256 KiB, larger content uploaded in chunks and kept as blob files in the server's data directory (outside the resource log), capped by `taskplan.artifact.maxSize` (default 64 MiB). Object storage (Azure Blob) comes later behind the same content interface and `contentRef`. Rejected: content in the database or log (snapshot and replay cost, and the restart target), object storage in v1 (an external dependency for a single-instance local-SSD deployment), git branches for logs (logs are not code; runs without a branch still need output).
 - [x] AG Grid and Highcharts licensing.
 
   Decided: AG Grid Community (MIT) for all grids, and Apache ECharts (Apache-2.0) instead of Highcharts. The UI is distributed inside a self-hosted server, so every UI library must be free to redistribute. Terms checked in December 2026. Rejected: Highcharts (a product installed by customers needs an OEM licence, priced by quote and by an agreed number of developer seats and customer installations; the cheaper Internal and SaaS licences do not cover this), AG Grid Enterprise (needed only for row grouping and the server-side row model; licensed per developer and per deployment, listed at about $999 per developer, and a licence key would have to ship with the product), the Community infinite row model (block loading and token bookkeeping for no benefit: a plan fits in the browser and is already in the informer store).
-- [ ] Plugin model for external operators: separate processes only, or also in-process JVM plugins.
+- [x] Plugin model for external operators: separate processes only, or also in-process JVM plugins.
+
+  Decided: separate processes only for third-party operators (any language; Java and Go SDKs); built-in operators run in-process through an in-process API client with the same informer contract, so they keep no direct table access. No in-process third-party JVM plugins in v1. Leader election per operator: a `lease` resource named `operator.<name>` in the root plan, with `expireTime`, renewed every TTL/3 (server time only); only the holder runs the operator, so several server replicas are safe. Rejected: in-process third-party JVM plugins (shared classloader, memory and failure domain, plus a stable JVM plugin ABI to maintain).
 - [x] Storage backend for v1: file-based log + snapshots (single instance) vs PostgreSQL (HA); both behind one storage SPI.
 
   Decided: file-based log + snapshots for v1 (single instance, local SSD only); PostgreSQL in a later milestone for HA, behind the same SPI and contract tests.

@@ -119,6 +119,9 @@ class PlanVisibilityTest extends HttpApiTest {
     void emptyPlanIsDeleted() throws IOException, InterruptedException {
         HttpResponse<String> created = send("POST", "/api/v1/plans", JSON_TYPE, null, "{\"id\":\"vis.empty\"}");
         assertThat(created.statusCode()).isEqualTo(201);
+        String location = created.headers().firstValue("Location").orElseThrow();
+        assertThat(location).isEqualTo("/api/v1/plans/vis.empty");
+        assertThat(send("GET", location, null, null, null).statusCode()).isEqualTo(200);
 
         assertThat(send("DELETE", "/api/v1/plans/vis.empty", null, null, null).statusCode())
                 .isEqualTo(200);

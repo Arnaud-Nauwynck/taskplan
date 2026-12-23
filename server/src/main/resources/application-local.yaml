@@ -1,0 +1,10 @@
+# Profile "local" (PRD.md, Deployment): a single server on this machine for one user.
+# Started by `taskplan server --local`, which also passes the port, the data directory and the
+# bootstrap admin token (environment variable TASKPLAN_SECURITY_BOOTSTRAPTOKEN).
+server:
+  # Loopback only: the server is never reachable from the network.
+  address: 127.0.0.1
+
+taskplan:
+  # File backend under the XDG data directory, unless overridden.
+  data-dir: ${XDG_DATA_HOME:${user.home}/.local/share}/taskplan

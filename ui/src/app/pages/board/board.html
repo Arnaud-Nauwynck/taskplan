@@ -1,0 +1,128 @@
+<header class="board-header">
+  <h1>Board</h1>
+  <p>Plan <code>{{ plan() }}</code> <span class="connection" [attr.data-status]="connection()">{{ connection() }}</span></p>
+  <label class="filter">
+    Filter
+    <input
+      type="search"
+      placeholder="id, title or label"
+      [value]="filterText()"
+      (input)="setFilter($any($event.target).value)"
+    />
+  </label>
+  <label class="views">
+    Saved view
+    <select name="view" (change)="applyView($any($event.target).value)">
+      <option value="" [selected]="activeView() === null">none</option>
+      @for (view of views(); track view.id) {
+        <option [value]="view.id" [selected]="activeView() === view.id">{{ view.id }}</option>
+      }
+    </select>
+  </label>
+  <form
+    class="save-view"
+    (submit)="$event.preventDefault(); saveView(viewName.value, viewShared.checked); viewName.value = ''"
+  >
+    <input #viewName name="viewName" placeholder="new view name" required />
+    <label><input #viewShared type="checkbox" name="viewShared" /> shared</label>
+    <button type="submit">Save view</button>
+  </form>
+</header>
+
+@if (viewError(); as message) {
+  <p class="move-error" role="alert">{{ message }}</p>
+}
+
+@if (moveError(); as message) {
+  <p class="move-error" role="alert">{{ message }}</p>
+}
+
+<div class="columns">
+  @for (column of columns; track column) {
+    <section
+      class="column"
+      [attr.data-column]="column"
+      (dragover)="onDragOver($event, column)"
+      (drop)="onDrop($event, column)"
+    >
+      <h2>{{ titles[column] }} <span class="count">{{ grouped()[column].length }}</span></h2>
+      @for (task of grouped()[column]; track task.id) {
+        <article
+          class="card"
+          draggable="true"
+          [attr.data-task]="task.id"
+          (dragstart)="onDragStart(task)"
+          (dragend)="onDragEnd()"
+        >
+          <div class="card-title">{{ task.title }}</div>
+          <div class="card-meta">
+            <code>{{ task.id }}</code>
+            @if (task.priority !== undefined) {
+              <span class="priority">P{{ task.priority }}</span>
+            }
+          </div>
+          <div class="badges">
+            @if (ready(task)) {
+              <span class="badge ready">ready</span>
+            }
+            @if (claimedIds().has(task.id)) {
+              <span class="badge claimed">claimed</span>
+            }
+          </div>
+          @for (label of task.labels | keyvalue; track label.key) {
+            @if (label.key !== 'ready') {
+              <span class="label">{{ label.key }}={{ label.value }}</span>
+            }
+          }
+        </article>
+      }
+    </section>
+  }
+</div>
+
+@if (pendingClose(); as pending) {
+  <div class="overlay">
+    <form
+      class="close-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="close-title"
+      (submit)="$event.preventDefault(); confirmClose()"
+    >
+      <h2 id="close-title">Close {{ pending.task.id }} as {{ titles[pending.target] }}</h2>
+      <p class="title">{{ pending.task.title }}</p>
+
+      <label>
+        Close reason
+        <select name="closeReason" (change)="setCloseReason($any($event.target).value)">
+          <option value="" [selected]="closeForm.closeReason === null">choose…</option>
+          @for (reason of closeReasons; track reason) {
+            <option [value]="reason" [selected]="closeForm.closeReason === reason">{{ reason }}</option>
+          }
+        </select>
+      </label>
+
+      @if (closeForm.closeReason === 'duplicate') {
+        <label>
+          Duplicate of (task id)
+          <input name="duplicateOf" [value]="closeForm.duplicateOf" (input)="setCloseField('duplicateOf', $any($event.target).value)" />
+        </label>
+      }
+
+      <label>
+        Output summary
+        <textarea name="outputSummary" rows="4" [value]="closeForm.outputSummary" (input)="setCloseField('outputSummary', $any($event.target).value)"></textarea>
+      </label>
+
+      <label>
+        Output files (one per line)
+        <textarea name="outputFiles" rows="3" [value]="closeForm.outputFiles" (input)="setCloseField('outputFiles', $any($event.target).value)"></textarea>
+      </label>
+
+      <div class="actions">
+        <button type="button" (click)="cancelClose()">Cancel</button>
+        <button type="submit" [disabled]="closeProblems().length > 0">Close task</button>
+      </div>
+    </form>
+  </div>
+}

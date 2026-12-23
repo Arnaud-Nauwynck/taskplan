@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>org.taskplan</groupId>
+    <artifactId>taskplan-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>taskplan-server-store-tck</artifactId>
+  <name>taskplan server store TCK</name>
+  <description>Runs the shared ResourceStore contract suites (from the server test-jar) against each storage backend</description>
+
+  <!-- Test-only module: no main sources. Each backend module adds its own test classes that extend the contracts. -->
+  <dependencies>
+    <dependency>
+      <!-- Plain classes jar: the main taskplan-server jar is a Spring Boot fat jar, not usable on a classpath. -->
+      <groupId>org.taskplan</groupId>
+      <artifactId>taskplan-server</artifactId>
+      <version>${project.version}</version>
+      <classifier>lib</classifier>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.taskplan</groupId>
+      <artifactId>taskplan-server</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>

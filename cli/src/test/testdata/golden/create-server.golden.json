@@ -1,0 +1,18 @@
+{
+  "step" : "create-server",
+  "exit" : 0,
+  "stdout" : {
+    "type" : "task",
+    "plan" : "golden",
+    "id" : "<id-2>",
+    "version" : "<version>",
+    "createdTime" : "<time>",
+    "updatedTime" : "<time>",
+    "createdBy" : "user:admin",
+    "updatedBy" : "<principal>",
+    "title" : "Implement the server",
+    "spec" : "",
+    "blockedBy" : [ "<id-1>" ],
+    "status" : "unstarted"
+  }
+}

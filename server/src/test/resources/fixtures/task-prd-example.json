@@ -1,0 +1,14 @@
+{
+  "title": "Add lease renewal to the claim CLI",
+  "spec": "Renew a held `lease` by merge-patching `ttl` with `If-Match`. Done when a renewed lease outlives its previous expiry and a stale holder gets 409.",
+  "status": "unstarted",
+  "preprompt": "You are working on the taskplan server, Java 21, Spring Boot.",
+  "contextCommands": ["taskplan show 2026-12-18:40", "git log -5 --oneline"],
+  "kind": "feature",
+  "priority": 1,
+  "size": "S",
+  "estimatedDuration": "PT2H",
+  "estimatedDifficulty": 2,
+  "parent": "2026-12-18:40",
+  "blockedBy": ["2026-12-19:97"]
+}

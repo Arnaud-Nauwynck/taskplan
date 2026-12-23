@@ -1,0 +1,13 @@
+{
+  "step" : "show-unknown-id",
+  "exit" : 4,
+  "stdout" : {
+    "detail" : "resource not found: task/golden/<id-6>",
+    "instance" : "/api/v1/plans/golden/task/<id-6>",
+    "status" : 404,
+    "title" : "Not Found",
+    "type" : "urn:taskplan:error:not_found",
+    "code" : "not_found",
+    "resourceKey" : "task/golden/<id-6>"
+  }
+}

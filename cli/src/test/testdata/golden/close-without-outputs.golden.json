@@ -1,0 +1,11 @@
+{
+  "step" : "close-without-outputs",
+  "exit" : 5,
+  "stdout" : {
+    "type" : "about:blank",
+    "title" : "Invalid input",
+    "status" : 400,
+    "code" : "invalid-input",
+    "detail" : "give --files <path>... or --files-from-git"
+  }
+}

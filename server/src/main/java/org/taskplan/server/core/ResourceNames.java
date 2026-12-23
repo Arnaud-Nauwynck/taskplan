@@ -27,10 +27,12 @@ public final class ResourceNames {
     private static final Pattern TYPE = Pattern.compile("[a-z][a-z0-9-]{0,62}");
     private static final Pattern PLAN = Pattern.compile(SEGMENT + "(\\." + SEGMENT + ")*");
     private static final Pattern DAY_ID = Pattern.compile("\\d{4}-\\d{2}-\\d{2}:\\d+");
-    private static final Pattern NAME_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,252}");
+    // A colon may join two alphanumeric parts, so a lease can carry the id of a day-id resource (2026-12-19:123).
+    private static final Pattern NAME_ID = Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9._/-]|:(?=[A-Za-z0-9])){0,252}");
     private static final Pattern LABEL_KEY_NAME = Pattern.compile(LABEL_NAME);
     private static final Pattern LABEL_KEY_PREFIX = Pattern.compile(DNS_LABEL + "(\\." + DNS_LABEL + ")*");
-    private static final Pattern LABEL_VALUE = Pattern.compile("(" + LABEL_NAME + ")?");
+    /** Kubernetes-style label values, or a canonical day id (the {@code comment} label {@code task} carries one). */
+    private static final Pattern LABEL_VALUE = Pattern.compile("(?:(" + LABEL_NAME + ")?|" + DAY_ID.pattern() + ")");
 
     private ResourceNames() {}
 

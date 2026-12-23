@@ -1,8 +1,12 @@
 package org.taskplan.server.api;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
+import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,6 +20,8 @@ import org.taskplan.server.core.ApiExceptions.ForbiddenException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
 import org.taskplan.server.core.ApiExceptions.PlanNotEmptyException;
+import org.taskplan.server.core.ListQuery;
+import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Plans;
 import org.taskplan.server.core.Resource;
@@ -23,6 +29,9 @@ import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceNames;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.Selectors.SortKey;
+import org.taskplan.server.security.Authorizer;
+import org.taskplan.server.security.Verb;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -34,14 +43,41 @@ import tools.jackson.databind.node.ObjectNode;
 @RequestMapping("/api/v1/plans")
 public class PlanController {
 
+    /** Largest page of {@link #list}; the same bound as the resource lists. */
+    static final int MAX_PAGE_SIZE = 500;
+
     private final ResourceStore store;
     private final Plans plans;
     private final Clock clock;
+    private final Authorizer authorizer;
 
-    public PlanController(ResourceStore store, Plans plans, Clock clock) {
+    public PlanController(ResourceStore store, Plans plans, Clock clock, Authorizer authorizer) {
         this.store = store;
         this.plans = plans;
         this.clock = clock;
+        this.authorizer = authorizer;
+    }
+
+    /**
+     * Lists the plans, one page at a time, ordered by id (the dotted path), so a client can show the real plan tree. The
+     * response has the list envelope: {@code items}, {@code version} (the store revision) and {@code continue} (the token of
+     * the next page, or null on the last one).
+     */
+    @GetMapping
+    public ResponseEntity<String> list(
+            @RequestParam(name = "limit", defaultValue = "100") int limit,
+            @RequestParam(name = "continue", required = false) String continueToken) {
+        // A token pinned by any constraint is refused the plan type (Authorizer.allows), so only unpinned tokens list.
+        authorizer.check(Plans.TYPE, Verb.LIST);
+        if (limit < 1 || limit > MAX_PAGE_SIZE) {
+            throw new InvalidException("limit must be between 1 and " + MAX_PAGE_SIZE + ", got " + limit);
+        }
+        ListResult page = store.list(new ListQuery(
+                Plans.TYPE, null, false, null, null, List.of(new SortKey("id", false)), limit, continueToken));
+        String items = page.items().stream().map(ResourceCodec::toJson).collect(Collectors.joining(","));
+        String next = page.continueToken() == null ? "null" : "\"" + page.continueToken() + "\"";
+        String json = "{\"items\":[" + items + "],\"version\":" + page.revision() + ",\"continue\":" + next + "}";
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(json);
     }
 
     /**
@@ -50,6 +86,7 @@ public class PlanController {
      */
     @PostMapping
     public ResponseEntity<String> create(@RequestBody byte[] body) {
+        authorizer.checkWrite(Plans.TYPE, Verb.CREATE);
         ObjectNode node = ResourceController.parseObject(body);
         JsonNode requested = node.remove("id");
         if (requested == null || !requested.isString()) {
@@ -66,32 +103,33 @@ public class PlanController {
                 0,
                 now,
                 now,
-                ResourceController.ANONYMOUS,
-                ResourceController.ANONYMOUS,
+                ResourceController.actor(),
+                ResourceController.actor(),
                 ResourceController.labelsOf(input),
                 input.expireTime(),
                 input.body()));
-        return ResourceController.written(
-                HttpStatus.CREATED, created, ResourceController.location(ResourceKey.of(created)));
+        // A plan has its own route: its location is /api/v1/plans/{plan}, not a nested resource path.
+        return ResourceController.written(HttpStatus.CREATED, created, URI.create("/api/v1/plans/" + id));
     }
 
     @GetMapping("/{plan}")
     public ResponseEntity<String> get(@PathVariable String plan) {
+        authorizer.check(Plans.TYPE, Verb.GET);
         return ResourceController.written(HttpStatus.OK, existing(plan), null);
     }
 
     /**
-     * Deletes an empty plan. A plan with sub-plans or resources is refused (409) unless {@code cascade=true}, which needs
-     * the admin role; roles do not exist yet, so the cascade is refused (403) until the security epic lands.
+     * Deletes an empty plan. A plan with sub-plans or resources is refused (409) unless {@code cascade=true}. The cascade is
+     * not implemented yet, so it is refused (403) after the delete check passes.
      */
     @DeleteMapping("/{plan}")
     public ResponseEntity<String> delete(
             @PathVariable String plan, @RequestParam(name = "cascade", defaultValue = "false") boolean cascade) {
+        authorizer.checkWrite(Plans.TYPE, Verb.DELETE);
         Resource last = existing(plan);
         if (plans.hasContents(plan)) {
             if (cascade) {
-                throw new ForbiddenException(
-                        "cascading delete needs the admin role; authentication is not implemented yet (taskplan-dxp)");
+                throw new ForbiddenException("cascading delete is not implemented yet");
             }
             throw new PlanNotEmptyException(plan);
         }

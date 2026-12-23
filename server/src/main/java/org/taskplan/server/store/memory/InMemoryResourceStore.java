@@ -12,6 +12,9 @@ import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.taskplan.server.core.ApiExceptions.GoneException;
+import org.taskplan.server.core.AuditPage;
+import org.taskplan.server.core.AuditQuery;
+import org.taskplan.server.core.AuditRecord;
 import org.taskplan.server.core.Event;
 import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
@@ -33,6 +36,7 @@ public final class InMemoryResourceStore implements ResourceStore {
     private final Object lock = new Object();
     private final TreeMap<ResourceKey, Resource> objects = new TreeMap<>(StoreSupport.ORDER);
     private final List<Event> log = new ArrayList<>();
+    private final List<AuditRecord> audit = new ArrayList<>();
     private final List<Listener> listeners = new ArrayList<>();
     private final Map<String, Long> dayCounters = new HashMap<>();
     private long revision;
@@ -66,6 +70,13 @@ public final class InMemoryResourceStore implements ResourceStore {
     }
 
     @Override
+    public Optional<Resource> expiredUnder(ResourceKey key) {
+        synchronized (lock) {
+            return Optional.ofNullable(StoreSupport.expiredAt(objects, key, clock.instant()));
+        }
+    }
+
+    @Override
     public ListResult list(ListQuery query) {
         synchronized (lock) {
             return StoreSupport.page(objects, query, clock.instant(), revision);
@@ -84,6 +95,7 @@ public final class InMemoryResourceStore implements ResourceStore {
                 }
             }
             revision = plan.revision();
+            audit.addAll(plan.audit());
             for (Event event : plan.events()) {
                 log.add(event);
                 publish(event);
@@ -96,6 +108,13 @@ public final class InMemoryResourceStore implements ResourceStore {
     public long currentRevision() {
         synchronized (lock) {
             return revision;
+        }
+    }
+
+    @Override
+    public AuditPage audit(AuditQuery query) {
+        synchronized (lock) {
+            return StoreSupport.audit(audit, query);
         }
     }
 

@@ -1,0 +1,27 @@
+{
+  "id": "lease",
+  "idStrategy": "name",
+  "scope": "plan",
+  "builtin": true,
+  "indexedFields": ["resourceType", "holder"],
+  "printerColumns": [
+    { "name": "ID", "jsonPath": "$.id", "type": "string" },
+    { "name": "RESOURCE", "jsonPath": "$.resourceType", "type": "string" },
+    { "name": "HOLDER", "jsonPath": "$.holder", "type": "string" },
+    { "name": "AGENT", "jsonPath": "$.agent", "type": "string" },
+    { "name": "EXPIRES", "jsonPath": "$.expireTime", "type": "date" }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["resourceType"],
+    "properties": {
+      "resourceType": { "enum": ["task", "workspace", "operator"] },
+      "holder": { "type": "string", "minLength": 1 },
+      "agent": { "type": "string", "maxLength": 256 },
+      "ttl": { "type": "string", "minLength": 2, "maxLength": 32 },
+      "acquiredTime": { "type": "string" },
+      "renewTime": { "type": "string" }
+    }
+  }
+}

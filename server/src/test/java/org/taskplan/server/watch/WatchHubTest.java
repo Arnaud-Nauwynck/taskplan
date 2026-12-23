@@ -17,8 +17,10 @@ import java.util.concurrent.Future;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.taskplan.server.core.ApiExceptions.GoneException;
+import org.taskplan.server.core.Event;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.Selectors;
 import org.taskplan.server.store.memory.InMemoryResourceStore;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -199,6 +201,60 @@ class WatchHubTest {
         store.create(res("task", "a.d", "w"));
         assertThat(change(sub.next(Duration.ofSeconds(1))).event().key().id()).isEqualTo("y");
         assertThat(sub.next(Duration.ofMillis(50))).isInstanceOf(WatchItem.Bookmark.class);
+        sub.close();
+    }
+
+    private static Resource labelled(String id, Map<String, String> labels) {
+        ObjectNode body = (ObjectNode) JSON.readTree("{}");
+        return new Resource("item", "proj", id, 0, T0, T0, "agent", "agent", labels, null, body);
+    }
+
+    @Test
+    void labelSelectorTransitionsAreDeliveredAsAddedModifiedAndSyntheticDeleted() throws Exception {
+        WatchHub hub = hub(WatchHub.DEFAULT_RING_CAPACITY);
+        WatchFilter ready = new WatchFilter(
+                "item", java.util.Set.of(), false, Selectors.LabelSelector.parse("ready=true"), null, null);
+        WatchSubscription sub = hub.subscribe(0, ready, 100);
+
+        Resource a = store.create(labelled("a", Map.of("ready", "true")));
+        Resource aStill = store.update(labelled("a", Map.of("ready", "true", "n", "1")), a.version());
+        Resource aOut = store.update(labelled("a", Map.of("ready", "false")), aStill.version());
+        Resource b = store.create(labelled("b", Map.of("ready", "false")));
+        store.update(labelled("b", Map.of("ready", "false", "n", "2")), b.version()); // neither matches: nothing
+        Resource aBack = store.update(labelled("a", Map.of("ready", "true")), aOut.version());
+
+        WatchItem.Change added = change(sub.next(Duration.ofSeconds(1)));
+        assertThat(added.event().type()).isEqualTo(Event.EventType.ADDED);
+        assertThat(added.event().version()).isEqualTo(a.version());
+
+        WatchItem.Change modified = change(sub.next(Duration.ofSeconds(1)));
+        assertThat(modified.event().type()).isEqualTo(Event.EventType.MODIFIED);
+        assertThat(modified.event().version()).isEqualTo(aStill.version());
+
+        WatchItem.Change deleted = change(sub.next(Duration.ofSeconds(1)));
+        assertThat(deleted.event().type()).isEqualTo(Event.EventType.DELETED);
+        assertThat(deleted.event().version()).isEqualTo(aOut.version());
+        assertThat(deleted.event().object().labels()).isEqualTo(Map.of("ready", "false"));
+
+        WatchItem.Change reAdded = change(sub.next(Duration.ofSeconds(1)));
+        assertThat(reAdded.event().type()).isEqualTo(Event.EventType.ADDED);
+        assertThat(reAdded.event().version()).isEqualTo(aBack.version());
+
+        assertThat(sub.next(Duration.ofMillis(50))).isEqualTo(new WatchItem.Bookmark(aBack.version()));
+        sub.close();
+    }
+
+    @Test
+    void initialSubscriptionSeesTransitionsRecordedAfterItsRevision() throws Exception {
+        WatchHub hub = hub(WatchHub.DEFAULT_RING_CAPACITY);
+        Resource a = store.create(labelled("a", Map.of("ready", "true")));
+        WatchFilter ready = new WatchFilter(
+                "item", java.util.Set.of(), false, Selectors.LabelSelector.parse("ready=true"), null, null);
+        WatchSubscription sub = hub.subscribe(a.version(), ready, 100);
+        store.update(labelled("a", Map.of("ready", "false")), a.version());
+
+        WatchItem.Change deleted = change(sub.next(Duration.ofSeconds(1)));
+        assertThat(deleted.event().type()).isEqualTo(Event.EventType.DELETED);
         sub.close();
     }
 }

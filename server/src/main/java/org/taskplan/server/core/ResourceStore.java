@@ -31,8 +31,24 @@ public interface ResourceStore {
      */
     List<Resource> expired();
 
+    /**
+     * The stored resource under {@code key} when its {@code expireTime} has passed at the store's time, else empty. The
+     * single-key form of {@link #expired()}, so a read can reap the one resource it found expired without scanning the store.
+     */
+    Optional<Resource> expiredUnder(ResourceKey key);
+
     /** One page of resources matching {@code query}, ordered by (plan, id). */
     ListResult list(ListQuery query);
+
+    /**
+     * Every live resource of {@code type} whose id is {@code id}, in any plan. Used for the tree-wide id uniqueness check, so
+     * a backend should answer it from an index rather than a scan; the default scans the type.
+     */
+    default List<Resource> withId(String type, String id) {
+        return list(ListQuery.all(type)).items().stream()
+                .filter(resource -> resource.id().equals(id))
+                .toList();
+    }
 
     /**
      * Commits the mutations atomically.
@@ -61,6 +77,31 @@ public interface ResourceStore {
 
     /** The revision of the last committed write, 0 when none. */
     long currentRevision();
+
+    /**
+     * Persists the current state so that a copy of the store's directory restores at least the returned revision, and
+     * returns that revision. Writers are not blocked. Only durable backends keep snapshots; the default throws.
+     *
+     * @throws UnsupportedOperationException when the backend keeps no snapshots
+     */
+    default long snapshot() {
+        throw new UnsupportedOperationException("this store keeps no snapshots");
+    }
+
+    /**
+     * One page of the audit log matching {@code query}, oldest first. Every committed mutation has exactly one record, written
+     * in the same atomic write as the resource; compaction of the event stream never removes records.
+     */
+    AuditPage audit(AuditQuery query);
+
+    /**
+     * Declares the indexes of a type: its {@code indexedFields} and {@code references}. A backend may keep in-memory indexes
+     * for them; the default keeps none and lists scan. Replaces any earlier declaration of the same type.
+     */
+    default void declareIndexes(TypeDefinition definition) {}
+
+    /** Drops the indexes declared for a type, when the type is removed. */
+    default void dropIndexes(String type) {}
 
     /**
      * Delivers the events with revision greater than {@code fromRevision} in order, then every later event as it is

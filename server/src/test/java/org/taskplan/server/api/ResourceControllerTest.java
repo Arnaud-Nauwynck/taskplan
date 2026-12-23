@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -25,18 +26,40 @@ class ResourceControllerTest extends HttpApiTest {
         ensureType("{\"id\":\"note\",\"idStrategy\":\"name\",\"scope\":\"plan\"}");
     }
 
+    /** The ETag of a task once the ready operator has labelled it ready, waiting up to 10 s for that write. */
+    private String awaitReadyLabelEtag(String path) throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (true) {
+            HttpResponse<String> response = send("GET", path, null, null, null);
+            if ("true"
+                    .equals(JSON.readTree(response.body())
+                            .path("labels")
+                            .path("ready")
+                            .stringValue())) {
+                return response.headers().firstValue("ETag").orElseThrow();
+            }
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("the ready operator never labelled " + path);
+            }
+            Thread.sleep(10);
+        }
+    }
+
     @Test
     void createGetReplaceAndDeleteDayIdResource() throws IOException, InterruptedException {
         HttpResponse<String> created =
-                send("POST", "/api/v1/plans/proj/task", JSON_TYPE, null, "{\"title\":\"first\"}");
+                send("POST", "/api/v1/plans/proj/task", JSON_TYPE, null, "{\"title\":\"first\",\"spec\":\"s\"}");
         assertThat(created.statusCode()).isEqualTo(201);
         JsonNode task = JSON.readTree(created.body());
         String id = task.get("id").stringValue();
         assertThat(id).matches("\\d{4}-\\d{2}-\\d{2}:\\d+");
         assertThat(task.get("plan").stringValue()).isEqualTo("proj");
-        assertThat(task.get("createdBy").stringValue()).isEqualTo("anonymous");
+        assertThat(task.get("createdBy").stringValue()).isEqualTo("user:admin");
         assertThat(created.headers().firstValue("Location")).hasValue("/api/v1/plans/proj/task/" + id);
-        String etag = created.headers().firstValue("ETag").orElseThrow();
+        // the ready operator labels a new task of this top-level plan, which moves its version: the etag is read once
+        // that
+        // write has landed, so the PUT below is not refused as stale
+        String etag = awaitReadyLabelEtag("/api/v1/plans/proj/task/" + id);
         assertThat(etag).matches("\"\\d+\"");
 
         HttpResponse<String> fetched = send("GET", "/api/v1/plans/proj/task/" + id, null, null, null);
@@ -44,13 +67,17 @@ class ResourceControllerTest extends HttpApiTest {
         assertThat(JSON.readTree(fetched.body()).get("title").stringValue()).isEqualTo("first");
 
         HttpResponse<String> replaced =
-                send("PUT", "/api/v1/plans/proj/task/" + id, JSON_TYPE, etag, "{\"title\":\"second\"}");
+                send("PUT", "/api/v1/plans/proj/task/" + id, JSON_TYPE, etag, "{\"title\":\"second\",\"spec\":\"s\"}");
         assertThat(replaced.statusCode()).isEqualTo(200);
         assertThat(JSON.readTree(replaced.body()).get("createdTime")).isEqualTo(task.get("createdTime"));
         String newEtag = replaced.headers().firstValue("ETag").orElseThrow();
         assertThat(newEtag).isNotEqualTo(etag);
 
-        HttpResponse<String> deleted = send("DELETE", "/api/v1/plans/proj/task/" + id, null, newEtag, null);
+        // the replace dropped the ready label, which the operator sets again: the DELETE takes the etag after that
+        // write
+        String deleteEtag = awaitReadyLabelEtag("/api/v1/plans/proj/task/" + id);
+        assertThat(deleteEtag).isNotBlank();
+        HttpResponse<String> deleted = send("DELETE", "/api/v1/plans/proj/task/" + id, null, deleteEtag, null);
         assertThat(deleted.statusCode()).isEqualTo(200);
         assertThat(JSON.readTree(deleted.body()).get("title").stringValue()).isEqualTo("second");
         assertThat(send("GET", "/api/v1/plans/proj/task/" + id, null, null, null)
@@ -60,60 +87,62 @@ class ResourceControllerTest extends HttpApiTest {
 
     @Test
     void staleIfMatchOnReplaceIsAVersionConflict() throws IOException, InterruptedException {
-        String id = createDay("proj", "task", "{\"title\":\"x\"}");
+        String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         String path = "/api/v1/plans/proj/task/" + id;
         HttpResponse<String> current = send("GET", path, null, null, null);
         String etag = current.headers().firstValue("ETag").orElseThrow();
-        assertThat(send("PUT", path, JSON_TYPE, etag, "{\"title\":\"y\"}").statusCode())
+        assertThat(send("PUT", path, JSON_TYPE, etag, "{\"title\":\"y\",\"spec\":\"s\"}")
+                        .statusCode())
                 .isEqualTo(200);
 
-        HttpResponse<String> stale = send("PUT", path, JSON_TYPE, etag, "{\"title\":\"z\"}");
+        HttpResponse<String> stale = send("PUT", path, JSON_TYPE, etag, "{\"title\":\"z\",\"spec\":\"s\"}");
         assertThat(stale.statusCode()).isEqualTo(409);
         assertThat(problemCode(stale)).isEqualTo("version_conflict");
     }
 
     @Test
     void replaceWithoutAnyPreconditionIsRejected() throws IOException, InterruptedException {
-        String id = createDay("proj", "task", "{\"title\":\"x\"}");
+        String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         HttpResponse<String> response =
-                send("PUT", "/api/v1/plans/proj/task/" + id, JSON_TYPE, null, "{\"title\":\"y\"}");
+                send("PUT", "/api/v1/plans/proj/task/" + id, JSON_TYPE, null, "{\"title\":\"y\",\"spec\":\"s\"}");
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(problemCode(response)).isEqualTo("invalid");
     }
 
     @Test
     void replaceAcceptsVersionInBody() throws IOException, InterruptedException {
-        String id = createDay("proj", "task", "{\"title\":\"x\"}");
+        String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         String path = "/api/v1/plans/proj/task/" + id;
         long version = JSON.readTree(send("GET", path, null, null, null).body())
                 .get("version")
                 .longValue();
         HttpResponse<String> replaced =
-                send("PUT", path, JSON_TYPE, null, "{\"version\":" + version + ",\"title\":\"y\"}");
+                send("PUT", path, JSON_TYPE, null, "{\"version\":" + version + ",\"title\":\"y\",\"spec\":\"s\"}");
         assertThat(replaced.statusCode()).isEqualTo(200);
     }
 
     @Test
     void mergePatchMergesBodyAndRemovesNullFields() throws IOException, InterruptedException {
-        String id = createDay("proj", "task", "{\"title\":\"x\",\"priority\":2,\"spec\":{\"a\":1,\"b\":2}}");
+        String id =
+                createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\",\"priority\":2,\"meta\":{\"a\":1,\"b\":2}}");
         String path = "/api/v1/plans/proj/task/" + id;
         HttpResponse<String> patched =
-                send("PATCH", path, PATCH_TYPE, null, "{\"priority\":null,\"spec\":{\"b\":3,\"c\":4}}");
+                send("PATCH", path, PATCH_TYPE, null, "{\"priority\":null,\"meta\":{\"b\":3,\"c\":4}}");
         assertThat(patched.statusCode()).isEqualTo(200);
         JsonNode result = JSON.readTree(patched.body());
         assertThat(result.get("title").stringValue()).isEqualTo("x");
         assertThat(result.has("priority")).isFalse();
-        assertThat(result.get("spec").get("a").longValue()).isEqualTo(1);
-        assertThat(result.get("spec").get("b").longValue()).isEqualTo(3);
-        assertThat(result.get("spec").get("c").longValue()).isEqualTo(4);
+        assertThat(result.get("meta").get("a").longValue()).isEqualTo(1);
+        assertThat(result.get("meta").get("b").longValue()).isEqualTo(3);
+        assertThat(result.get("meta").get("c").longValue()).isEqualTo(4);
     }
 
     @Test
     void mergePatchWithoutIfMatchAppliesToLatestVersion() throws IOException, InterruptedException {
-        String id = createDay("proj", "task", "{\"title\":\"x\"}");
+        String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         String path = "/api/v1/plans/proj/task/" + id;
         send("PATCH", path, PATCH_TYPE, null, "{\"labels\":{\"ready\":\"true\"}}");
-        HttpResponse<String> patched = send("PATCH", path, PATCH_TYPE, null, "{\"title\":\"y\"}");
+        HttpResponse<String> patched = send("PATCH", path, PATCH_TYPE, null, "{\"title\":\"y\",\"spec\":\"s\"}");
         assertThat(patched.statusCode()).isEqualTo(200);
         JsonNode result = JSON.readTree(patched.body());
         assertThat(result.get("title").stringValue()).isEqualTo("y");
@@ -122,19 +151,19 @@ class ResourceControllerTest extends HttpApiTest {
 
     @Test
     void mergePatchWithStaleIfMatchIsAVersionConflict() throws IOException, InterruptedException {
-        String id = createDay("proj", "task", "{\"title\":\"x\"}");
+        String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         String path = "/api/v1/plans/proj/task/" + id;
         String etag =
                 send("GET", path, null, null, null).headers().firstValue("ETag").orElseThrow();
-        send("PATCH", path, PATCH_TYPE, null, "{\"title\":\"y\"}");
-        HttpResponse<String> stale = send("PATCH", path, PATCH_TYPE, etag, "{\"title\":\"z\"}");
+        send("PATCH", path, PATCH_TYPE, null, "{\"title\":\"y\",\"spec\":\"s\"}");
+        HttpResponse<String> stale = send("PATCH", path, PATCH_TYPE, etag, "{\"title\":\"z\",\"spec\":\"s\"}");
         assertThat(stale.statusCode()).isEqualTo(409);
         assertThat(problemCode(stale)).isEqualTo("version_conflict");
     }
 
     @Test
     void mergePatchCannotTouchServerFields() throws IOException, InterruptedException {
-        String id = createDay("proj", "task", "{\"title\":\"x\"}");
+        String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         HttpResponse<String> response =
                 send("PATCH", "/api/v1/plans/proj/task/" + id, PATCH_TYPE, null, "{\"createdBy\":\"someone\"}");
         assertThat(response.statusCode()).isEqualTo(400);
@@ -143,9 +172,9 @@ class ResourceControllerTest extends HttpApiTest {
 
     @Test
     void mergePatchNeedsTheMergePatchContentType() throws IOException, InterruptedException {
-        String id = createDay("proj", "task", "{\"title\":\"x\"}");
+        String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         HttpResponse<String> response =
-                send("PATCH", "/api/v1/plans/proj/task/" + id, JSON_TYPE, null, "{\"title\":\"y\"}");
+                send("PATCH", "/api/v1/plans/proj/task/" + id, JSON_TYPE, null, "{\"title\":\"y\",\"spec\":\"s\"}");
         assertThat(response.statusCode()).isEqualTo(415);
     }
 
@@ -187,10 +216,20 @@ class ResourceControllerTest extends HttpApiTest {
     void retriedCreateWithSameKeyReturnsTheFirstResult() throws IOException, InterruptedException {
         String key = "retry-" + System.nanoTime();
         HttpResponse<String> first = sendWithHeader(
-                "POST", "/api/v1/plans/proj/task", JSON_TYPE, "Idempotency-Key", key, "{\"title\":\"once\"}");
+                "POST",
+                "/api/v1/plans/proj/task",
+                JSON_TYPE,
+                "Idempotency-Key",
+                key,
+                "{\"title\":\"once\",\"spec\":\"s\"}");
         assertThat(first.statusCode()).isEqualTo(201);
         HttpResponse<String> retry = sendWithHeader(
-                "POST", "/api/v1/plans/proj/task", JSON_TYPE, "Idempotency-Key", key, "{\"title\":\"once\"}");
+                "POST",
+                "/api/v1/plans/proj/task",
+                JSON_TYPE,
+                "Idempotency-Key",
+                key,
+                "{\"title\":\"once\",\"spec\":\"s\"}");
         assertThat(retry.statusCode()).isEqualTo(201);
         assertThat(retry.body()).isEqualTo(first.body());
         assertThat(retry.headers().firstValue("Location"))
@@ -207,11 +246,16 @@ class ResourceControllerTest extends HttpApiTest {
                                 JSON_TYPE,
                                 "Idempotency-Key",
                                 key,
-                                "{\"title\":\"a\"}")
+                                "{\"title\":\"a\",\"spec\":\"s\"}")
                         .statusCode())
                 .isEqualTo(201);
         HttpResponse<String> other = sendWithHeader(
-                "POST", "/api/v1/plans/proj/task", JSON_TYPE, "Idempotency-Key", key, "{\"title\":\"b\"}");
+                "POST",
+                "/api/v1/plans/proj/task",
+                JSON_TYPE,
+                "Idempotency-Key",
+                key,
+                "{\"title\":\"b\",\"spec\":\"s\"}");
         assertThat(other.statusCode()).isEqualTo(422);
         assertThat(problemCode(other)).isEqualTo("idempotency_mismatch");
     }
@@ -226,11 +270,16 @@ class ResourceControllerTest extends HttpApiTest {
                                 JSON_TYPE,
                                 "Idempotency-Key",
                                 key,
-                                "{\"title\":\"a\"}")
+                                "{\"title\":\"a\",\"spec\":\"s\"}")
                         .statusCode())
                 .isEqualTo(201);
         HttpResponse<String> elsewhere = sendWithHeader(
-                "POST", "/api/v1/plans/other/task", JSON_TYPE, "Idempotency-Key", key, "{\"title\":\"a\"}");
+                "POST",
+                "/api/v1/plans/other/task",
+                JSON_TYPE,
+                "Idempotency-Key",
+                key,
+                "{\"title\":\"a\",\"spec\":\"s\"}");
         assertThat(elsewhere.statusCode()).isEqualTo(422);
         assertThat(problemCode(elsewhere)).isEqualTo("idempotency_mismatch");
     }
@@ -243,7 +292,7 @@ class ResourceControllerTest extends HttpApiTest {
                                 JSON_TYPE,
                                 "Idempotency-Key",
                                 "k1-" + System.nanoTime(),
-                                "{}")
+                                "{\"title\":\"k1\",\"spec\":\"s\"}")
                         .body())
                 .get("id")
                 .stringValue();
@@ -253,7 +302,7 @@ class ResourceControllerTest extends HttpApiTest {
                                 JSON_TYPE,
                                 "Idempotency-Key",
                                 "k2-" + System.nanoTime(),
-                                "{}")
+                                "{\"title\":\"k2\",\"spec\":\"s\"}")
                         .body())
                 .get("id")
                 .stringValue();
@@ -274,7 +323,7 @@ class ResourceControllerTest extends HttpApiTest {
      */
     @Test
     void disjointMergePatchesFromConcurrentWritersLoseNoUpdate() throws Exception {
-        String id = createDay("proj", "task", "{\"title\":\"shared\"}");
+        String id = createDay("proj", "task", "{\"title\":\"shared\",\"spec\":\"s\"}");
         String path = "/api/v1/plans/proj/task/" + id;
         int rounds = 1000;
         ExecutorService writers = Executors.newFixedThreadPool(2);
@@ -300,6 +349,44 @@ class ResourceControllerTest extends HttpApiTest {
         assertThat(task.get("agent").get("n").asInt()).isEqualTo(rounds);
         assertThat(task.get("runner").get("n").asInt()).isEqualTo(rounds);
         assertThat(task.get("title").stringValue()).isEqualTo("shared");
+    }
+
+    @Test
+    void nameIdWithSlashIsUrlEncodedInPaths() throws IOException, InterruptedException {
+        // A name id may contain '/'; clients send it as %2F, which Tomcat and Spring Security reject by default.
+        String id = "host/repo/slot-1";
+        String encoded = "host%2Frepo%2Fslot-1";
+        HttpResponse<String> created =
+                send("POST", "/api/v1/plans/proj/note", JSON_TYPE, null, "{\"id\":\"" + id + "\",\"title\":\"first\"}");
+        assertThat(created.statusCode()).isEqualTo(201);
+        assertThat(JSON.readTree(created.body()).get("id").stringValue()).isEqualTo(id);
+        assertThat(created.headers().firstValue("Location")).hasValue("/api/v1/plans/proj/note/" + encoded);
+        String etag = created.headers().firstValue("ETag").orElseThrow();
+
+        HttpResponse<String> fetched = send("GET", "/api/v1/plans/proj/note/" + encoded, null, null, null);
+        assertThat(fetched.statusCode()).as(fetched.body()).isEqualTo(200);
+        assertThat(JSON.readTree(fetched.body()).get("title").stringValue()).isEqualTo("first");
+
+        HttpResponse<String> replaced =
+                send("PUT", "/api/v1/plans/proj/note/" + encoded, JSON_TYPE, etag, "{\"title\":\"second\"}");
+        assertThat(replaced.statusCode()).as(replaced.body()).isEqualTo(200);
+        String newEtag = replaced.headers().firstValue("ETag").orElseThrow();
+
+        HttpResponse<String> deleted = send("DELETE", "/api/v1/plans/proj/note/" + encoded, null, newEtag, null);
+        assertThat(deleted.statusCode()).isEqualTo(200);
+        assertThat(send("GET", "/api/v1/plans/proj/note/" + encoded, null, null, null)
+                        .statusCode())
+                .isEqualTo(404);
+    }
+
+    @Test
+    void dayIdWithEncodedColonIsDecodedInPaths() throws IOException, InterruptedException {
+        // The CLI percent-encodes every path segment, so a day id arrives as 2026-12-22%3A12.
+        String id = createDay("proj", "task", "{\"title\":\"colon\",\"spec\":\"s\"}");
+        HttpResponse<String> fetched =
+                send("GET", "/api/v1/plans/proj/task/" + id.replace(":", "%3A"), null, null, null);
+        assertThat(fetched.statusCode()).as(fetched.body()).isEqualTo(200);
+        assertThat(JSON.readTree(fetched.body()).get("id").stringValue()).isEqualTo(id);
     }
 
     @Test

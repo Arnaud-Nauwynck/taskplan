@@ -151,6 +151,10 @@ class ResourceTest {
                 .hasMessageContaining("prefix must be a DNS subdomain");
         assertThatThrownBy(() -> ResourceNames.checkLabels(Map.of("k", "bad value")))
                 .hasMessageContaining("label value");
+        // a canonical day id is a valid value (comment labels.task), a near miss is not
+        assertThat(ResourceNames.checkLabels(Map.of("task", "2026-12-22:7"))).containsEntry("task", "2026-12-22:7");
+        assertThatThrownBy(() -> ResourceNames.checkLabels(Map.of("task", ":7")))
+                .hasMessageContaining("label value");
     }
 
     @Test

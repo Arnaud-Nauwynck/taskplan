@@ -14,10 +14,16 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   info:
     build:
       enabled: true
+
+logging:
+  structured:
+    format:
+      # One JSON object per line on the console; MDC keys (requestId, principal, plan, type, id, revision...) become fields.
+      console: logstash
 
 taskplan:
   # File backend storage directory (event log and snapshots).
@@ -25,8 +31,37 @@ taskplan:
   ids:
     # IANA zone whose current date is the day part of new ids; exposed at GET /api/v1/info.
     timezone: UTC
+  admission:
+    cel:
+      # Evaluation steps one CEL admission hook may take before it is stopped; its failurePolicy then applies.
+      cost-limit: 10000
   watch:
     # A silent stream gets a bookmark or heartbeat this often; keep it below the idle timeout of any proxy.
     heartbeat: 15s
     # Longest life of a watch stream, and the default without timeoutSeconds.
     timeout: 1h
+  rate-limit:
+    # Token buckets per principal (writes and reads); a request over its bucket gets 429 with Retry-After.
+    enabled: true
+    # Agents and service accounts (default class).
+    agent:
+      writes-per-second: 10
+      writes-burst: 50
+      reads-per-second: 50
+      reads-burst: 200
+    # Operators and runners.
+    operator:
+      writes-per-second: 50
+      writes-burst: 200
+      reads-per-second: 200
+      reads-burst: 500
+    # Human sessions (UI and CLI).
+    human:
+      writes-per-second: 5
+      writes-burst: 30
+      reads-per-second: 20
+      reads-burst: 100
+    # Class overrides by principal string, e.g. service-account:runner-1: operator
+    principals: {}
+    # Watch streams one principal may hold open at the same time.
+    watches-per-principal: 20

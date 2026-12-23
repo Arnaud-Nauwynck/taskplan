@@ -1,0 +1,31 @@
+{
+  "id": "comment",
+  "idStrategy": "day",
+  "scope": "plan",
+  "builtin": true,
+  "indexedFields": ["task", "kind"],
+  "textFields": ["body"],
+  "printerColumns": [
+    { "name": "ID", "jsonPath": "$.id", "type": "string" },
+    { "name": "TASK", "jsonPath": "$.task", "type": "string" },
+    { "name": "KIND", "jsonPath": "$.kind", "type": "string" },
+    { "name": "AUTHOR", "jsonPath": "$.createdBy", "type": "string" },
+    { "name": "AGE", "jsonPath": "$.createdTime", "type": "date" }
+  ],
+  "references": [
+    { "field": "task", "targetType": "task", "many": false }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["task", "body"],
+    "properties": {
+      "task": { "$ref": "#/$defs/dayId" },
+      "kind": { "enum": ["comment", "context"] },
+      "body": { "type": "string", "minLength": 1, "maxLength": 262144 }
+    },
+    "$defs": {
+      "dayId": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}:\\d+$" }
+    }
+  }
+}

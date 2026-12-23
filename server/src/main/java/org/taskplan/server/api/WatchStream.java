@@ -82,16 +82,28 @@ final class WatchStream {
      * Streams {@code subscription} until the timeout, the end of the subscription, or the client going away; closes it in
      * every case.
      *
-     * @param from revision the watch starts after, announced in an opening bookmark
+     * @param from revision the watch starts after, announced in a bookmark after the initial events
+     * @param initial the ADDED events of the initial state (sendInitialEvents), sent before that bookmark; empty otherwise
      */
-    void run(WatchSubscription subscription, long from, Format format, Duration timeout, HttpServletResponse response) {
+    void run(
+            WatchSubscription subscription,
+            long from,
+            List<Event> initial,
+            Format format,
+            Duration timeout,
+            HttpServletResponse response) {
         try (subscription) {
             response.setStatus(HttpServletResponse.SC_OK);
             response.setContentType(format.mediaType.toString());
             response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
             response.setHeader("X-Accel-Buffering", "no"); // nginx would hold events back
             OutputStream out = response.getOutputStream();
-            // Sends the headers at once, and gives a client without a starting revision one to resume from.
+            // Sends the headers at once. The bookmark gives a client without a starting revision one to resume from,
+            // and
+            // follows the initial events, so resuming from it never skips one.
+            for (Event event : initial) {
+                write(out, change(format, event));
+            }
             write(out, bookmark(format, from));
             pump(subscription, from, format, timeout, out);
         } catch (IOException e) {

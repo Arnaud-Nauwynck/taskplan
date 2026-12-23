@@ -1,0 +1,64 @@
+{
+  "id": "workspace-pool",
+  "idStrategy": "name",
+  "scope": "plan",
+  "builtin": true,
+  "indexedFields": ["mode"],
+  "printerColumns": [
+    { "name": "NAME", "jsonPath": "$.id", "type": "string" },
+    { "name": "MODE", "jsonPath": "$.mode", "type": "string" },
+    { "name": "REPOSITORY", "jsonPath": "$.template.repository", "type": "string" },
+    { "name": "MIN", "jsonPath": "$.min", "type": "integer" },
+    { "name": "MAX", "jsonPath": "$.max", "type": "integer" }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["template", "min", "max"],
+    "properties": {
+      "template": {
+        "type": "object",
+        "required": ["repository", "baseRef"],
+        "additionalProperties": false,
+        "properties": {
+          "repository": { "type": "string", "minLength": 1 },
+          "baseRef": { "type": "string", "minLength": 1 },
+          "submodules": {
+            "oneOf": [
+              { "const": "all" },
+              { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            ]
+          },
+          "sparsePaths": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "pattern": "^(?!/)" }
+          },
+          "setupCommands": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "cachePaths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+          "executors": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "enum": ["shell", "container", "prompt"] }
+          }
+        }
+      },
+      "hostSelector": { "type": "object", "additionalProperties": { "type": "string" } },
+      "mode": { "enum": ["push", "pull"] },
+      "contextCommandAllowlist": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+      "min": { "type": "integer", "minimum": 0 },
+      "max": { "type": "integer", "minimum": 1 },
+      "minIdle": { "type": "integer", "minimum": 0 },
+      "idleTimeout": { "$ref": "#/$defs/duration" },
+      "maxReuses": { "type": "integer", "minimum": 1 },
+      "runTimeout": { "$ref": "#/$defs/duration" }
+    },
+    "$defs": {
+      "duration": {
+        "type": "string",
+        "pattern": "^P(?!$)(\\d+Y)?(\\d+M)?(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+(\\.\\d+)?S)?)?$"
+      }
+    }
+  }
+}

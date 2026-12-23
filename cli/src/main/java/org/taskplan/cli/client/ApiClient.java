@@ -1,7 +1,9 @@
 package org.taskplan.cli.client;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -14,6 +16,8 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import org.taskplan.cli.config.ClientConfig;
 
 /**
@@ -35,6 +39,7 @@ public final class ApiClient {
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
 
     private static final String JSON = "application/json";
+    private static final String NDJSON = "application/x-ndjson";
 
     private final String baseUrl;
     private final ClientConfig config;
@@ -81,20 +86,18 @@ public final class ApiClient {
 
     /** As {@link #send(String, String, String)}, with an explicit {@code Content-Type} (for example merge-patch). */
     public ApiResult send(String method, String path, String jsonBody, String contentType) {
-        HttpRequest.Builder request;
-        try {
-            request = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                    .timeout(timeout)
-                    .header("Accept", JSON)
-                    .header("User-Agent", userAgent);
-        } catch (IllegalArgumentException e) {
-            return ApiResult.unavailable("invalid server URL or path: " + e.getMessage());
-        }
-        if (config.token() != null) {
-            request.header("Authorization", "Bearer " + config.token());
-        }
-        if (config.agent() != null) {
-            request.header("Taskplan-Agent", config.agent());
+        return send(method, path, jsonBody, contentType, Map.of());
+    }
+
+    /**
+     * As {@link #send(String, String, String, String)}, with extra request headers (for example {@code If-Match}). An extra
+     * header replaces the default of the same name, so {@code Accept} can be overridden.
+     */
+    public ApiResult send(
+            String method, String path, String jsonBody, String contentType, Map<String, String> extraHeaders) {
+        HttpRequest.Builder request = newRequest(path, extraHeaders);
+        if (request == null) {
+            return ApiResult.unavailable("invalid server URL or path: " + path);
         }
         BodyPublisher body = jsonBody == null ? BodyPublishers.noBody() : BodyPublishers.ofString(jsonBody);
         if (jsonBody != null) {
@@ -112,6 +115,64 @@ public final class ApiClient {
             Thread.currentThread().interrupt();
             return ApiResult.unavailable("interrupted");
         }
+    }
+
+    /**
+     * Opens a streaming {@code GET} (a watch) and hands each non-blank body line to {@code onLine} as it arrives.
+     *
+     * <p>The result is {@code 2xx} with an empty body once the server ends the stream, and the HTTP error (with its body)
+     * otherwise. A stream that breaks after it opened, or a request that gets no response, yields
+     * {@link ApiResult#NO_RESPONSE}: the caller may treat that as a dropped connection and resume.
+     */
+    public ApiResult stream(String path, Consumer<String> onLine) {
+        HttpRequest.Builder request = newRequest(path, Map.of("Accept", NDJSON));
+        if (request == null) {
+            return ApiResult.unavailable("invalid server URL or path: " + path);
+        }
+        request.GET();
+        try {
+            HttpResponse<InputStream> response = http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+            int status = response.statusCode();
+            try (BufferedReader reader =
+                    new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                if (status < 200 || status >= 300) {
+                    return new ApiResult(status, reader.lines().collect(Collectors.joining("\n")));
+                }
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.isBlank()) {
+                        onLine.accept(line);
+                    }
+                }
+                return new ApiResult(status, "");
+            }
+        } catch (IOException e) {
+            return ApiResult.unavailable(describe(e));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ApiResult.unavailable("interrupted");
+        }
+    }
+
+    /** A request builder with the common headers, or null when the URL or path is invalid. */
+    private HttpRequest.Builder newRequest(String path, Map<String, String> extraHeaders) {
+        HttpRequest.Builder request;
+        try {
+            request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                    .timeout(timeout)
+                    .header("Accept", JSON)
+                    .header("User-Agent", userAgent);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (config.token() != null) {
+            request.header("Authorization", "Bearer " + config.token());
+        }
+        if (config.agent() != null) {
+            request.header("Taskplan-Agent", config.agent());
+        }
+        extraHeaders.forEach(request::setHeader);
+        return request;
     }
 
     /**

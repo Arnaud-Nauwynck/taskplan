@@ -1,0 +1,19 @@
+{
+  "step" : "create-design",
+  "exit" : 0,
+  "stdout" : {
+    "type" : "task",
+    "plan" : "golden",
+    "id" : "<id-1>",
+    "version" : "<version>",
+    "createdTime" : "<time>",
+    "updatedTime" : "<time>",
+    "createdBy" : "user:admin",
+    "updatedBy" : "<principal>",
+    "title" : "Design the API",
+    "spec" : "",
+    "kind" : "task",
+    "priority" : 1,
+    "status" : "unstarted"
+  }
+}

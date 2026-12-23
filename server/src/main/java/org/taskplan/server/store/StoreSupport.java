@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -16,16 +17,22 @@ import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
 import org.taskplan.server.core.ApiExceptions.VersionConflictException;
+import org.taskplan.server.core.AuditPage;
+import org.taskplan.server.core.AuditQuery;
+import org.taskplan.server.core.AuditRecord;
 import org.taskplan.server.core.ErrorCode;
 import org.taskplan.server.core.Event;
 import org.taskplan.server.core.Event.EventType;
+import org.taskplan.server.core.JsonDiff;
 import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.Mutation;
 import org.taskplan.server.core.Resource;
+import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.Selectors;
 import org.taskplan.server.core.Selectors.SortKey;
+import org.taskplan.server.core.WriteContext;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -53,9 +60,15 @@ public final class StoreSupport {
      * @param events one event per mutation, in batch order
      * @param changes the final state per key touched by the batch; null means deleted
      * @param results the stored resources of the create and update mutations, in batch order
+     * @param audit one audit record per event, in event order
      * @param revision the revision after the batch
      */
-    public record Plan(List<Event> events, Map<ResourceKey, Resource> changes, List<Resource> results, long revision) {}
+    public record Plan(
+            List<Event> events,
+            Map<ResourceKey, Resource> changes,
+            List<Resource> results,
+            List<AuditRecord> audit,
+            long revision) {}
 
     /** The stored resource under {@code key} if it is live (present and not expired) at {@code now}, else null. */
     public static Resource live(Map<ResourceKey, Resource> objects, ResourceKey key, Instant now) {
@@ -75,6 +88,8 @@ public final class StoreSupport {
         Map<ResourceKey, Resource> changes = new HashMap<>();
         List<Event> events = new ArrayList<>();
         List<Resource> results = new ArrayList<>();
+        List<AuditRecord> audit = new ArrayList<>();
+        WriteContext context = WriteContext.CURRENT.isBound() ? WriteContext.CURRENT.get() : null;
         long next = revision;
         for (Mutation mutation : mutations) {
             next++;
@@ -89,11 +104,14 @@ public final class StoreSupport {
                     Resource lingering = changes.containsKey(key) ? changes.get(key) : objects.get(key);
                     if (lingering != null) {
                         events.add(new Event(EventType.DELETED, key, next, lingering));
+                        audit.add(
+                                auditOf(context, false, AuditRecord.DELETE, next, now, lingering, removal(lingering)));
                         next++;
                     }
                     Resource stored = create.resource().withVersion(next);
                     changes.put(key, stored);
                     events.add(new Event(EventType.ADDED, key, next, stored));
+                    audit.add(auditOf(context, true, AuditRecord.CREATE, next, now, stored, creation(stored)));
                     results.add(stored);
                 }
                 case Mutation.Update update -> {
@@ -102,7 +120,8 @@ public final class StoreSupport {
                     checkVersion(before, update.expectedVersion(), key);
                     Resource stored = update.resource().withVersion(next);
                     changes.put(key, stored);
-                    events.add(new Event(EventType.MODIFIED, key, next, stored));
+                    events.add(new Event(EventType.MODIFIED, key, next, stored, before.labels()));
+                    audit.add(auditOf(context, true, AuditRecord.REPLACE, next, now, stored, change(before, stored)));
                     results.add(stored);
                 }
                 case Mutation.Delete delete -> {
@@ -111,6 +130,7 @@ public final class StoreSupport {
                     checkVersion(before, delete.expectedVersion(), key);
                     changes.put(key, null);
                     events.add(new Event(EventType.DELETED, key, next, before));
+                    audit.add(auditOf(context, true, AuditRecord.DELETE, next, now, before, removal(before)));
                 }
                 case Mutation.Expire expire -> {
                     ResourceKey key = expire.key();
@@ -124,10 +144,55 @@ public final class StoreSupport {
                     checkVersion(stored, expire.expectedVersion(), key);
                     changes.put(key, null);
                     events.add(new Event(EventType.DELETED, key, next, stored));
+                    audit.add(auditOf(context, false, AuditRecord.DELETE, next, now, stored, removal(stored)));
                 }
             }
         }
-        return new Plan(events, changes, results, next);
+        return new Plan(events, changes, results, audit, next);
+    }
+
+    /**
+     * The audit record of one write. The actor and request id come from the request's {@link WriteContext} when it has them,
+     * else the actor is the resource's last writer. The verb is the context's verb when {@code verbFromContext} (the write the
+     * request asked for), else {@code defaultVerb} (a write the store makes on the side, such as the removal of an expired
+     * resource a create replaces).
+     */
+    private static AuditRecord auditOf(
+            WriteContext context,
+            boolean verbFromContext,
+            String defaultVerb,
+            long revision,
+            Instant now,
+            Resource resource,
+            JsonNode patch) {
+        String verb = verbFromContext && context != null && context.verb() != null ? context.verb() : defaultVerb;
+        String actor = context == null || context.actor() == null ? resource.updatedBy() : context.actor();
+        String requestId = context == null ? null : context.requestId();
+        return new AuditRecord(
+                revision, now, actor, verb, resource.type(), resource.plan(), resource.id(), patch, requestId);
+    }
+
+    private static JsonNode documentOf(Resource resource) {
+        return JSON.readTree(ResourceCodec.toJson(resource));
+    }
+
+    /** Patch of a create: one {@code add} at the root carrying the new document. */
+    private static JsonNode creation(Resource stored) {
+        ArrayNode patch = JSON.createArrayNode();
+        patch.addObject().put("op", "add").put("path", "").set("value", documentOf(stored));
+        return patch;
+    }
+
+    /** Patch of a delete: one {@code remove} at the root carrying the removed document in {@code value}. */
+    private static JsonNode removal(Resource removed) {
+        ArrayNode patch = JSON.createArrayNode();
+        patch.addObject().put("op", "remove").put("path", "").set("value", documentOf(removed));
+        return patch;
+    }
+
+    /** Patch of an update: the RFC 6902 diff from the old document to the new one. */
+    private static JsonNode change(Resource before, Resource after) {
+        return JsonDiff.diff(documentOf(before), documentOf(after));
     }
 
     /**
@@ -140,19 +205,35 @@ public final class StoreSupport {
      */
     public static ListResult page(
             NavigableMap<ResourceKey, Resource> objects, ListQuery query, Instant now, long revision) {
+        return page(objects, query, now, revision, objects.keySet());
+    }
+
+    /**
+     * Same as {@link #page(NavigableMap, ListQuery, Instant, long)}, but only the {@code candidates} are examined. An index
+     * passes a superset of the matches, and the filter here decides every match, so the result is the same as a full scan.
+     */
+    public static ListResult page(
+            Map<ResourceKey, Resource> objects,
+            ListQuery query,
+            Instant now,
+            long revision,
+            Collection<ResourceKey> candidates) {
         List<SortKey> sort = query.sort().isEmpty() ? ListQuery.DEFAULT_SORT : query.sort();
         List<Row> rows = new ArrayList<>();
-        for (Map.Entry<ResourceKey, Resource> entry : objects.entrySet()) {
-            ResourceKey key = entry.getKey();
+        for (ResourceKey key : candidates) {
             if (!key.type().equals(query.type())) {
                 continue;
             }
-            Resource resource = entry.getValue();
+            Resource resource = objects.get(key);
+            if (resource == null) {
+                continue;
+            }
             if (resource.isExpired(now) || !planMatches(query, key.plan())) {
                 continue;
             }
             if (!query.labelSelector().matches(resource.labels())
-                    || !query.fieldSelector().matches(resource)) {
+                    || !query.fieldSelector().matches(resource)
+                    || !query.textSearch().matches(resource)) {
                 continue;
             }
             List<JsonNode> values = new ArrayList<>(sort.size());
@@ -280,6 +361,52 @@ public final class StoreSupport {
 
     private static InvalidException invalidToken(String detail) {
         return new InvalidException(ErrorCode.INVALID, detail, List.of());
+    }
+
+    /**
+     * One page of the audit records matching {@code query}. {@code log} holds every record in revision order. The continue
+     * token names the revision of the last record returned; the next page starts after it.
+     *
+     * @throws InvalidException {@code invalid} (400) for a malformed continue token
+     */
+    public static AuditPage audit(List<AuditRecord> log, AuditQuery query) {
+        long after = 0;
+        if (query.continueToken() != null) {
+            try {
+                String raw = new String(Base64.getUrlDecoder().decode(query.continueToken()), StandardCharsets.UTF_8);
+                after = Long.parseLong(raw);
+            } catch (IllegalArgumentException e) {
+                throw invalidToken("invalid continue token");
+            }
+        }
+        List<AuditRecord> items = new ArrayList<>();
+        for (AuditRecord record : log) {
+            if (record.revision() <= after || !auditMatches(query, record)) {
+                continue;
+            }
+            if (items.size() == query.limit()) {
+                String last = items.getLast().revision() + "";
+                return new AuditPage(
+                        items,
+                        Base64.getUrlEncoder().withoutPadding().encodeToString(last.getBytes(StandardCharsets.UTF_8)));
+            }
+            items.add(record);
+        }
+        return new AuditPage(items, null);
+    }
+
+    private static boolean auditMatches(AuditQuery query, AuditRecord record) {
+        return (query.type() == null || query.type().equals(record.type()))
+                && (query.plan() == null || query.plan().equals(record.plan()))
+                && (query.id() == null || query.id().equals(record.id()))
+                && (query.actor() == null || query.actor().equals(record.actor()))
+                && (query.since() == null || !record.time().isBefore(query.since()));
+    }
+
+    /** The stored resource under {@code key} if its {@code expireTime} has passed at {@code now}, else null. */
+    public static Resource expiredAt(Map<ResourceKey, Resource> objects, ResourceKey key, Instant now) {
+        Resource resource = objects.get(key);
+        return resource != null && resource.isExpired(now) ? resource : null;
     }
 
     /**

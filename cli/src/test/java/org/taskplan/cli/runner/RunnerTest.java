@@ -1,0 +1,400 @@
+package org.taskplan.cli.runner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.taskplan.client.Json;
+import org.taskplan.client.api.ApiClient;
+import org.taskplan.client.api.ApiClient.ApiWatch;
+import org.taskplan.client.api.ApiClient.ListOptions;
+import org.taskplan.client.api.ApiClient.WatchOptions;
+import org.taskplan.client.api.ApiException;
+import org.taskplan.client.api.ListPage;
+import org.taskplan.client.api.WatchItem;
+import org.taskplan.client.model.Resource;
+import tools.jackson.databind.node.ObjectNode;
+
+class RunnerTest {
+
+    private static final String PLAN = "proj";
+    private static final String POOL = "pool-a";
+    private static final String HOST = "host1";
+    private static final Instant NOW = Instant.parse("2026-12-22T10:00:00Z");
+
+    private FakeApi api;
+    private ByteArrayOutputStream stderr;
+    private Runner runner;
+
+    @BeforeEach
+    void setUp() {
+        api = new FakeApi();
+        api.putPool(POOL);
+        stderr = new ByteArrayOutputStream();
+    }
+
+    private Runner runner(int slots, String host) {
+        Runner.Config config = new Runner.Config(
+                PLAN, POOL, slots, Path.of("/var/lib/taskplan"), host, Map.of("gpu", "false"), Duration.ofSeconds(90));
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        return new Runner(
+                api, config, new RunnerLog(new PrintStream(stderr, true, StandardCharsets.UTF_8), clock), clock);
+    }
+
+    private String logs() {
+        return stderr.toString(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void startRegistersOneWorkspacePerSlotAndTakesItsLease() {
+        runner = runner(2, HOST);
+
+        runner.start();
+
+        assertThat(runner.heldWorkspaces()).containsExactlyInAnyOrder("host1/pool-a/slot-1", "host1/pool-a/slot-2");
+        Resource workspace = api.get(PLAN, "workspace", "host1/pool-a/slot-1");
+        assertThat(workspace.additionalProperties())
+                .containsEntry("host", HOST)
+                .containsEntry("path", "/var/lib/taskplan/host1/pool-a/slot-1")
+                .containsEntry("repository", "git@example.org:repo.git")
+                .containsEntry("baseRef", "main")
+                .containsEntry("phase", "provisioning");
+        assertThat(workspace.labels())
+                .containsEntry("team", "core")
+                .containsEntry("pool", POOL)
+                .containsEntry("gpu", "false");
+        Resource lease = api.get(PLAN, "lease", "host1/pool-a/slot-1");
+        assertThat(lease.additionalProperties())
+                .containsEntry("resourceType", "workspace")
+                .containsEntry("holder", FakeApi.PRINCIPAL)
+                .containsEntry("ttl", "PT1M30S");
+        assertThat(logs()).contains("\"event\":\"runner.started\"");
+        runner.shutdown();
+    }
+
+    @Test
+    void heartbeatRenewsLeasesAndMirrorsLastHeartbeatTime() {
+        runner = runner(1, HOST);
+        runner.start();
+
+        runner.heartbeat();
+
+        Resource workspace = api.get(PLAN, "workspace", "host1/pool-a/slot-1");
+        assertThat(workspace.additionalProperties()).containsEntry("lastHeartbeatTime", NOW.toString());
+        assertThat(api.patches("lease", "host1/pool-a/slot-1")).isEqualTo(1);
+        assertThat(runner.heldWorkspaces()).containsExactly("host1/pool-a/slot-1");
+        runner.shutdown();
+    }
+
+    @Test
+    void expiredLeaseIsTakenAgain() {
+        runner = runner(1, HOST);
+        runner.start();
+        api.remove("lease", "host1/pool-a/slot-1");
+
+        runner.heartbeat();
+
+        assertThat(api.get(PLAN, "lease", "host1/pool-a/slot-1").additionalProperties())
+                .containsEntry("holder", FakeApi.PRINCIPAL);
+        assertThat(runner.heldWorkspaces()).containsExactly("host1/pool-a/slot-1");
+        runner.shutdown();
+    }
+
+    @Test
+    void leaseHeldByAnotherPrincipalIsLost() {
+        runner = runner(1, HOST);
+        runner.start();
+        api.setHolder("lease", "host1/pool-a/slot-1", "someone-else");
+
+        runner.heartbeat();
+
+        assertThat(runner.heldWorkspaces()).isEmpty();
+        assertThat(logs()).contains("\"event\":\"lease.lost\"");
+        runner.shutdown();
+    }
+
+    @Test
+    void restartRenewsTheLeaseItAlreadyHolds() {
+        api.putLease("host1/pool-a/slot-1", FakeApi.PRINCIPAL);
+        runner = runner(1, HOST);
+
+        runner.start();
+
+        assertThat(runner.heldWorkspaces()).containsExactly("host1/pool-a/slot-1");
+        assertThat(api.patches("lease", "host1/pool-a/slot-1")).isEqualTo(1);
+        runner.shutdown();
+    }
+
+    @Test
+    void workspaceOfAnotherHostIsNotAdopted() {
+        api.putWorkspace("host1/pool-a/slot-1", "other-host");
+        runner = runner(1, HOST);
+
+        assertThatThrownBy(() -> runner.start()).isInstanceOf(IllegalStateException.class);
+        assertThat(logs()).contains("\"event\":\"workspace.foreign\"");
+    }
+
+    @Test
+    void startFailsWhenThePoolDoesNotExist() {
+        runner = runner(1, HOST);
+        api.removePool();
+
+        assertThatThrownBy(() -> runner.start())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("workspace-pool");
+    }
+
+    @Test
+    void shutdownDrainsWorkspacesAndReleasesLeases() {
+        runner = runner(2, HOST);
+        runner.start();
+
+        runner.shutdown();
+
+        assertThat(api.get(PLAN, "workspace", "host1/pool-a/slot-1").additionalProperties())
+                .containsEntry("phase", "draining");
+        assertThat(api.get(PLAN, "workspace", "host1/pool-a/slot-2").additionalProperties())
+                .containsEntry("phase", "draining");
+        assertThat(api.exists("lease", "host1/pool-a/slot-1")).isFalse();
+        assertThat(api.exists("lease", "host1/pool-a/slot-2")).isFalse();
+        assertThat(runner.heldWorkspaces()).isEmpty();
+        runner.shutdown();
+    }
+
+    @Test
+    void boundTaskIsSeenByTheSlotInformer() throws InterruptedException {
+        api.putTask("task-1", "host1/pool-a/slot-1");
+        runner = runner(1, HOST);
+
+        runner.start();
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!logs().contains("\"event\":\"task.bound\"") && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(logs()).contains("\"event\":\"task.bound\"").contains("\"task\":\"task-1\"");
+        runner.shutdown();
+    }
+
+    @Test
+    void rejectsTooShortTtlAndTooManySlots() {
+        assertThatThrownBy(() -> new Runner.Config(PLAN, POOL, 1, Path.of("/r"), HOST, Map.of(), Duration.ofSeconds(2)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(
+                        () -> new Runner.Config(PLAN, POOL, 65, Path.of("/r"), HOST, Map.of(), Duration.ofSeconds(90)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void logLinesAreJsonObjectsWithEvent() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        RunnerLog log =
+                new RunnerLog(new PrintStream(out, true, StandardCharsets.UTF_8), Clock.fixed(NOW, ZoneOffset.UTC));
+
+        log.warn("sample", "count", 3, "name", "x");
+
+        ObjectNode line = (ObjectNode)
+                Json.mapper().readTree(out.toString(StandardCharsets.UTF_8).strip());
+        assertThat(line.get("event").asString()).isEqualTo("sample");
+        assertThat(line.get("level").asString()).isEqualTo("warn");
+        assertThat(line.get("time").asString()).isEqualTo(NOW.toString());
+        assertThat(line.get("count").asInt()).isEqualTo(3);
+    }
+
+    /**
+     * In-memory stand-in for the server: stores resources of one plan, merges patches, enforces the lease holder rule and
+     * moves a body {@code labels} object to the system labels, as the server does.
+     */
+    static class FakeApi implements ApiClient {
+
+        static final String PRINCIPAL = "runner-principal";
+
+        private final Map<String, Resource> store = new ConcurrentHashMap<>();
+        private final Map<String, Integer> patchCounts = new ConcurrentHashMap<>();
+        private long version;
+
+        private static String key(String type, String id) {
+            return type + "/" + id;
+        }
+
+        synchronized boolean exists(String type, String id) {
+            return store.containsKey(key(type, id));
+        }
+
+        synchronized void remove(String type, String id) {
+            store.remove(key(type, id));
+        }
+
+        synchronized int patches(String type, String id) {
+            return patchCounts.getOrDefault(key(type, id), 0);
+        }
+
+        synchronized void setHolder(String type, String id, String holder) {
+            Map<String, Object> fields =
+                    new LinkedHashMap<>(store.get(key(type, id)).additionalProperties());
+            fields.put("holder", holder);
+            store.put(key(type, id), resource(type, id, fields, null));
+        }
+
+        synchronized void putLease(String id, String holder) {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("resourceType", "workspace");
+            fields.put("holder", holder);
+            fields.put("ttl", "PT1M30S");
+            store.put(key("lease", id), resource("lease", id, fields, null));
+        }
+
+        synchronized void putWorkspace(String id, String host) {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("host", host);
+            store.put(key("workspace", id), resource("workspace", id, fields, null));
+        }
+
+        synchronized void putWorkspacePhase(String id, String phase) {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("phase", phase);
+            store.put(key("workspace", id), resource("workspace", id, fields, null));
+        }
+
+        synchronized void putPool(String id) {
+            Map<String, Object> template = new LinkedHashMap<>();
+            template.put("repository", "git@example.org:repo.git");
+            template.put("baseRef", "main");
+            template.put("labels", Map.of("team", "core"));
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("template", template);
+            fields.put("min", 0);
+            fields.put("max", 2);
+            store.put(key("workspace-pool", id), resource("workspace-pool", id, fields, null));
+        }
+
+        synchronized void removePool() {
+            store.remove(key("workspace-pool", POOL));
+        }
+
+        synchronized void putTask(String id, String workspace) {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("workspace", workspace);
+            store.put(key("task", id), resource("task", id, fields, null));
+        }
+
+        @Override
+        public synchronized Resource get(String plan, String type, String id) {
+            Resource found = store.get(key(type, id));
+            if (found == null) {
+                throw new ApiException(404, "not found", "");
+            }
+            return found;
+        }
+
+        @Override
+        public synchronized ListPage list(ListOptions options) {
+            List<Resource> items = new ArrayList<>();
+            String[] field = options.fieldSelector() == null
+                    ? null
+                    : options.fieldSelector().split("=", 2);
+            for (Resource resource : store.values()) {
+                if (!resource.type().equals(options.type())) {
+                    continue;
+                }
+                if (field == null
+                        || field[1].equals(resource.additionalProperties().get(field[0]))) {
+                    items.add(resource);
+                }
+            }
+            return new ListPage(items, version, null);
+        }
+
+        @Override
+        public synchronized Resource create(String plan, String type, ObjectNode body) {
+            String id = body.get("id").asString();
+            if (store.containsKey(key(type, id))) {
+                throw new ApiException(409, "exists", "");
+            }
+            Map<String, Object> fields = fields(body);
+            fields.remove("id");
+            Map<String, String> labels = labels(fields.remove("labels"));
+            if (type.equals("lease")) {
+                fields.put("holder", PRINCIPAL);
+            }
+            Resource created = resource(type, id, fields, labels);
+            store.put(key(type, id), created);
+            return created;
+        }
+
+        @Override
+        public synchronized Resource patch(
+                String plan, String type, String id, ObjectNode patch, Long expectedVersion) {
+            Resource current = get(plan, type, id);
+            if (expectedVersion != null && expectedVersion != current.version()) {
+                throw new ApiException(409, "version conflict", "");
+            }
+            if (type.equals("lease")
+                    && !PRINCIPAL.equals(current.additionalProperties().get("holder"))) {
+                throw new ApiException(409, "not the holder", "");
+            }
+            Map<String, Object> fields = new LinkedHashMap<>(current.additionalProperties());
+            fields.putAll(fields(patch));
+            patchCounts.merge(key(type, id), 1, Integer::sum);
+            Resource updated = resource(type, id, fields, current.labels());
+            store.put(key(type, id), updated);
+            return updated;
+        }
+
+        @Override
+        public synchronized Resource delete(String plan, String type, String id, Long expectedVersion) {
+            Resource removed = get(plan, type, id);
+            store.remove(key(type, id));
+            return removed;
+        }
+
+        @Override
+        public ApiWatch watch(WatchOptions options) {
+            return new ApiWatch() {
+                @Override
+                public WatchItem next(Duration idle) throws InterruptedException {
+                    Thread.sleep(idle.toMillis());
+                    return new WatchItem.Idle();
+                }
+
+                @Override
+                public void close() {}
+            };
+        }
+
+        private Resource resource(String type, String id, Map<String, Object> fields, Map<String, String> labels) {
+            return new Resource(type, PLAN, id, ++version, null, null, null, null, labels, null, fields);
+        }
+
+        private static Map<String, Object> fields(ObjectNode node) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            node.properties().forEach(e -> out.put(e.getKey(), Json.mapper().convertValue(e.getValue(), Object.class)));
+            return out;
+        }
+
+        private static Map<String, String> labels(Object raw) {
+            Map<String, String> out = new LinkedHashMap<>();
+            if (raw != null) {
+                Json.mapper()
+                        .valueToTree(raw)
+                        .properties()
+                        .forEach(e -> out.put(e.getKey(), e.getValue().asString()));
+            }
+            return out;
+        }
+    }
+}

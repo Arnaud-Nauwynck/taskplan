@@ -1,0 +1,31 @@
+{
+  "id": "role-binding",
+  "idStrategy": "name",
+  "scope": "root",
+  "builtin": true,
+  "printerColumns": [
+    { "name": "NAME", "jsonPath": "$.id", "type": "string" },
+    { "name": "ROLE", "jsonPath": "$.roleRef", "type": "string" }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["subjects", "roleRef"],
+    "properties": {
+      "subjects": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "required": ["kind", "name"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["user", "group", "service-account"] },
+            "name": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "roleRef": { "type": "string", "minLength": 1 }
+    }
+  }
+}

@@ -43,12 +43,21 @@ fi
 # records ASSIGNEE as the actor, so claims are attributed to this worker.
 export BEADS_ACTOR="$ASSIGNEE"
 # Default permissions for the headless agents: edit files without prompting,
-# and run `bd` (show/close/unclaim) without prompting. An array, so every rule
-# stays one argument even when it contains a space such as "Bash(git status:*)".
+# run `bd` (show/close/unclaim) and the build tools, and look things up on the web
+# (some beads need current facts, e.g. licence terms). An array, so every rule
+# stays one argument even when it contains a space such as "Bash(git push:*)".
+# git is allowed (some beads build fixture repositories), but the plain forms that
+# would commit, push or discard uncommitted work in this repo are denied. Rules
+# match the command prefix, so `git -C <dir> commit` still works for fixture
+# repositories; it is a guard against mistakes, not a sandbox.
 DEFAULT_CLAUDE_ARGS=(
   --permission-mode acceptEdits
-  --allowedTools 'Bash(bd:*)' 'Bash(git status:*)' 'Bash(mvn:*)' 'Bash(./mvnw:*)'
-                 'Bash(export JAVA_HOME=*)' 'Bash(JAVA_HOME=*)' 'Bash(npm:*)'
+  --allowedTools 'Bash(bd:*)' 'Bash(git:*)' 'Bash(mvn:*)' 'Bash(./mvnw:*)'
+                 'Bash(export JAVA_HOME=*)' 'Bash(JAVA_HOME=*)' 'Bash(java:*)' 'Bash(npm:*)'
+                 WebSearch WebFetch
+  --disallowedTools 'Bash(git commit:*)' 'Bash(git push:*)' 'Bash(git reset:*)'
+                    'Bash(git clean:*)' 'Bash(git checkout:*)' 'Bash(git switch:*)'
+                    'Bash(git restore:*)' 'Bash(git stash:*)'
 )
 # A CLAUDE_ARGS env var replaces the defaults. It is split on whitespace, so it
 # only suits flags whose values contain no spaces; CLAUDE_ARGS="" means no extra args.
@@ -120,7 +129,7 @@ run_claude() {
   if (( attempt > 1 )); then
     retry_note=" A previous attempt at this bead failed and you are the stronger model taking over: run 'bd show $id --include-comments' first to see what was tried, and do not repeat a failed approach blindly."
   fi
-  local prompt="Work on bead $id. You ($ASSIGNEE) have already claimed it: the assignee shown by bd show is you, so this is not another worker's claim. Run 'bd show $id' for the details. Implement it and run the relevant tests. Do not commit or push. When it is done: run 'git status --short' to list the files you modified; run: bd comments add $id '<summary of the work, then the list of modified files>'; then run: bd close $id --reason '<one-line summary>'. If you cannot finish it, run: bd comments add $id '<why it could not be finished>', then run: bd unclaim $id and stop.$retry_note"
+  local prompt="Work on bead $id. You ($ASSIGNEE) have already claimed it: the assignee shown by bd show is you, so this is not another worker's claim. Run 'bd show $id' for the details. Implement it and run the relevant tests. Do not commit, push or discard changes in this repository. If the bead needs throwaway fixture repositories, always run git on them as 'git -C <dir> ...' (plain git commit, push, reset, clean, checkout, switch, restore and stash are denied). When it is done: run 'git status --short' to list the files you modified; run: bd comments add $id '<summary of the work, then the list of modified files>'; then run: bd close $id --reason '<one-line summary>'. If you cannot finish it, run: bd comments add $id '<why it could not be finished>', then run: bd unclaim $id and stop.$retry_note"
   local log="$LOG_DIR/$id.$model.log" rc=0
 
   claude -p "$prompt" --model "$model" "${CLAUDE_ARGS_LIST[@]}" --output-format text > "$log" 2>&1 &

@@ -42,7 +42,10 @@ public final class Selectors {
 
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
     private static final Pattern KEY = Pattern.compile("[A-Za-z0-9]([-A-Za-z0-9_./]*[A-Za-z0-9])?");
-    private static final Pattern VALUE = Pattern.compile("([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?");
+    /** A label value: a Kubernetes-style value, or a canonical day id such as {@code 2026-12-22:7} (labels.task). */
+    private static final Pattern VALUE =
+            Pattern.compile("(?:([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?|\\d{4}-\\d{2}-\\d{2}:\\d+)");
+
     private static final Pattern IN_CLAUSE = Pattern.compile("(\\S+)\\s+(in|notin)\\s*\\((.*)\\)");
     private static final Pattern EQUALITY_CLAUSE = Pattern.compile("([^=!\\s]+)\\s*(==|!=|=)\\s*(.*)");
     private static final Pattern FIELD_CLAUSE = Pattern.compile(

@@ -1,0 +1,11 @@
+{
+  "step" : "server-down",
+  "exit" : 7,
+  "stdout" : {
+    "type" : "about:blank",
+    "title" : "Server unavailable",
+    "status" : 503,
+    "code" : "unavailable",
+    "detail" : "ConnectException"
+  }
+}

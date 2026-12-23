@@ -116,8 +116,11 @@ public final class WatchSubscription implements AutoCloseable {
         };
     }
 
-    /** Whether this watch wants an event: it is after the resume point and passes the filter. For the hub. */
-    boolean matches(Event event) {
-        return event.version() > since && filter.matches(event);
+    /**
+     * The event this watch delivers for {@code event} (see {@link WatchFilter#deliver}), or null when it is not after the
+     * resume point or does not pass the filter. For the hub.
+     */
+    Event deliverable(Event event) {
+        return event.version() > since ? filter.deliver(event) : null;
     }
 }

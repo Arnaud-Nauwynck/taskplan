@@ -35,7 +35,8 @@ abstract class HttpApiTest {
     HttpResponse<String> send(String method, String path, String contentType, String ifMatch, String body)
             throws IOException, InterruptedException {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
-                .method(method, body == null ? BodyPublishers.noBody() : BodyPublishers.ofString(body));
+                .method(method, body == null ? BodyPublishers.noBody() : BodyPublishers.ofString(body))
+                .header("Authorization", "Bearer " + TestDataDir.ADMIN_TOKEN);
         if (contentType != null) {
             request.header("Content-Type", contentType);
         }
@@ -51,6 +52,7 @@ abstract class HttpApiTest {
             throws IOException, InterruptedException {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .method(method, body == null ? BodyPublishers.noBody() : BodyPublishers.ofString(body))
+                .header("Authorization", "Bearer " + TestDataDir.ADMIN_TOKEN)
                 .header(name, value);
         if (contentType != null) {
             request.header("Content-Type", contentType);

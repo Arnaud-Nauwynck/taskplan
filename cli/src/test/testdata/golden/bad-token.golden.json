@@ -1,0 +1,12 @@
+{
+  "step" : "bad-token",
+  "exit" : 6,
+  "stdout" : {
+    "type" : "urn:taskplan:error:unauthorized",
+    "title" : "Unauthorized",
+    "status" : 401,
+    "detail" : "authentication required: send a valid bearer token",
+    "instance" : "/api/v1/plans/golden/task/<id-1>",
+    "code" : "unauthorized"
+  }
+}

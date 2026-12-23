@@ -2,11 +2,14 @@ package org.taskplan.server.core;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -28,8 +31,21 @@ public final class ResourceCodec {
      * @param labels client-settable labels, or null when absent
      * @param expireTime client-settable expiry, or null when absent
      * @param body the remaining top-level fields
+     * @param ownerReferences client-settable owners, or null when absent
+     * @param finalizers client-settable finalizers, or null when absent
      */
-    public record Input(Map<String, String> labels, Instant expireTime, ObjectNode body) {}
+    public record Input(
+            Map<String, String> labels,
+            Instant expireTime,
+            ObjectNode body,
+            List<OwnerReference> ownerReferences,
+            List<String> finalizers) {
+
+        /** An input without owners or finalizers. */
+        public Input(Map<String, String> labels, Instant expireTime, ObjectNode body) {
+            this(labels, expireTime, body, null, null);
+        }
+    }
 
     /**
      * Parses a client request body. Server-owned fields ({@code type}, {@code plan}, {@code id}, {@code version},
@@ -58,6 +74,8 @@ public final class ResourceCodec {
         ObjectNode body = MAPPER.createObjectNode();
         Map<String, String> labels = null;
         Instant expireTime = null;
+        List<OwnerReference> ownerReferences = null;
+        List<String> finalizers = null;
         for (Map.Entry<String, JsonNode> field : node.properties()) {
             String name = field.getKey();
             JsonNode value = field.getValue();
@@ -67,10 +85,54 @@ public final class ResourceCodec {
             switch (name) {
                 case "labels" -> labels = parseLabels(value);
                 case "expireTime" -> expireTime = parseTime(value, "expireTime");
+                case "ownerReferences" -> ownerReferences = parseOwnerReferences(value);
+                case "finalizers" -> finalizers = parseFinalizers(value);
                 default -> body.set(name, value);
             }
         }
-        return new Input(labels, expireTime, body);
+        return new Input(labels, expireTime, body, ownerReferences, finalizers);
+    }
+
+    /** Parses a client-sent {@code ownerReferences} array of {@code {type, id}} objects; null or absent gives an empty list. */
+    public static List<OwnerReference> parseOwnerReferences(JsonNode value) {
+        if (value == null || value.isNull()) {
+            return List.of();
+        }
+        if (!value.isArray()) {
+            throw new ResourceValidationException("ownerReferences must be a JSON array");
+        }
+        List<OwnerReference> owners = new ArrayList<>();
+        for (JsonNode item : value) {
+            if (!item.isObject()
+                    || !item.hasNonNull("type")
+                    || !item.hasNonNull("id")
+                    || !item.get("type").isString()
+                    || !item.get("id").isString()) {
+                throw new ResourceValidationException(
+                        "each ownerReferences entry must be {\"type\": string, \"id\": string}");
+            }
+            owners.add(new OwnerReference(
+                    item.get("type").stringValue(), item.get("id").stringValue()));
+        }
+        return List.copyOf(owners);
+    }
+
+    /** Parses a client-sent {@code finalizers} array of strings; null or absent gives an empty list. */
+    public static List<String> parseFinalizers(JsonNode value) {
+        if (value == null || value.isNull()) {
+            return List.of();
+        }
+        if (!value.isArray()) {
+            throw new ResourceValidationException("finalizers must be a JSON array of strings");
+        }
+        List<String> names = new ArrayList<>();
+        for (JsonNode item : value) {
+            if (!item.isString()) {
+                throw new ResourceValidationException("finalizers must be a JSON array of strings");
+            }
+            names.add(item.stringValue());
+        }
+        return List.copyOf(names);
     }
 
     /** Parses a stored document (written by {@link #toJson(Resource)}) back into a resource. */
@@ -101,11 +163,19 @@ public final class ResourceCodec {
                 text(node, "updatedBy"),
                 parseLabels(node.get("labels")),
                 node.hasNonNull("expireTime") ? parseTime(node.get("expireTime"), "expireTime") : null,
-                body);
+                body,
+                parseOwnerReferences(node.get("ownerReferences")),
+                parseFinalizers(node.get("finalizers")),
+                node.hasNonNull("deletionTime") ? parseTime(node.get("deletionTime"), "deletionTime") : null);
     }
 
     /** Serializes a resource as one flat JSON object: system fields first, then body fields. */
     public static String toJson(Resource resource) {
+        return MAPPER.writeValueAsString(toNode(resource));
+    }
+
+    /** The flat JSON object of {@link #toJson(Resource)}, as a tree that the caller may change. */
+    public static ObjectNode toNode(Resource resource) {
         ObjectNode out = MAPPER.createObjectNode();
         out.put("type", resource.type());
         out.put("plan", resource.plan());
@@ -122,10 +192,23 @@ public final class ResourceCodec {
         if (resource.expireTime() != null) {
             out.put("expireTime", resource.expireTime().toString());
         }
+        if (!resource.ownerReferences().isEmpty()) {
+            ArrayNode owners = out.putArray("ownerReferences");
+            for (OwnerReference owner : resource.ownerReferences()) {
+                owners.addObject().put("type", owner.type()).put("id", owner.id());
+            }
+        }
+        if (!resource.finalizers().isEmpty()) {
+            ArrayNode names = out.putArray("finalizers");
+            resource.finalizers().forEach(names::add);
+        }
+        if (resource.deletionTime() != null) {
+            out.put("deletionTime", resource.deletionTime().toString());
+        }
         for (Map.Entry<String, JsonNode> field : resource.body().properties()) {
             out.set(field.getKey(), field.getValue());
         }
-        return MAPPER.writeValueAsString(out);
+        return out;
     }
 
     /** Parses a client-sent labels object (string values only), checking the key and value rules. */

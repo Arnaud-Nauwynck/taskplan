@@ -3,16 +3,91 @@
   "idStrategy": "day",
   "scope": "plan",
   "builtin": true,
-  "indexedFields": ["status", "priority", "parent", "blockedBy[]", "workspace"],
+  "indexedFields": ["status", "priority", "kind", "parent", "blockedBy[]", "closeReason", "workspace"],
   "textFields": ["title", "spec"],
   "printerColumns": [
     { "name": "ID", "jsonPath": "$.id", "type": "string" },
+    { "name": "TITLE", "jsonPath": "$.title", "type": "string" },
     { "name": "STATUS", "jsonPath": "$.status", "type": "string" },
     { "name": "PRIORITY", "jsonPath": "$.priority", "type": "integer" },
-    { "name": "TITLE", "jsonPath": "$.title", "type": "string" }
+    { "name": "KIND", "jsonPath": "$.kind", "type": "string" },
+    { "name": "READY", "jsonPath": "$.labels.ready", "type": "string" },
+    { "name": "AGE", "jsonPath": "$.createdTime", "type": "date" }
   ],
   "references": [
     { "field": "parent", "targetType": "task", "many": false },
-    { "field": "blockedBy", "targetType": "task", "many": true }
-  ]
+    { "field": "blockedBy", "targetType": "task", "many": true },
+    { "field": "relatedTo", "targetType": "task", "many": true },
+    { "field": "duplicateOf", "targetType": "task", "many": false },
+    { "field": "discoveredFrom", "targetType": "task", "many": false }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["title", "spec"],
+    "properties": {
+      "title": { "type": "string", "minLength": 1, "pattern": "^[^\\r\\n]*$" },
+      "spec": { "type": "string" },
+      "status": { "enum": ["backlog", "unstarted", "started", "completed", "canceled"] },
+      "preprompt": { "type": "string" },
+      "contextCommands": { "type": "array", "items": { "type": "string" } },
+      "outputSummary": { "type": "string" },
+      "outputFiles": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1, "pattern": "^(?!/)" }
+      },
+      "outputRefs": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["kind", "ref"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["branch", "pullRequest", "artifact", "url"] },
+            "ref": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "closeReason": { "enum": ["done", "wontdo", "duplicate"] },
+      "kind": { "type": "string", "minLength": 1 },
+      "priority": { "type": "integer", "minimum": 0, "maximum": 4 },
+      "size": {
+        "oneOf": [
+          { "enum": ["XS", "S", "M", "L", "XL"] },
+          { "type": "number", "minimum": 0 }
+        ]
+      },
+      "estimatedDuration": {
+        "type": "string",
+        "pattern": "^P(?!$)(\\d+Y)?(\\d+M)?(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+(\\.\\d+)?S)?)?$"
+      },
+      "estimatedDifficulty": { "type": "integer", "minimum": 1, "maximum": 5 },
+      "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 10 },
+      "notBefore": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+      },
+      "timeout": {
+        "type": "string",
+        "pattern": "^P(?!$)(\\d+Y)?(\\d+M)?(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+(\\.\\d+)?S)?)?$"
+      },
+      "workspaceSelector": {
+        "type": "object",
+        "additionalProperties": { "type": "string" }
+      },
+      "paths": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1, "pattern": "^(?!/)" }
+      },
+      "workspace": { "type": "string", "minLength": 1 },
+      "parent": { "$ref": "#/$defs/dayId" },
+      "blockedBy": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/dayId" } },
+      "relatedTo": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/dayId" } },
+      "duplicateOf": { "$ref": "#/$defs/dayId" },
+      "discoveredFrom": { "$ref": "#/$defs/dayId" }
+    },
+    "$defs": {
+      "dayId": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}:\\d+$" }
+    }
+  }
 }

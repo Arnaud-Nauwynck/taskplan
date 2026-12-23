@@ -1,0 +1,24 @@
+{
+  "step" : "claim-b",
+  "exit" : 0,
+  "stdout" : {
+    "type" : "lease",
+    "plan" : "golden",
+    "id" : "<id-2>",
+    "version" : "<version>",
+    "createdTime" : "<time>",
+    "updatedTime" : "<time>",
+    "createdBy" : "user:admin",
+    "updatedBy" : "<principal>",
+    "expireTime" : "<time>",
+    "ownerReferences" : [ {
+      "type" : "task",
+      "id" : "<id-2>"
+    } ],
+    "resourceType" : "task",
+    "agent" : "alice",
+    "holder" : "user:admin",
+    "acquiredTime" : "<time>",
+    "renewTime" : "<time>"
+  }
+}

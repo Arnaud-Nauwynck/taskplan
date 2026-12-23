@@ -1,0 +1,18 @@
+{
+  "step" : "create-integration",
+  "exit" : 0,
+  "stdout" : {
+    "type" : "task",
+    "plan" : "golden",
+    "id" : "<id-4>",
+    "version" : "<version>",
+    "createdTime" : "<time>",
+    "updatedTime" : "<time>",
+    "createdBy" : "user:admin",
+    "updatedBy" : "<principal>",
+    "title" : "Integration tests",
+    "spec" : "",
+    "blockedBy" : [ "<id-2>", "<id-3>" ],
+    "status" : "unstarted"
+  }
+}

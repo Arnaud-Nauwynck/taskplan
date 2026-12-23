@@ -3,7 +3,22 @@ package org.taskplan.cli;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.Map;
+import org.taskplan.cli.cmd.AdminCommand;
+import org.taskplan.cli.cmd.ClaimCommand;
+import org.taskplan.cli.cmd.CloseCommand;
 import org.taskplan.cli.cmd.ConfigCommand;
+import org.taskplan.cli.cmd.ContextCommand;
+import org.taskplan.cli.cmd.ExportCommand;
+import org.taskplan.cli.cmd.ImportCommand;
+import org.taskplan.cli.cmd.McpCommand;
+import org.taskplan.cli.cmd.NextCommand;
+import org.taskplan.cli.cmd.ResourceVerbs;
+import org.taskplan.cli.cmd.RunnerCommand;
+import org.taskplan.cli.cmd.ServerCommand;
+import org.taskplan.cli.cmd.ShowCommand;
+import org.taskplan.cli.cmd.UnclaimCommand;
+import org.taskplan.cli.cmd.UpdateCommand;
+import org.taskplan.cli.cmd.VcsCommand;
 import org.taskplan.cli.cmd.VersionCommand;
 import org.taskplan.cli.config.ClientConfig;
 import org.taskplan.cli.config.ConfigFile;
@@ -19,7 +34,31 @@ import picocli.CommandLine.Spec;
         name = "taskplan",
         description = "Task DAG tracker for AI agents: thin JSON client over the taskplan REST API.",
         mixinStandardHelpOptions = false,
-        subcommands = {VersionCommand.class, ConfigCommand.class})
+        subcommands = {
+            VersionCommand.class,
+            ConfigCommand.class,
+            ResourceVerbs.Get.class,
+            ResourceVerbs.ListCmd.class,
+            ResourceVerbs.Create.class,
+            ResourceVerbs.Apply.class,
+            ResourceVerbs.Patch.class,
+            ResourceVerbs.Delete.class,
+            ResourceVerbs.Watch.class,
+            ExportCommand.class,
+            ImportCommand.class,
+            ShowCommand.class,
+            ContextCommand.class,
+            UpdateCommand.class,
+            McpCommand.class,
+            CloseCommand.class,
+            VcsCommand.class,
+            ClaimCommand.class,
+            UnclaimCommand.class,
+            NextCommand.class,
+            RunnerCommand.class,
+            ServerCommand.class,
+            AdminCommand.class
+        })
 public class TaskplanCommand implements Runnable {
 
     @Mixin

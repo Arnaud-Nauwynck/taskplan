@@ -23,8 +23,8 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>The generic operations of type {@code my-item} are {@code createMyItem}, {@code listMyItems}, {@code getMyItem},
  *       {@code replaceMyItem}, {@code patchMyItem} and {@code deleteMyItem}. A watch is {@code listMyItems} with
  *       {@code watch=true}: OpenAPI allows one operation per path and method.
- *   <li>The fixed ones are {@code createPlan}, {@code getPlan}, {@code deletePlan}, {@code watchTypes},
- *       {@code serverInfo} and {@code openapiDocument}.
+ *   <li>The fixed ones are {@code listPlans}, {@code createPlan}, {@code getPlan}, {@code deletePlan},
+ *       {@code watchTypes}, {@code serverInfo} and {@code openapiDocument}.
  *   <li>Schemas are {@code MyItem} and {@code MyItem_<Part>}; shared ones are {@code Api_<Name>}.
  * </ul>
  */
@@ -76,7 +76,7 @@ public final class OpenApiGenerator {
      * The name of a type in operation ids and schemas: {@code my-item} is {@code MyItem}. A dash that no letter follows
      * becomes two underscores ({@code v-1} is {@code V__1}). Schema parts are set off by one, so names never collide.
      */
-    static String pascal(String type) {
+    public static String pascal(String type) {
         StringBuilder out = new StringBuilder(type.substring(0, 1).toUpperCase(Locale.ROOT));
         for (int i = 1; i < type.length(); i++) {
             char c = type.charAt(i);
@@ -97,6 +97,22 @@ public final class OpenApiGenerator {
         ObjectNode info = operation(paths.putObject("/info"), "get", "serverInfo", "server", "Server facts");
         response(info, "200", "Version, timezone, current day and revision", JSON, ref("Api_ServerInfo"));
 
+        ObjectNode whoami = operation(
+                paths.putObject("/whoami"),
+                "get",
+                "whoami",
+                "server",
+                "The principal of this request and the rules in effect for it");
+        response(whoami, "200", "Principal, groups, break-glass flag and effective rules", JSON, schema("object"));
+
+        ObjectNode oidc = operation(
+                paths.putObject("/oidc"),
+                "get",
+                "oidcClient",
+                "server",
+                "The OpenID Connect client settings the UI logs in with; public, no token needed");
+        response(oidc, "200", "Issuer and public client id", JSON, ref("Api_OidcClient"));
+
         ObjectNode self = operation(
                 paths.putObject("/openapi.json"),
                 "get",
@@ -112,8 +128,19 @@ public final class OpenApiGenerator {
                 null,
                 IdStrategy.NAME,
                 null);
-        ObjectNode create = operation(
-                paths.putObject("/plans"), "post", "createPlan", "plan", "Create a plan under an existing parent plan");
+        ObjectNode plans = paths.putObject("/plans");
+        ObjectNode listPlans = operation(plans, "get", "listPlans", "plan", "List the plans, ordered by id");
+        ArrayNode listParameters = parametersOf(listPlans);
+        queryParameter(
+                listParameters,
+                "limit",
+                schema("integer").put("minimum", 1).put("maximum", 500).put("default", 100),
+                "Page size.");
+        queryParameter(listParameters, "continue", schema("string"), "Token of the next page.");
+        response(listPlans, "200", "One page of plans and the token of the next page", JSON, schema("object"));
+        errors(listPlans, 400, 403);
+        ObjectNode create =
+                operation(plans, "post", "createPlan", "plan", "Create a plan under an existing parent plan");
         body(create, JSON, ref("Plan_Create"));
         written(create, "201", "Plan", true);
         errors(create, 400, 404, 409);
@@ -129,9 +156,130 @@ public final class OpenApiGenerator {
                 parametersOf(delete),
                 "cascade",
                 schema("boolean").put("default", false),
-                "Also delete the contents. Needs the admin role.");
+                "Also delete the contents. Not implemented yet: refused with 403.");
         written(delete, "200", "Plan", false);
         errors(delete, 400, 403, 404, 409);
+
+        ObjectNode taskContext = paths.putObject("/plans/{plan}/task/{id}/context");
+        parameters(taskContext, "Plan", "Id");
+        ObjectNode getTaskContext = operation(
+                taskContext,
+                "get",
+                "getTaskContext",
+                "task",
+                "Outputs of the preceding tasks of a task: its blockedBy predecessors, and optionally its parents");
+        ArrayNode contextParameters = parametersOf(getTaskContext);
+        queryParameter(
+                contextParameters,
+                "depth",
+                schema("string"),
+                "How many levels of blockedBy to follow: all (the default) or a positive integer; 1 is the direct blockers.");
+        queryParameter(
+                contextParameters,
+                "parents",
+                schema("boolean").put("default", false),
+                "Also list the parent chain, nearest first.");
+        queryParameter(
+                contextParameters,
+                "status",
+                schema("string").put("default", "completed"),
+                "completed (the default) lists only completed predecessors; all lists every predecessor. Pending ones are"
+                        + " always reported.");
+        queryParameter(
+                contextParameters,
+                "maxChars",
+                schema("integer").put("minimum", 0),
+                "Bound on the total length of the outputSummary strings; the deepest, then the oldest, are cut first.");
+        response(getTaskContext, "200", "The context of the task", JSON, schema("object"));
+        errors(getTaskContext, 400, 403, 404);
+
+        ObjectNode graph = paths.putObject("/plans/{plan}/graph");
+        parameters(graph, "Plan");
+        ObjectNode getGraph = operation(
+                graph,
+                "get",
+                "getGraph",
+                "task",
+                "Nodes and edges of a plan subtree, or of the neighbourhood of one task (DAG view)");
+        ArrayNode graphParameters = parametersOf(getGraph);
+        queryParameter(
+                graphParameters,
+                "root",
+                schema("string"),
+                "Id of the task to walk from. Without it, every task of the plan subtree is returned.");
+        queryParameter(
+                graphParameters,
+                "depth",
+                schema("string"),
+                "How many levels to walk from the root: all (the default) or a positive integer; 1 is the direct neighbours.");
+        ObjectNode direction = schema("string").put("default", "both");
+        direction.putArray("enum").add("up").add("down").add("both");
+        queryParameter(
+                graphParameters,
+                "direction",
+                direction,
+                "up follows blockedBy and parent, down follows dependants and children, both follows all of them.");
+        ObjectNode include = schema("string");
+        include.putArray("enum").add("closed");
+        queryParameter(
+                graphParameters,
+                "include",
+                include,
+                "closed also lists completed and canceled tasks, which are left out by default.");
+        response(getGraph, "200", "Nodes, edges and the truncated flag (node cap 2000)", JSON, schema("object"));
+        errors(getGraph, 400, 403, 404);
+
+        ObjectNode audit = operation(
+                paths.putObject("/audit"),
+                "get",
+                "listAudit",
+                "server",
+                "Activity history: the audit log of writes, oldest first");
+        ArrayNode auditParameters = parametersOf(audit);
+        queryParameter(auditParameters, "type", schema("string"), "Only records of this resource type.");
+        queryParameter(auditParameters, "plan", schema("string"), "Only records of this exact plan.");
+        queryParameter(auditParameters, "id", schema("string"), "Only records of this resource id.");
+        queryParameter(auditParameters, "actor", schema("string"), "Only records written by this principal.");
+        queryParameter(
+                auditParameters,
+                "since",
+                schema("string").put("format", "date-time"),
+                "Only records at or after this server time.");
+        queryParameter(
+                auditParameters,
+                "limit",
+                schema("integer").put("minimum", 1).put("maximum", 500).put("default", 100),
+                "Page size.");
+        queryParameter(auditParameters, "continue", schema("string"), "Token of the next page.");
+        response(audit, "200", "One page of audit records and the token of the next page", JSON, schema("object"));
+        errors(audit, 400);
+
+        ObjectNode snapshot = operation(
+                paths.putObject("/admin/snapshot"),
+                "post",
+                "adminSnapshot",
+                "server",
+                "Force a store snapshot; answers the revision it covers (admin only)");
+        response(snapshot, "200", "The revision the snapshot covers", JSON, schema("object"));
+        errors(snapshot, 403);
+
+        ObjectNode tokens = operation(
+                paths.putObject("/tokens"),
+                "post",
+                "issueToken",
+                "server",
+                "Ask for a scoped token carrying at most the caller's own rules and expiry");
+        body(tokens, JSON, schema("object"));
+        response(tokens, "201", "The token, its id and its expiry time", JSON, schema("object"));
+        errors(tokens, 400, 403);
+
+        ObjectNode jwks = operation(
+                paths.putObject("/jwks.json"),
+                "get",
+                "jwksDocument",
+                "server",
+                "The public keys the tokens are signed with; public, no token needed");
+        response(jwks, "200", "A JSON Web Key Set", JSON, schema("object"));
 
         ObjectNode watch = operation(
                 paths.putObject("/watch"), "get", "watchTypes", "server", "Watch several types across every plan");
@@ -250,6 +398,15 @@ public final class OpenApiGenerator {
                 "Comma-separated fields, - for descending; createdTime by default. Fields: "
                         + String.join(", ", sortable)
                         + ".");
+        if (!type.textFields().isEmpty()) {
+            queryParameter(
+                    parametersOf(list),
+                    "q",
+                    schema("string"),
+                    "Full-text search: every whole word (case-insensitive) must occur in one of: "
+                            + String.join(", ", type.textFields())
+                            + ".");
+        }
         parameters(list, "Limit", "Continue", "Watch", "SinceVersion", "TimeoutSeconds", "LastEventId");
         ObjectNode ok = ok(list, "One page, or the event stream when watch=true");
         content(ok, JSON, ref(name + "_List"));
@@ -397,6 +554,9 @@ public final class OpenApiGenerator {
                 .put("type", "integer")
                 .put("format", "int64")
                 .put("description", "Revision of the last write.");
+        ObjectNode oidcProperty = ref("Api_OidcClient");
+        oidcProperty.put("description", "The UI's OpenID Connect client; absent when no issuer is configured.");
+        infoProperties.set("oidc", oidcProperty);
         info.putArray("required")
                 .add("version")
                 .add("apiVersions")
@@ -404,6 +564,19 @@ public final class OpenApiGenerator {
                 .add("today")
                 .add("revision");
         schemas.set("Api_ServerInfo", info);
+
+        ObjectNode oidcClient = schema("object");
+        ObjectNode oidcClientProperties = oidcClient.putObject("properties");
+        oidcClientProperties
+                .putObject("issuer")
+                .put("type", "string")
+                .put("description", "Issuer URI of the provider.");
+        oidcClientProperties
+                .putObject("clientId")
+                .put("type", "string")
+                .put("description", "Public client id of the UI.");
+        oidcClient.putArray("required").add("issuer").add("clientId");
+        schemas.set("Api_OidcClient", oidcClient);
 
         schemas.set("Api_Problem", problem());
     }

@@ -1,0 +1,24 @@
+{
+  "id": "api-key",
+  "idStrategy": "name",
+  "scope": "root",
+  "builtin": true,
+  "indexedFields": ["prefix", "serviceAccount"],
+  "printerColumns": [
+    { "name": "NAME", "jsonPath": "$.id", "type": "string" },
+    { "name": "SERVICE_ACCOUNT", "jsonPath": "$.serviceAccount", "type": "string" },
+    { "name": "PREFIX", "jsonPath": "$.prefix", "type": "string" },
+    { "name": "LAST_USED", "jsonPath": "$.lastUsedTime", "type": "string" }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["serviceAccount"],
+    "properties": {
+      "serviceAccount": { "type": "string", "minLength": 1, "maxLength": 253 },
+      "prefix": { "type": "string" },
+      "secretHash": { "type": "string" },
+      "lastUsedTime": { "type": "string", "format": "date-time" }
+    }
+  }
+}

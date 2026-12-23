@@ -4,8 +4,29 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.taskplan.server.admission.AdmissionHook;
+import org.taskplan.server.admission.AdmissionHookRegistry;
+import org.taskplan.server.admission.CelExpressions;
+import org.taskplan.server.admission.builtin.BindingOwnerHook;
+import org.taskplan.server.admission.builtin.BuiltinAdmissionHooks;
+import org.taskplan.server.admission.builtin.CloseReasonHook;
+import org.taskplan.server.admission.builtin.CommentAuthorCheckHook;
+import org.taskplan.server.admission.builtin.CommentTaskLabelHook;
+import org.taskplan.server.admission.builtin.DagCycleCheckHook;
+import org.taskplan.server.admission.builtin.LeaseHolderCheckHook;
+import org.taskplan.server.admission.builtin.LeaseReadyCheckHook;
+import org.taskplan.server.admission.builtin.LeaseStampHook;
+import org.taskplan.server.admission.builtin.PrivilegedFieldsHook;
+import org.taskplan.server.admission.builtin.ReferenceVisibilityHook;
+import org.taskplan.server.admission.builtin.TaskHolderCheckHook;
+import org.taskplan.server.admission.builtin.TaskOutputRequiredHook;
+import org.taskplan.server.admission.builtin.ViewQueryHook;
+import org.taskplan.server.admission.builtin.WorkspaceUsageHook;
+import org.taskplan.server.api.ResourceController;
 import org.taskplan.server.core.ExpiryReaper;
 import org.taskplan.server.core.IdGenerator;
 import org.taskplan.server.core.IdempotencyCache;
@@ -14,7 +35,20 @@ import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.TypeCatalog;
+import org.taskplan.server.metrics.TaskplanMetrics;
 import org.taskplan.server.openapi.OpenApiDocuments;
+import org.taskplan.server.operators.client.ApiClient;
+import org.taskplan.server.operators.client.InProcessApiClient;
+import org.taskplan.server.operators.dag.DagValidatorOperator;
+import org.taskplan.server.operators.gc.GarbageCollector;
+import org.taskplan.server.operators.ready.DagIndex;
+import org.taskplan.server.operators.ready.ReadyLabelOperator;
+import org.taskplan.server.operators.reconcile.LeaderElection;
+import org.taskplan.server.operators.scheduler.SchedulerOperator;
+import org.taskplan.server.operators.webhook.WebhookDispatcher;
+import org.taskplan.server.security.Authorizer;
+import org.taskplan.server.security.BuiltinRoles;
+import org.taskplan.server.security.Principal;
 import org.taskplan.server.store.file.FileResourceStore;
 import org.taskplan.server.watch.WatchHub;
 
@@ -52,7 +86,19 @@ class TaskplanConfiguration {
         } catch (IOException e) {
             throw new UncheckedIOException("cannot read the built-in type definitions", e);
         }
+        // the built-in roles and the bootstrap admin binding, created when missing (PRD.md, Built-in roles)
+        BuiltinRoles.seed(store, clock);
+        // the built-in admission hooks as admission-hook resources in the root plan (PRD.md, Admission hooks)
+        BuiltinAdmissionHooks.seed(store, clock);
         TypeCatalog catalog = new TypeCatalog(store);
+        // the store indexes the declared fields and references of each type, following every type change
+        catalog.addListener(change -> {
+            if (change.removed()) {
+                store.dropIndexes(change.name());
+            } else {
+                store.declareIndexes(change.definition());
+            }
+        });
         catalog.load();
         return catalog;
     }
@@ -75,16 +121,254 @@ class TaskplanConfiguration {
         return reaper;
     }
 
+    /**
+     * The built-in garbage collector (PRD.md, Garbage collection): deletes dependents of removed owners and detaches
+     * orphans. Runs as the {@code garbage-collector} system principal through the in-process client. Stopped with the context.
+     */
+    @Bean
+    GarbageCollector garbageCollector(
+            ResourceStore store,
+            Plans plans,
+            TypeCatalog types,
+            ResourceController controller,
+            WatchHub hub,
+            Authorizer authorizer) {
+        ApiClient api = new InProcessApiClient(
+                controller, hub, authorizer, types, plans, Principal.system(BuiltinRoles.GARBAGE_COLLECTOR));
+        GarbageCollector collector = new GarbageCollector(store, plans, types, api);
+        collector.start(Duration.ofSeconds(5));
+        return collector;
+    }
+
+    /**
+     * The in-memory task graph and lease index shared by the built-in operators (PRD-technical.md, Operators and runner).
+     * Filled by the ready-label operator's informers.
+     */
+    @Bean
+    DagIndex dagIndex() {
+        return new DagIndex();
+    }
+
+    /**
+     * The built-in ready-label operator (PRD.md, Ready): maintains {@code labels.ready} on tasks. Runs as the
+     * {@code ready-operator} system principal, and leads through the lease {@code operator.ready} in the root plan, so
+     * several replicas can run it. Not started here: {@link #dagValidatorOperator} starts it after registering its own
+     * handler on the task informer. Stopped with the context.
+     */
+    @Bean
+    ReadyLabelOperator readyLabelOperator(
+            DagIndex index,
+            ResourceController controller,
+            WatchHub hub,
+            Authorizer authorizer,
+            TypeCatalog types,
+            Plans plans,
+            Clock clock,
+            TaskplanMetrics metrics) {
+        ApiClient api = new InProcessApiClient(
+                controller, hub, authorizer, types, plans, Principal.system(BuiltinRoles.READY_OPERATOR));
+        LeaderElection election = new LeaderElection(
+                api,
+                TypeCatalog.ROOT_PLAN,
+                ReadyLabelOperator.NAME,
+                UUID.randomUUID().toString(),
+                Duration.ofSeconds(30),
+                clock);
+        return new ReadyLabelOperator(api, index, clock, election, metrics);
+    }
+
+    /**
+     * The built-in DAG validator (PRD.md, Built-in operators): labels {@code dagError} on tasks with a dangling reference or a
+     * cycle. Runs as the {@code system:dag} principal, leads through the lease {@code operator.dag}, and shares the ready
+     * operator's task informer and DAG index. Starts both operators: the validator must register its handler before the
+     * informer starts. Stopped with the context.
+     */
+    @Bean
+    DagValidatorOperator dagValidatorOperator(
+            DagIndex index,
+            ReadyLabelOperator readyLabelOperator,
+            ResourceController controller,
+            WatchHub hub,
+            Authorizer authorizer,
+            TypeCatalog types,
+            Plans plans,
+            Clock clock,
+            TaskplanMetrics metrics) {
+        ApiClient api = new InProcessApiClient(
+                controller, hub, authorizer, types, plans, Principal.system(BuiltinRoles.DAG_OPERATOR));
+        LeaderElection election = new LeaderElection(
+                api,
+                TypeCatalog.ROOT_PLAN,
+                DagValidatorOperator.NAME,
+                UUID.randomUUID().toString(),
+                Duration.ofSeconds(30),
+                clock);
+        DagValidatorOperator validator =
+                new DagValidatorOperator(api, index, readyLabelOperator.tasks(), clock, election, metrics);
+        readyLabelOperator.start();
+        validator.start();
+        return validator;
+    }
+
+    /**
+     * The built-in scheduler (PRD.md, Scheduling cycle): binds ready push tasks to idle workspaces. Runs as the
+     * {@code system:scheduler} principal, leads through the lease {@code operator.scheduler}, and runs a cycle every
+     * five seconds. Stopped with the context.
+     */
+    @Bean
+    SchedulerOperator schedulerOperator(
+            ResourceController controller,
+            WatchHub hub,
+            Authorizer authorizer,
+            TypeCatalog types,
+            Plans plans,
+            Clock clock) {
+        ApiClient api = new InProcessApiClient(
+                controller, hub, authorizer, types, plans, Principal.system(BuiltinRoles.SCHEDULER));
+        LeaderElection election = new LeaderElection(
+                api,
+                TypeCatalog.ROOT_PLAN,
+                SchedulerOperator.NAME,
+                UUID.randomUUID().toString(),
+                Duration.ofSeconds(30),
+                clock);
+        SchedulerOperator scheduler = new SchedulerOperator(api, clock, election, Duration.ofSeconds(5));
+        scheduler.start();
+        return scheduler;
+    }
+
+    /**
+     * The built-in webhook dispatcher (PRD.md, D13): delivers the changes of the active {@code webhook-subscription} resources
+     * to their URLs, at least once and in order, from a cursor kept in each subscription. Runs as the {@code system:webhook}
+     * principal, leads through the lease {@code operator.webhook}, and runs a cycle every second. Stopped with the context.
+     */
+    @Bean
+    WebhookDispatcher webhookDispatcher(
+            ResourceController controller,
+            WatchHub hub,
+            Authorizer authorizer,
+            TypeCatalog types,
+            Plans plans,
+            Clock clock) {
+        ApiClient api = new InProcessApiClient(
+                controller, hub, authorizer, types, plans, Principal.system(BuiltinRoles.WEBHOOK_OPERATOR));
+        LeaderElection election = new LeaderElection(
+                api,
+                TypeCatalog.ROOT_PLAN,
+                WebhookDispatcher.NAME,
+                UUID.randomUUID().toString(),
+                Duration.ofSeconds(30),
+                clock);
+        WebhookDispatcher dispatcher = new WebhookDispatcher(
+                api, clock, election, Duration.ofSeconds(1), WebhookDispatcher.defaultHttpClient());
+        dispatcher.start();
+        return dispatcher;
+    }
+
     /** The watch engine: follows the store and serves watches (see taskplan-rxz.8). Closed with the context. */
     @Bean
     WatchHub watchHub(ResourceStore store, TaskplanProperties properties) {
         return new WatchHub(store, properties.watch().ringCapacity());
     }
 
-    /** Remembers creates that carried an Idempotency-Key for 24 hours (PRD-technical.md, Ids). */
+    /**
+     * Remembers creates that carried an Idempotency-Key for 24 hours (PRD-technical.md, Ids). The records are kept in
+     * {@code idempotency.jsonl} under the data dir, so they survive a restart.
+     */
     @Bean
-    IdempotencyCache idempotencyCache(Clock clock) {
-        return new IdempotencyCache(clock, IdempotencyCache.DEFAULT_TTL);
+    IdempotencyCache idempotencyCache(Clock clock, TaskplanProperties properties) {
+        return new IdempotencyCache(
+                clock, IdempotencyCache.DEFAULT_TTL, properties.dataDir().resolve(IdempotencyCache.FILE_NAME));
+    }
+
+    /**
+     * The admission hooks of the write path (PRD.md, Admission hooks). Hooks are {@code admission-hook} resources; every
+     * {@link AdmissionHook} bean is an in-process implementation that a resource can name with {@code builtin}.
+     */
+    @Bean
+    AdmissionHook closeReasonHook() {
+        return new CloseReasonHook();
+    }
+
+    /** Rejects a task write whose blockedBy or parent would close a cycle, read from the ready operator's DAG index. */
+    @Bean
+    AdmissionHook dagCycleCheckHook(DagIndex index) {
+        return new DagCycleCheckHook(index);
+    }
+
+    @Bean
+    AdmissionHook taskOutputRequiredHook() {
+        return new TaskOutputRequiredHook();
+    }
+
+    @Bean
+    AdmissionHook referenceVisibilityHook(TypeCatalog types, Plans plans) {
+        return new ReferenceVisibilityHook(types, plans);
+    }
+
+    @Bean
+    AdmissionHook viewQueryHook(TypeCatalog types) {
+        return new ViewQueryHook(types);
+    }
+
+    @Bean
+    AdmissionHook privilegedFieldsHook(Authorizer authorizer) {
+        return new PrivilegedFieldsHook(authorizer);
+    }
+
+    @Bean
+    AdmissionHook commentTaskLabelHook() {
+        return new CommentTaskLabelHook();
+    }
+
+    @Bean
+    AdmissionHook commentAuthorCheckHook(Authorizer authorizer) {
+        return new CommentAuthorCheckHook(authorizer);
+    }
+
+    @Bean
+    AdmissionHook leaseStampHook(Clock clock, TaskplanProperties properties) {
+        return new LeaseStampHook(
+                clock, properties.lease().defaultTtl(), properties.lease().maxTtl());
+    }
+
+    @Bean
+    AdmissionHook leaseHolderCheckHook(Authorizer authorizer) {
+        return new LeaseHolderCheckHook(authorizer);
+    }
+
+    /** Refuses a task claim unless the task is ready in the ready operator's DAG index (decision taskplan-hde.13). */
+    @Bean
+    AdmissionHook leaseReadyCheckHook(DagIndex index, ResourceStore store, Clock clock) {
+        return new LeaseReadyCheckHook(index, store, clock);
+    }
+
+    @Bean
+    AdmissionHook taskHolderCheckHook(ResourceStore store, Authorizer authorizer) {
+        return new TaskHolderCheckHook(store, authorizer);
+    }
+
+    @Bean
+    AdmissionHook bindingOwnerHook(ResourceStore store, Authorizer authorizer) {
+        return new BindingOwnerHook(store, authorizer);
+    }
+
+    @Bean
+    AdmissionHook workspaceUsageHook() {
+        return new WorkspaceUsageHook();
+    }
+
+    @Bean
+    AdmissionHookRegistry admissionHookRegistry(
+            ResourceStore store,
+            ObjectProvider<AdmissionHook> builtins,
+            TaskplanProperties properties,
+            TaskplanMetrics metrics) {
+        return new AdmissionHookRegistry(
+                store,
+                builtins.orderedStream().toList(),
+                new CelExpressions(properties.admission().cel().costLimit()),
+                metrics);
     }
 
     @Bean

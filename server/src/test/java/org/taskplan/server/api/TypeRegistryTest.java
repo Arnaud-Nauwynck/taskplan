@@ -82,6 +82,8 @@ class TypeRegistryTest extends HttpApiTest {
         assertInvalid("{\"id\":\"reg-x1\",\"idStrategy\":\"weird\",\"scope\":\"plan\"}", "invalid_type");
         assertInvalid("{\"id\":\"reg-x2\",\"idStrategy\":\"day\"}", "invalid_type");
         assertInvalid("{\"id\":\"reg-x3\",\"idStrategy\":\"day\",\"scope\":\"plan\",\"builtin\":true}", "invalid_type");
+        // 'plan' is reserved: plans are stored outside the registry
+        assertInvalid("{\"id\":\"plan\",\"idStrategy\":\"name\",\"scope\":\"root\"}", "invalid_type");
         assertInvalid(
                 "{\"id\":\"reg-x4\",\"idStrategy\":\"day\",\"scope\":\"plan\",\"references\":"
                         + "[{\"field\":\"owner\",\"targetType\":\"reg-nope\",\"many\":false}]}",

@@ -1,0 +1,29 @@
+{
+  "id": "view",
+  "idStrategy": "name",
+  "scope": "plan",
+  "builtin": true,
+  "indexedFields": ["targetType"],
+  "printerColumns": [
+    { "name": "NAME", "jsonPath": "$.id", "type": "string" },
+    { "name": "TARGET", "jsonPath": "$.targetType", "type": "string" },
+    { "name": "DISPLAY", "jsonPath": "$.display", "type": "string" },
+    { "name": "SHARED", "jsonPath": "$.shared", "type": "boolean" },
+    { "name": "OWNER", "jsonPath": "$.createdBy", "type": "string" }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["targetType"],
+    "properties": {
+      "targetType": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+      "labelSelector": { "type": "string", "maxLength": 8192 },
+      "fieldSelector": { "type": "string", "maxLength": 8192 },
+      "q": { "type": "string", "maxLength": 256 },
+      "sort": { "type": "string", "maxLength": 8192 },
+      "columns": { "type": "array", "items": { "type": "string" } },
+      "display": { "enum": ["grid", "board", "dag"] },
+      "shared": { "type": "boolean" }
+    }
+  }
+}

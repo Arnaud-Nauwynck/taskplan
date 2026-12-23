@@ -21,7 +21,8 @@
             "index": "src/index.html",
             "polyfills": [],
             "inlineStyleLanguage": "css",
-            "styles": ["src/styles.css"]
+            "styles": ["src/styles.css"],
+            "allowedCommonJsDependencies": ["dagre"]
           },
           "configurations": {
             "production": {

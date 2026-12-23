@@ -1,0 +1,118 @@
+package org.taskplan.client.api;
+
+import java.time.Duration;
+import java.util.List;
+import org.taskplan.client.model.Resource;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The typed API an operator, the runner or the CLI programs against. Same verbs and semantics as REST (PRD.md, API
+ * versioning): a call the server rejects throws an {@link ApiException} carrying the HTTP status, and a watch from a
+ * compacted version throws a {@link GoneException} (410): the caller lists again.
+ *
+ * <p>The HTTP implementation is {@code org.taskplan.client.http.HttpApiClient}; the in-process one of the server has the
+ * same shape.
+ */
+public interface ApiClient {
+
+    /**
+     * The stored resource.
+     *
+     * @throws ApiException with status 404 when absent
+     */
+    Resource get(String plan, String type, String id);
+
+    /** One page of the resources of {@code type} visible from {@code options.plan()}, read at a list revision. */
+    ListPage list(ListOptions options);
+
+    /** Creates a resource in {@code plan}; {@code body} is the wire object without server-owned fields. */
+    Resource create(String plan, String type, ObjectNode body);
+
+    /**
+     * Merge-patches a resource. With {@code expectedVersion} the patch is a compare-and-set (sent as {@code If-Match});
+     * without it the server merges against the latest version.
+     */
+    Resource patch(String plan, String type, String id, ObjectNode patch, Long expectedVersion);
+
+    /**
+     * Deletes a resource.
+     *
+     * @return the last state of the resource, or null when the server sent no body
+     */
+    Resource delete(String plan, String type, String id, Long expectedVersion);
+
+    /**
+     * Opens a watch from {@code options.sinceVersion()}. The returned watch delivers events until it is closed; the caller
+     * decides whether to resume.
+     *
+     * @throws GoneException when the events after that version are no longer retained: the caller lists again
+     * @throws ApiException on any other refusal (for example 403 when the principal may not watch the type)
+     */
+    ApiWatch watch(WatchOptions options);
+
+    /**
+     * The selection of a list, as the query parameters of the REST API.
+     *
+     * @param limit the page size, or 0 for no limit
+     * @param continueToken the token of the next page, or null for the first one
+     */
+    record ListOptions(
+            String plan,
+            String type,
+            boolean inherit,
+            String labelSelector,
+            String fieldSelector,
+            int limit,
+            String continueToken) {
+
+        /** The default selection of {@code type} in {@code plan}: inherited, unfiltered, no limit. */
+        public static ListOptions of(String plan, String type) {
+            return new ListOptions(plan, type, true, null, null, 0, null);
+        }
+
+        /** The same selection, continuing from {@code token}. */
+        public ListOptions withContinue(String token) {
+            return new ListOptions(plan, type, inherit, labelSelector, fieldSelector, limit, token);
+        }
+    }
+
+    /**
+     * A watch on the same selection as a list, from a version the caller has already seen.
+     *
+     * @param plan the plan of a per-type watch, or null for a cross-plan watch on {@code types}
+     * @param types the watched types (a per-type watch has exactly one)
+     * @param sinceVersion the watch delivers the events with a version above this one
+     */
+    record WatchOptions(
+            String plan,
+            List<String> types,
+            boolean inherit,
+            String labelSelector,
+            String fieldSelector,
+            long sinceVersion) {
+
+        /** A per-type watch of {@code type} in {@code plan}, from {@code sinceVersion}. */
+        public static WatchOptions of(String plan, String type, long sinceVersion) {
+            return new WatchOptions(plan, List.of(type), true, null, null, sinceVersion);
+        }
+    }
+
+    /** An open watch. {@link #next} returns the next item, {@link WatchItem.Idle} when nothing came for a while. */
+    interface ApiWatch extends AutoCloseable {
+
+        /**
+         * The next item, waiting up to {@code idle} for one.
+         *
+         * @return a change, a bookmark, {@link WatchItem.Idle} when nothing arrived in time, or {@link WatchItem.Closed}
+         *     once the stream has ended (the caller may resume from the last version it saw)
+         * @throws GoneException when the server ends the stream with a 410 (compaction during the stream)
+         * @throws ApiException when the server ends the stream with another error
+         * @throws InterruptedException when the waiting thread is interrupted
+         */
+        WatchItem next(Duration idle) throws InterruptedException;
+
+        /** Ends the watch and releases its connection. Safe to call from another thread and more than once. */
+        @Override
+        void close();
+    }
+}

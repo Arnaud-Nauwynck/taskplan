@@ -126,6 +126,37 @@ class ExpiryReaperTest {
     }
 
     @Test
+    void onDemandReapRemovesOnlyTheExpiredKeyBeforeTheNextSweep() {
+        store.create(lease("a", T0.plusSeconds(30)));
+        ResourceKey other = new ResourceKey("lease", "proj", "t2");
+        ObjectNode body = (ObjectNode) JSON.readTree("{\"holder\":\"b\"}");
+        store.create(
+                new Resource("lease", "proj", "t2", 0, T0, T0, "agent", "agent", Map.of(), T0.plusSeconds(3600), body));
+        assertThat(reaper.reap(key())).isFalse();
+
+        clock.advance(Duration.ofSeconds(31));
+
+        assertThat(reaper.reap(key())).isTrue();
+        assertThat(events).extracting(Event::type).containsExactly(EventType.ADDED, EventType.ADDED, EventType.DELETED);
+        assertThat(events.getLast().object().body().get("holder").stringValue()).isEqualTo("a");
+        assertThat(store.expired()).isEmpty();
+        assertThat(store.get(other)).isPresent();
+        assertThat(reaper.reap(key())).isFalse();
+        assertThat(reaper.reap(new ResourceKey("lease", "proj", "absent"))).isFalse();
+    }
+
+    @Test
+    void onDemandReapLeavesARenewedLeaseAlone() {
+        Resource created = store.create(lease("a", T0.plusSeconds(30)));
+        clock.advance(Duration.ofSeconds(20));
+        store.update(lease("a", T0.plusSeconds(60)), created.version());
+        clock.advance(Duration.ofSeconds(20));
+
+        assertThat(reaper.reap(key())).isFalse();
+        assertThat(store.get(key())).isPresent();
+    }
+
+    @Test
     void backgroundReaperDeletesWithinItsInterval() throws InterruptedException {
         store.create(lease("a", T0.plusSeconds(30)));
         clock.advance(Duration.ofSeconds(31));

@@ -90,13 +90,17 @@ public final class WatchHub implements AutoCloseable {
                 }
                 List<WatchItem> backlog = new ArrayList<>();
                 for (Event event : history) {
-                    if (filter.matches(event)) {
-                        backlog.add(new WatchItem.Change(event));
+                    Event delivered = filter.deliver(event);
+                    if (delivered != null) {
+                        backlog.add(new WatchItem.Change(delivered));
                     }
                 }
                 for (Event event : ring) {
-                    if (event.version() > sinceRevision && filter.matches(event)) {
-                        backlog.add(new WatchItem.Change(event));
+                    if (event.version() > sinceRevision) {
+                        Event delivered = filter.deliver(event);
+                        if (delivered != null) {
+                            backlog.add(new WatchItem.Change(delivered));
+                        }
                     }
                 }
                 WatchSubscription subscription =
@@ -190,10 +194,11 @@ public final class WatchHub implements AutoCloseable {
             Iterator<WatchSubscription> iterator = subscribers.iterator();
             while (iterator.hasNext()) {
                 WatchSubscription subscription = iterator.next();
-                if (!subscription.matches(event)) {
+                Event delivered = subscription.deliverable(event);
+                if (delivered == null) {
                     continue;
                 }
-                if (!subscription.offer(new WatchItem.Change(event))) {
+                if (!subscription.offer(new WatchItem.Change(delivered))) {
                     subscription.overflow();
                     iterator.remove();
                 }

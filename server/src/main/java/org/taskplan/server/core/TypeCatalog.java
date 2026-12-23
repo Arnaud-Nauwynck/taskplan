@@ -130,10 +130,15 @@ public final class TypeCatalog {
      *
      * @param serverWrite true for the built-in definitions the server writes at startup; only those may set
      *     {@code builtin}
-     * @throws InvalidException {@code invalid_type} or {@code invalid_reference} (422)
+     * @throws InvalidException {@code invalid_type} (422) for the reserved name 'plan', or {@code invalid_type} or
+     *     {@code invalid_reference} (422)
      */
     public void validateCreate(Resource candidate, boolean serverWrite) {
         TypeDefinition definition = TypeDefinition.parse(candidate);
+        if (definition.name().equals(Plans.TYPE)) {
+            // plans are stored outside the registry and have their own routes: the name is reserved
+            throw invalidType("type name '" + Plans.TYPE + "' is reserved for plans");
+        }
         checkBuiltin(definition, false, serverWrite);
         checkAgainstSchema(definition);
         checkSchemaCompiles(definition);

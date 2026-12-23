@@ -83,8 +83,12 @@ class OpenApiEndpointTest extends HttpApiTest {
         Set<String> documented = new TreeSet<>();
         document().get("paths").properties().forEach(path -> {
             for (String method : path.getValue().propertyNames()) {
-                boolean otherType = path.getKey().matches("/plans/[^/]+/.*")
-                        && !path.getKey().startsWith("/plans/{plan}/task");
+                String key = path.getKey();
+                // the fixed plan paths that are not generic type paths: the task endpoints and the graph
+                boolean taskPath = key.equals("/plans/{plan}/task")
+                        || key.startsWith("/plans/{plan}/task/")
+                        || key.equals("/plans/{plan}/graph");
+                boolean otherType = key.matches("/plans/[^/]+/.*") && !taskPath;
                 if (!method.equals("parameters") && !otherType) {
                     documented.add(method.toUpperCase(java.util.Locale.ROOT) + " " + path.getKey());
                 }

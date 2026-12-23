@@ -1,5 +1,6 @@
 package org.taskplan.server.core;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -122,7 +123,14 @@ public final class ApiExceptions {
 
         private static ErrorCode requireInvalid(ErrorCode code) {
             return switch (code) {
-                case INVALID, INVALID_TYPE, SCHEMA_VIOLATION, CYCLE, INVALID_REFERENCE -> code;
+                case INVALID,
+                        INVALID_TYPE,
+                        SCHEMA_VIOLATION,
+                        CYCLE,
+                        INVALID_REFERENCE,
+                        DANGLING_OWNER,
+                        OWNER_CYCLE,
+                        DELETION_IN_PROGRESS -> code;
                 default -> throw new IllegalArgumentException("not an invalid-request code: " + code);
             };
         }
@@ -163,7 +171,12 @@ public final class ApiExceptions {
         private static final long serialVersionUID = 1L;
 
         public AdmissionDeniedException(int status, String hook, String detail) {
-            super(ErrorCode.ADMISSION_DENIED, status, detail, List.of(), null, Map.of("hook", hook));
+            this(ErrorCode.ADMISSION_DENIED, status, hook, detail);
+        }
+
+        /** A rejection with the error code of the rule that made it, e.g. {@code invalid_reference}. */
+        public AdmissionDeniedException(ErrorCode code, int status, String hook, String detail) {
+            super(code, status, detail, List.of(), null, Map.of("hook", hook));
         }
     }
 
@@ -186,8 +199,21 @@ public final class ApiExceptions {
     public static class TooManyRequestsException extends ApiException {
         private static final long serialVersionUID = 1L;
 
+        private final Duration retryAfter;
+
         public TooManyRequestsException(String detail) {
+            this(detail, null);
+        }
+
+        /** @param retryAfter when the caller may retry, sent as {@code Retry-After}; null when unknown */
+        public TooManyRequestsException(String detail, Duration retryAfter) {
             super(ErrorCode.TOO_MANY_REQUESTS, detail);
+            this.retryAfter = retryAfter;
+        }
+
+        /** The delay sent as {@code Retry-After}, or null when none was given. */
+        public Duration retryAfter() {
+            return retryAfter;
         }
     }
 }

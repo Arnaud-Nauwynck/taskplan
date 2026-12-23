@@ -1,0 +1,357 @@
+package org.taskplan.cli.runner;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Period;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * The {@code shell} executor (PRD-technical.md, Runner): {@code bash -lc <command>} in the slot directory, in its own
+ * process group, with a timeout.
+ *
+ * <p>The process group is killed ({@code SIGTERM}, then {@code SIGKILL} after the grace period) on timeout and on
+ * {@link Execution#cancel}. When the shell itself has exited, whatever it left running in the group is killed too, so
+ * nothing outlives the run in the slot. A process that moves to another session ({@code setsid}) escapes; the
+ * {@code container} executor is the answer to that. POSIX only: needs {@code setsid} or, failing that, {@code perl}.
+ *
+ * <p>Because the command runs in its own session, signals sent to the runner's terminal do not reach it: the owner of an
+ * {@link Execution} must cancel it when the runner stops.
+ *
+ * <p>stdin is empty. stdout and stderr are merged and streamed to the given sink as they arrive, up to {@code maxOutput}
+ * bytes; past the cap a final {@link #TRUNCATION_MARKER} line is written and the rest is read and dropped. The command
+ * inherits the runner's environment except its {@code TASKPLAN_*} variables, which are replaced by those of the run.
+ *
+ * <p>Thread safe.
+ */
+public final class ShellExecutor {
+
+    /** The default output cap, the default of {@code taskplan.artifact.maxSize} (PRD.md, Artifact). */
+    public static final long DEFAULT_MAX_OUTPUT = 64L * 1024 * 1024;
+
+    /** The default run timeout, the default of a pool's {@code runTimeout}. */
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofHours(1);
+
+    /** The line ending a capped output. */
+    public static final String TRUNCATION_MARKER = "[taskplan: output cut at the size cap]";
+
+    /** How many of the last output bytes are kept in {@link Result#tail}. */
+    static final int TAIL_BYTES = 4096;
+
+    /** How long the output is still read after the process group was killed. */
+    private static final Duration DRAIN = Duration.ofSeconds(5);
+
+    /**
+     * The identity of a run, exported to the command.
+     *
+     * @param task {@code TASKPLAN_TASK}, the task id
+     * @param plan {@code TASKPLAN_PLAN}
+     * @param url {@code TASKPLAN_URL}, the server URL
+     * @param token {@code TASKPLAN_TOKEN}, or null when the server needs none; see {@link RunTokens}
+     * @param run {@code TASKPLAN_RUN}, the taskrun id
+     */
+    public record RunContext(String task, String plan, String url, String token, String run) {
+
+        public RunContext {
+            Objects.requireNonNull(task, "task");
+            Objects.requireNonNull(plan, "plan");
+            Objects.requireNonNull(url, "url");
+            Objects.requireNonNull(run, "run");
+        }
+
+        /** Leaves the token out, so it cannot end up in a log. */
+        @Override
+        public String toString() {
+            return "RunContext[task=" + task + ", plan=" + plan + ", url=" + url + ", run=" + run + "]";
+        }
+    }
+
+    /** Why a run ended. */
+    public enum Outcome {
+        /** The command ended by itself. */
+        EXITED,
+        /** The timeout expired and the group was killed. */
+        TIMEOUT,
+        /** {@link Execution#cancel} killed the group. */
+        CANCELED
+    }
+
+    /**
+     * The result of a run.
+     *
+     * @param exitCode the exit code of the shell; 128 + signal number when a signal ended it
+     * @param outcome why it ended
+     * @param truncated whether output past the cap was dropped
+     * @param tail the last bytes of the output as text, capped or not (for {@code outputSummary})
+     * @param outputError why the sink failed, or null; the sink then got only part of the output
+     */
+    public record Result(int exitCode, Outcome outcome, boolean truncated, String tail, String outputError) {}
+
+    private final long maxOutput;
+    private final Duration grace;
+
+    public ShellExecutor() {
+        this(DEFAULT_MAX_OUTPUT, Duration.ofSeconds(10));
+    }
+
+    /**
+     * @param maxOutput the most output bytes written to a sink, not counting the truncation marker
+     * @param grace the time between {@code SIGTERM} and {@code SIGKILL}
+     */
+    public ShellExecutor(long maxOutput, Duration grace) {
+        if (maxOutput < 0) {
+            throw new IllegalArgumentException("maxOutput must not be negative");
+        }
+        this.maxOutput = maxOutput;
+        this.grace = Objects.requireNonNull(grace, "grace");
+    }
+
+    /**
+     * The timeout of a run: the task's {@code timeout}, else the pool's {@code runTimeout}, else {@link #DEFAULT_TIMEOUT}
+     * (both ISO 8601, either may be null). A year counts 365 days and a month 30.
+     */
+    public static Duration timeout(String taskTimeout, String poolRunTimeout) {
+        String value = taskTimeout != null ? taskTimeout : poolRunTimeout;
+        if (value == null) {
+            return DEFAULT_TIMEOUT;
+        }
+        int t = value.indexOf('T');
+        String date = t < 0 ? value : value.substring(0, t);
+        Duration time = t < 0 ? Duration.ZERO : Duration.parse("P" + value.substring(t));
+        if (date.equals("P")) {
+            return time;
+        }
+        Period period = Period.parse(date);
+        return time.plusDays(period.getYears() * 365L + period.getMonths() * 30L + period.getDays());
+    }
+
+    /**
+     * Starts {@code command} in {@code dir}. The sink is written from another thread and is flushed, not closed.
+     *
+     * @throws UncheckedIOException when the process cannot be started
+     */
+    public Execution start(String command, Path dir, RunContext context, Duration timeout, OutputStream sink) {
+        Objects.requireNonNull(command, "command");
+        Objects.requireNonNull(dir, "dir");
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(timeout, "timeout");
+        Objects.requireNonNull(sink, "sink");
+        List<String> argv = new ArrayList<>(newSession());
+        argv.addAll(List.of("bash", "-lc", command));
+        ProcessBuilder builder =
+                new ProcessBuilder(argv).directory(dir.toFile()).redirectErrorStream(true);
+        environment(builder.environment(), context);
+        Process process;
+        try {
+            process = builder.start();
+            process.getOutputStream().close();
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot start the command in " + dir, e);
+        }
+        Execution execution = new Execution(process, new Capture(sink, maxOutput));
+        execution.supervise(timeout);
+        return execution;
+    }
+
+    /** Replaces every {@code TASKPLAN_*} variable of {@code env} by those of the run. */
+    static void environment(Map<String, String> env, RunContext context) {
+        env.keySet().removeIf(name -> name.startsWith("TASKPLAN_"));
+        env.put("TASKPLAN_TASK", context.task());
+        env.put("TASKPLAN_PLAN", context.plan());
+        env.put("TASKPLAN_URL", context.url());
+        env.put("TASKPLAN_RUN", context.run());
+        if (context.token() != null) {
+            env.put("TASKPLAN_TOKEN", context.token());
+        }
+    }
+
+    /**
+     * The command prefix that makes the child the leader of a new session and process group, so its pid is the group id.
+     * Both forms exec in place: a child of this JVM is not a group leader yet, so {@code setsid} does not fork.
+     */
+    private static List<String> newSession() {
+        String path = Objects.requireNonNullElse(System.getenv("PATH"), "/usr/bin:/bin");
+        for (String dir : path.split(":")) {
+            if (Files.isExecutable(Path.of(dir, "setsid"))) {
+                return List.of("setsid");
+            }
+        }
+        return List.of("perl", "-MPOSIX", "-e", "POSIX::setsid(); exec @ARGV or die", "--");
+    }
+
+    /** Signals every process of the group; a group that is already empty is not an error. */
+    private static void signalGroup(long group, String signal) {
+        try {
+            new ProcessBuilder("bash", "-c", "kill -s \"$1\" -- \"-$2\"", "kill", signal, Long.toString(group))
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                    .onExit()
+                    .join();
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot signal process group " + group, e);
+        }
+    }
+
+    /** A started command. */
+    public final class Execution {
+
+        private final Process process;
+        private final Capture capture;
+        private final CompletableFuture<Result> result = new CompletableFuture<>();
+        private final CompletableFuture<Void> cancelRequest = new CompletableFuture<>();
+
+        private Execution(Process process, Capture capture) {
+            this.process = process;
+            this.capture = capture;
+        }
+
+        /** Kills the process group. Returns at once; {@link #await} reports the end. Safe from any thread. */
+        public void cancel() {
+            cancelRequest.complete(null);
+        }
+
+        /**
+         * Waits for the run to end.
+         *
+         * @throws InterruptedException when the waiting thread is interrupted; the run is then canceled
+         */
+        public Result await() throws InterruptedException {
+            try {
+                return result.get();
+            } catch (InterruptedException e) {
+                cancel();
+                throw e;
+            } catch (ExecutionException e) {
+                throw new IllegalStateException("the run could not be supervised", e.getCause());
+            }
+        }
+
+        private void supervise(Duration timeout) {
+            Thread pump = Thread.ofVirtual().name("run-output").start(() -> capture.drain(process.getInputStream()));
+            Thread.ofVirtual().name("run-supervisor").start(() -> {
+                try {
+                    result.complete(end(timeout, pump));
+                } catch (InterruptedException | ExecutionException | RuntimeException e) {
+                    process.destroyForcibly();
+                    result.completeExceptionally(e);
+                }
+            });
+        }
+
+        private Result end(Duration timeout, Thread pump) throws InterruptedException, ExecutionException {
+            long group = process.pid();
+            Outcome outcome = Outcome.EXITED;
+            try {
+                CompletableFuture.anyOf(process.onExit(), cancelRequest)
+                        .get(TimeUnit.NANOSECONDS.convert(timeout), TimeUnit.NANOSECONDS);
+                if (process.isAlive()) {
+                    outcome = Outcome.CANCELED;
+                }
+            } catch (TimeoutException e) {
+                outcome = Outcome.TIMEOUT;
+            }
+            if (outcome != Outcome.EXITED) {
+                signalGroup(group, "TERM");
+                // The whole group gets the grace period, not only the shell: the output closes when all have ended.
+                long deadline = System.nanoTime() + grace.toNanos();
+                process.waitFor(grace);
+                pump.join(Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
+            }
+            signalGroup(group, "KILL");
+            int exitCode = process.waitFor();
+            // A process that escaped the group may hold the output open: stop listening to it.
+            pump.join(DRAIN);
+            return capture.close(exitCode, outcome);
+        }
+    }
+
+    /** Copies the output to the sink up to the cap and keeps its tail. */
+    private static final class Capture {
+
+        private final OutputStream sink;
+        private final byte[] tail = new byte[TAIL_BYTES];
+        private long remaining;
+        private long total;
+        private int lastWritten = '\n';
+        private boolean truncated;
+        private boolean closed;
+        private String error;
+
+        Capture(OutputStream sink, long maxOutput) {
+            this.sink = sink;
+            this.remaining = maxOutput;
+        }
+
+        void drain(InputStream in) {
+            byte[] buffer = new byte[8192];
+            try {
+                for (int n = in.read(buffer); n >= 0; n = in.read(buffer)) {
+                    accept(buffer, n);
+                }
+            } catch (IOException e) {
+                fail(e);
+            }
+        }
+
+        private synchronized void accept(byte[] buffer, int length) {
+            if (closed) {
+                return;
+            }
+            for (int i = 0; i < length; i++) {
+                tail[(int) (total++ % TAIL_BYTES)] = buffer[i];
+            }
+            if (truncated) {
+                return;
+            }
+            int kept = (int) Math.min(length, remaining);
+            remaining -= kept;
+            truncated = kept < length;
+            if (error != null) {
+                return;
+            }
+            try {
+                sink.write(buffer, 0, kept);
+                if (kept > 0) {
+                    lastWritten = buffer[kept - 1];
+                }
+                if (truncated) {
+                    String marker = (lastWritten == '\n' ? "" : "\n") + TRUNCATION_MARKER + "\n";
+                    sink.write(marker.getBytes(StandardCharsets.UTF_8));
+                }
+                sink.flush();
+            } catch (IOException | RuntimeException e) {
+                // Keep reading, or the command would block on a full pipe.
+                fail(e);
+            }
+        }
+
+        private synchronized void fail(Exception e) {
+            if (error == null) {
+                error = String.valueOf(e.getMessage());
+            }
+        }
+
+        synchronized Result close(int exitCode, Outcome outcome) {
+            closed = true;
+            int length = (int) Math.min(total, TAIL_BYTES);
+            byte[] last = new byte[length];
+            for (int i = 0; i < length; i++) {
+                last[i] = tail[(int) ((total - length + i) % TAIL_BYTES)];
+            }
+            return new Result(exitCode, outcome, truncated, new String(last, StandardCharsets.UTF_8), error);
+        }
+    }
+}

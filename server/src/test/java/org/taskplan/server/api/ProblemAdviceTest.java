@@ -11,7 +11,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockServletContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +22,8 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.taskplan.server.core.ApiException;
 import org.taskplan.server.core.ApiExceptions.AdmissionDeniedException;
 import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
@@ -67,13 +72,36 @@ class ProblemAdviceTest {
         }
     }
 
+    /** Full MVC defaults plus the advice and the pre-handler resolver, as the application registers them. */
+    @Configuration
+    @EnableWebMvc
+    static class TestConfig {
+
+        @Bean
+        FailingController failingController() {
+            return new FailingController();
+        }
+
+        @Bean
+        ProblemAdvice problemAdvice() {
+            return new ProblemAdvice();
+        }
+
+        @Bean
+        ProblemHandlerExceptionResolver problemHandlerExceptionResolver(ProblemAdvice advice) {
+            return new ProblemHandlerExceptionResolver(advice);
+        }
+    }
+
     private MockMvc mvc;
 
     @BeforeEach
     void setUp() {
-        mvc = MockMvcBuilders.standaloneSetup(new FailingController())
-                .setControllerAdvice(new ProblemAdvice())
-                .build();
+        AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext();
+        context.setServletContext(new MockServletContext());
+        context.register(TestConfig.class);
+        context.refresh();
+        mvc = MockMvcBuilders.webAppContextSetup(context).build();
     }
 
     @Test
@@ -171,13 +199,28 @@ class ProblemAdviceTest {
     }
 
     @Test
-    void errorsRaisedBeforeAHandlerIsChosenKeepSpringsProblemBody() throws Exception {
-        // Spring's DefaultHandlerExceptionResolver answers these (no handler matched), so the advice does not add
-        // the taskplan code. Tracked as follow-up work; only the status and media type are asserted here.
+    void errorsRaisedBeforeAHandlerIsChosenAreTaskplanProblemDocuments() throws Exception {
+        // GET /body matches no handler (only POST is mapped): Spring raises 405 before a handler is selected.
         mvc.perform(get("/body"))
                 .andExpect(status().isMethodNotAllowed())
                 .andExpect(
-                        header().string("Content-Type", org.hamcrest.Matchers.startsWith("application/problem+json")));
+                        header().string("Content-Type", org.hamcrest.Matchers.startsWith("application/problem+json")))
+                .andExpect(header().exists("Allow"))
+                .andExpect(jsonPath("$.type").value("urn:taskplan:error:invalid"))
+                .andExpect(jsonPath("$.status").value(405))
+                .andExpect(jsonPath("$.code").value("invalid"))
+                .andExpect(jsonPath("$.instance").value("/body"));
+    }
+
+    @Test
+    void unknownPathsAreTaskplanNotFoundProblemDocuments() throws Exception {
+        mvc.perform(get("/no-such-path"))
+                .andExpect(status().isNotFound())
+                .andExpect(
+                        header().string("Content-Type", org.hamcrest.Matchers.startsWith("application/problem+json")))
+                .andExpect(jsonPath("$.type").value("urn:taskplan:error:not_found"))
+                .andExpect(jsonPath("$.code").value("not_found"))
+                .andExpect(jsonPath("$.instance").value("/no-such-path"));
     }
 
     @Test

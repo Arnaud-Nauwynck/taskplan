@@ -2,6 +2,7 @@ package org.taskplan.server.core;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -38,14 +39,33 @@ public final class ExpiryReaper implements AutoCloseable {
     public int sweep() {
         int removed = 0;
         for (Resource expired : store.expired()) {
-            try {
-                store.commit(List.of(new Mutation.Expire(ResourceKey.of(expired), expired.version())));
+            if (remove(expired)) {
                 removed++;
-            } catch (NotFoundException | VersionConflictException raced) {
-                // renewed, deleted or re-created since the scan: not expired any more, nothing to do
             }
         }
         return removed;
+    }
+
+    /**
+     * On-demand reap of one key, for a read that found it expired (PRD-technical.md, Leases and expiry): does not wait
+     * for the next sweep, so watchers see {@code DELETED} as soon as the expiry is observed.
+     *
+     * @return true when this call removed the expired resource
+     */
+    public boolean reap(ResourceKey key) {
+        Optional<Resource> expired = store.expiredUnder(key);
+        return expired.isPresent() && remove(expired.get());
+    }
+
+    /** Removes {@code expired} if it is still expired and unchanged; false when it was renewed, deleted or re-created since. */
+    private boolean remove(Resource expired) {
+        try {
+            store.commit(List.of(new Mutation.Expire(ResourceKey.of(expired), expired.version())));
+            return true;
+        } catch (NotFoundException | VersionConflictException raced) {
+            // renewed, deleted or re-created since it was found: not expired any more, nothing to do
+            return false;
+        }
     }
 
     /** Starts a background sweep every {@code interval}, first after one interval. Idempotent. */

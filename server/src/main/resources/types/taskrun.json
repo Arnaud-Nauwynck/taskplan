@@ -1,0 +1,48 @@
+{
+  "id": "taskrun",
+  "idStrategy": "day",
+  "scope": "plan",
+  "builtin": true,
+  "indexedFields": ["task", "workspace", "phase"],
+  "printerColumns": [
+    { "name": "ID", "jsonPath": "$.id", "type": "string" },
+    { "name": "TASK", "jsonPath": "$.task", "type": "string" },
+    { "name": "WORKSPACE", "jsonPath": "$.workspace", "type": "string" },
+    { "name": "EXECUTOR", "jsonPath": "$.executor", "type": "string" },
+    { "name": "ACCESS", "jsonPath": "$.access", "type": "string" },
+    { "name": "PHASE", "jsonPath": "$.phase", "type": "string" },
+    { "name": "EXIT", "jsonPath": "$.exitCode", "type": "integer" },
+    { "name": "AGE", "jsonPath": "$.createdTime", "type": "date" }
+  ],
+  "references": [
+    { "field": "task", "targetType": "task", "many": false },
+    { "field": "workspace", "targetType": "workspace", "many": false }
+  ],
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["workspace", "executor", "command", "access", "phase"],
+    "properties": {
+      "task": { "$ref": "#/$defs/dayId" },
+      "workspace": { "type": "string", "minLength": 1, "maxLength": 253 },
+      "executor": { "enum": ["prompt", "shell", "container"] },
+      "command": { "type": "string", "minLength": 1 },
+      "access": { "enum": ["readWrite", "readOnly"] },
+      "phase": { "enum": ["pending", "running", "succeeded", "failed", "canceled"] },
+      "agent": { "type": "string", "maxLength": 256 },
+      "startTime": { "type": "string", "format": "date-time" },
+      "endTime": { "type": "string", "format": "date-time" },
+      "exitCode": { "type": "integer" },
+      "reason": { "enum": ["timeout", "stuck", "error", "canceled"] },
+      "outputRef": { "type": "string", "minLength": 1 },
+      "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+      "inputTokens": { "type": "integer", "minimum": 0 },
+      "outputTokens": { "type": "integer", "minimum": 0 },
+      "costUsd": { "type": "number", "minimum": 0 },
+      "durationMs": { "type": "integer", "minimum": 0 }
+    },
+    "$defs": {
+      "dayId": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}:\\d+$" }
+    }
+  }
+}

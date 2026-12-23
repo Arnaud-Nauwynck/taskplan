@@ -1,6 +1,7 @@
 package org.taskplan.client;
 
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -20,6 +21,11 @@ public final class Json {
     /** The shared, thread-safe mapper. */
     public static JsonMapper mapper() {
         return MAPPER;
+    }
+
+    /** The text of a string node, or null when the node is missing, null or not a string. */
+    public static String text(JsonNode node) {
+        return node == null || !node.isString() ? null : node.asString();
     }
 
     /** Serializes {@code value} as compact JSON, or indented JSON when {@code pretty} is set. */

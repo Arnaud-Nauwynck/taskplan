@@ -1,0 +1,13 @@
+{
+  "step" : "claim-conflict",
+  "exit" : 3,
+  "stdout" : {
+    "detail" : "id '<id-1>' of type 'lease' is already used in a sub-plan of 'golden'",
+    "instance" : "/api/v1/plans/golden/lease",
+    "status" : 409,
+    "title" : "Conflict",
+    "type" : "urn:taskplan:error:already_exists",
+    "code" : "already_exists",
+    "resourceKey" : "lease/golden/<id-1>"
+  }
+}

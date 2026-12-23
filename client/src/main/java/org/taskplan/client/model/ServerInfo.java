@@ -11,5 +11,6 @@ public record ServerInfo(
         List<String> apiVersions,
         String timezone,
         LocalDate today,
-        Long revision) {
+        Long revision,
+        OidcClient oidc) {
 }

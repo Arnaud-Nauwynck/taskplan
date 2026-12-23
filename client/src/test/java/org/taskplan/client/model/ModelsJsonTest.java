@@ -13,7 +13,7 @@ class ModelsJsonTest {
             {"type": "task", "plan": "a.b", "id": "2026-12-22:1", "version": 7,
              "createdTime": "2026-12-22T10:00:00Z", "updatedTime": "2026-12-22T10:00:01Z",
              "createdBy": "me", "updatedBy": "me", "labels": {"ready": "true"},
-             "title": "a title", "blockedBy": ["2026-12-21:3"]}""";
+             "title": "a title", "blockedBy": ["2026-12-21:3"], "customField": "kept"}""";
 
     @Test
     void aResourceKeepsItsBodyFieldsAcrossARoundTrip() {
@@ -22,7 +22,7 @@ class ModelsJsonTest {
         assertThat(task.version()).isEqualTo(7L);
         assertThat(task.createdTime()).isEqualTo(Instant.parse("2026-12-22T10:00:00Z"));
         assertThat(task.labels()).containsEntry("ready", "true");
-        assertThat(task.additionalProperties()).containsOnlyKeys("title", "blockedBy");
+        assertThat(task.additionalProperties()).containsOnlyKeys("customField");
         JsonNode written = Json.mapper().readTree(Json.write(task, false));
         assertThat(written).isEqualTo(Json.mapper().readTree(TASK));
     }
@@ -52,6 +52,7 @@ class ModelsJsonTest {
 
     @Test
     void anInputOmitsWhatIsNotSet() {
-        assertThat(Json.write(new TaskCreate(null, null, null), false)).isEqualTo("{}");
+        assertThat(Json.write(Json.mapper().readValue("{}", TaskCreate.class), false))
+                .isEqualTo("{}");
     }
 }
