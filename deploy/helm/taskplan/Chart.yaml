@@ -1,0 +1,7 @@
+apiVersion: v2
+name: taskplan
+description: taskplan server (file or PostgreSQL backend) and workspace runners
+type: application
+version: 0.1.0
+appVersion: "0.1.0-SNAPSHOT"
+kubeVersion: ">=1.25.0-0"

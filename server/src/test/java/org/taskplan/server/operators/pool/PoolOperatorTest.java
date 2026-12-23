@@ -307,6 +307,74 @@ class PoolOperatorTest {
         assertThat(ids("p")).hasSize(1);
     }
 
+    @Test
+    void aWorkspaceBeingDeletedIsNotCountedTowardMinIdleOrMax() {
+        host("h1", Map.of());
+        pool("p", 1, 1, 1, null, null, Map.of(), "r1");
+        workspace("h1/p/slot-1", "idle", PoolOperator.templateHash(template("r1")), 0, null);
+        deleting("h1/p/slot-1");
+
+        operator.runCycle();
+
+        // the replacement takes a new slot: the old id stays taken until the runner has cleaned it
+        assertThat(ids("p")).containsExactly("h1/p/slot-1", "h1/p/slot-2");
+        assertThat(phase("h1/p/slot-2")).isEqualTo("provisioning");
+
+        operator.runCycle();
+
+        assertThat(ids("p")).hasSize(2);
+    }
+
+    @Test
+    void aTaskWithoutStatusIsOpenForDemandAndBinding() {
+        host("h1", Map.of());
+        pool("p", 0, 4, 0, null, null, Map.of(), "r1");
+        workspace("h1/p/slot-1", "draining", PoolOperator.templateHash(template("r1")), 0, null);
+        api.put("task", "bound", Map.of(), JSON.createObjectNode().put("workspace", "h1/p/slot-1"));
+        ObjectNode pending = JSON.createObjectNode();
+        pending.putObject("workspaceSelector").put("pool", "p");
+        api.put("task", "pending", Map.of("ready", "true"), pending);
+
+        operator.runCycle();
+
+        // the bound task keeps the draining workspace; the pending one asks for a new workspace
+        assertThat(ids("p")).containsExactly("h1/p/slot-1", "h1/p/slot-2");
+    }
+
+    @Test
+    void aDrainingWorkspaceBeingDeletedIsNotDeletedAgain() {
+        host("h1", Map.of());
+        pool("p", 0, 4, 0, null, null, Map.of(), "r1");
+        workspace("h1/p/slot-1", "draining", PoolOperator.templateHash(template("r1")), 0, null);
+        deleting("h1/p/slot-1");
+
+        operator.runCycle();
+
+        assertThat(ids("p")).containsExactly("h1/p/slot-1");
+    }
+
+    /** Marks a workspace as deleted while its finalizer is still on it. */
+    private void deleting(String id) {
+        Resource ws = api.store.get("workspace/root/" + id);
+        api.store.put(
+                "workspace/root/" + id,
+                new Resource(
+                        ws.type(),
+                        ws.plan(),
+                        ws.id(),
+                        ws.version(),
+                        T0,
+                        T0,
+                        "u",
+                        "u",
+                        ws.labels(),
+                        null,
+                        ws.body(),
+                        List.of(),
+                        List.of("runner.taskplan/cleanup"),
+                        T0));
+    }
+
     /** A fake runner: each provisioning workspace takes its lease and becomes idle. */
     private void runnerStep() {
         for (Resource ws : new ArrayList<>(api.store.values())) {

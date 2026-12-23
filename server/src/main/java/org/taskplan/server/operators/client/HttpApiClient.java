@@ -39,9 +39,11 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Errors come back as the same {@link ApiException} classes the in-process client throws, decoded from the problem
  * document; a 410 is a {@link GoneException}, both from a refused watch and from an ERROR event on the stream.
  *
- * <p>Not yet on REST (see the follow-up bead of taskplan-6e7.11): a subtree list or watch, and a list or watch of every plan
- * over one list endpoint. These throw {@link UnsupportedOperationException} rather than answer a different selection.
- * The cross-plan watch {@code GET /watch?types=} is used for {@code plan == null}.
+ * <p>A subtree list or watch is sent as {@code subtree=true} (without {@code inherit}). For {@code plan == null} the list
+ * is {@code GET /resources/{type}} and the watch {@code GET /watch?types=}; both cover every plan, so {@code subtree}
+ * adds nothing there. The cross-plan watch has no field selector, so a watch of every plan with one throws
+ * {@link UnsupportedOperationException} rather than answer a different selection. Lists and watches carry resources as
+ * any REST client sees them: without the server's secrets (a webhook subscription's {@code secret}).
  */
 public final class HttpApiClient implements ApiClient {
 
@@ -72,20 +74,17 @@ public final class HttpApiClient implements ApiClient {
 
     @Override
     public ListResult list(ListOptions options) {
-        if (options.plan() == null) {
-            throw new UnsupportedOperationException("a list of every plan has no REST endpoint yet");
-        }
-        if (options.subtree()) {
-            throw new UnsupportedOperationException("a subtree list has no REST parameter yet");
-        }
+        boolean everyPlan = options.plan() == null;
+        String path =
+                everyPlan ? "/resources/" + segment(options.type()) : collectionPath(options.plan(), options.type());
         String query = query(
-                "inherit", String.valueOf(options.inherit()),
+                "inherit", everyPlan || options.subtree() ? null : String.valueOf(options.inherit()),
+                "subtree", !everyPlan && options.subtree() ? "true" : null,
                 "labelSelector", options.labelSelector(),
                 "fieldSelector", options.fieldSelector(),
                 "limit", String.valueOf(options.limit()),
                 "continue", options.continueToken());
-        JsonNode page = JSON.readTree(expectSuccess(send(
-                request(collectionPath(options.plan(), options.type()) + query).GET())));
+        JsonNode page = JSON.readTree(expectSuccess(send(request(path + query).GET())));
         List<Resource> items = new ArrayList<>();
         for (JsonNode item : page.path("items")) {
             items.add(ResourceCodec.fromJson(item.toString().getBytes(StandardCharsets.UTF_8)));
@@ -119,9 +118,6 @@ public final class HttpApiClient implements ApiClient {
 
     @Override
     public ApiWatch watch(WatchOptions options) {
-        if (options.subtree()) {
-            throw new UnsupportedOperationException("a subtree watch has no REST parameter yet");
-        }
         String path;
         if (options.plan() == null) {
             if (options.fieldSelector() != null) {
@@ -135,11 +131,18 @@ public final class HttpApiClient implements ApiClient {
         } else {
             path = collectionPath(options.plan(), options.type())
                     + query(
-                            "watch", "true",
-                            "inherit", String.valueOf(options.inherit()),
-                            "labelSelector", options.labelSelector(),
-                            "fieldSelector", options.fieldSelector(),
-                            "sinceVersion", String.valueOf(options.sinceVersion()));
+                            "watch",
+                            "true",
+                            "inherit",
+                            options.subtree() ? null : String.valueOf(options.inherit()),
+                            "subtree",
+                            options.subtree() ? "true" : null,
+                            "labelSelector",
+                            options.labelSelector(),
+                            "fieldSelector",
+                            options.fieldSelector(),
+                            "sinceVersion",
+                            String.valueOf(options.sinceVersion()));
         }
         HttpRequest request = request(path).header("Accept", NDJSON).GET().build();
         try {

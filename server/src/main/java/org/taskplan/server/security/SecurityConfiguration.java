@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -25,6 +26,7 @@ import org.springframework.security.web.authentication.AnonymousAuthenticationFi
 import org.taskplan.server.TaskplanProperties;
 import org.taskplan.server.core.ErrorCode;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.SharedSecrets;
 import org.taskplan.server.ratelimit.RateLimitFilter;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -61,18 +63,30 @@ class SecurityConfiguration {
 
     /** The API keys of service accounts, shared with the resource controller that issues them. */
     @Bean
-    ApiKeys apiKeys(ResourceStore store, Clock clock, TaskplanProperties properties) throws IOException {
-        return ApiKeys.open(store, clock, properties.dataDir().resolve(ApiKeys.PEPPER_FILE));
+    ApiKeys apiKeys(
+            ResourceStore store, Clock clock, TaskplanProperties properties, ObjectProvider<SharedSecrets> shared)
+            throws IOException {
+        Path file = properties.dataDir().resolve(ApiKeys.PEPPER_FILE);
+        SharedSecrets secrets = shared.getIfAvailable();
+        return secrets == null ? ApiKeys.open(store, clock, file) : ApiKeys.open(store, clock, file, secrets);
     }
 
     /**
-     * Issues and verifies scoped tokens, signed with the server keys under the data directory (created on the first start).
+     * Issues and verifies scoped tokens, signed with the server keys (created on the first start) kept under the data
+     * directory, or shared through the database.
      */
     @Bean
-    ScopedTokens scopedTokens(ResourceStore store, Authorizer authorizer, Clock clock, TaskplanProperties properties)
+    ScopedTokens scopedTokens(
+            ResourceStore store,
+            Authorizer authorizer,
+            Clock clock,
+            TaskplanProperties properties,
+            ObjectProvider<SharedSecrets> shared)
             throws IOException {
-        return new ScopedTokens(
-                TokenSigner.open(properties.dataDir().resolve(TOKEN_KEYS_FILE)), store, authorizer, clock);
+        Path file = properties.dataDir().resolve(TOKEN_KEYS_FILE);
+        SharedSecrets secrets = shared.getIfAvailable();
+        TokenSigner signer = secrets == null ? TokenSigner.open(file) : TokenSigner.open(file, secrets);
+        return new ScopedTokens(signer, store, authorizer, clock);
     }
 
     /**
@@ -105,13 +119,19 @@ class SecurityConfiguration {
             ApiKeys apiKeys,
             ObjectProvider<OidcAuthenticator> oidc,
             Clock clock,
+            ObjectProvider<SharedSecrets> shared,
             @Value("${server.address:}") String serverAddress)
             throws Exception {
         boolean noAuth = properties.security().noAuth();
         checkDevMode(noAuth, serverAddress);
         BearerTokenFilter filter = noAuth
                 ? new BearerTokenFilter(null, null, null, null, Principal.user(DEV_USER))
-                : new BearerTokenFilter(bootstrapToken(properties), scopedTokens, apiKeys, oidc.getIfAvailable(), null);
+                : new BearerTokenFilter(
+                        bootstrapToken(properties, shared.getIfAvailable()),
+                        scopedTokens,
+                        apiKeys,
+                        oidc.getIfAvailable(),
+                        null);
         // After the bearer filter, so the principal is known, and before authorization, so a refused request is not
         // evaluated further. It is placed after the anonymous filter, which the bearer filter already precedes.
         RateLimitFilter rateLimit = new RateLimitFilter(properties.rateLimit(), clock);
@@ -161,12 +181,13 @@ class SecurityConfiguration {
         }
     }
 
-    private static BootstrapAdminToken bootstrapToken(TaskplanProperties properties) {
+    private static BootstrapAdminToken bootstrapToken(TaskplanProperties properties, SharedSecrets secrets) {
+        Path file = properties.dataDir().resolve(BOOTSTRAP_FILE);
+        String configured = properties.security().bootstrapToken();
         try {
-            return BootstrapAdminToken.initialise(
-                    properties.dataDir().resolve(BOOTSTRAP_FILE),
-                    properties.security().bootstrapToken(),
-                    System.err);
+            return secrets == null
+                    ? BootstrapAdminToken.initialise(file, configured, System.err)
+                    : BootstrapAdminToken.initialise(file, configured, System.err, secrets);
         } catch (IOException e) {
             throw new IllegalStateException("cannot initialise the bootstrap admin token", e);
         }

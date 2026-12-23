@@ -216,6 +216,22 @@ final class WorkspaceProvisioner implements Provisioner {
     }
 
     @Override
+    public void remove(int slot) throws ProvisionException, InterruptedException {
+        try {
+            Files.createDirectories(root.resolve("slots"));
+            claim(slot);
+            Files.deleteIfExists(markerPath(slot));
+            Files.deleteIfExists(basePath(slot));
+            remove(slotPath(root, slot));
+        } catch (IOException | UncheckedIOException e) {
+            if (Thread.interrupted()) {
+                throw new InterruptedException();
+            }
+            throw new ProvisionException("removing the slot failed: " + e, e);
+        }
+    }
+
+    @Override
     public void clean(int slot, Spec spec) throws ProvisionException, InterruptedException {
         try {
             claim(slot);

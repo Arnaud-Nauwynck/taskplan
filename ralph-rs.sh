@@ -44,8 +44,10 @@ fi
 export BEADS_ACTOR="$ASSIGNEE"
 # Default permissions for the headless agents: edit files without prompting,
 # run `bd` (show/close/unclaim) and the build tools, and look things up on the web
-# (some beads need current facts, e.g. licence terms), and drive a browser with
-# Playwright (`npx playwright ...`, `npx @playwright/test ...`) for UI beads. An array, so every rule
+# (some beads need current facts, e.g. licence terms), drive a browser with
+# Playwright (`npx playwright ...`, `npx @playwright/test ...`) for UI beads, and
+# start a local PostgreSQL for the Pg* tests (initdb and pg_ctl from the PostgreSQL 16
+# install). An array, so every rule
 # stays one argument even when it contains a space such as "Bash(git push:*)".
 # git is allowed (some beads build fixture repositories), but the plain forms that
 # would commit, push or discard uncommitted work in this repo are denied. Rules
@@ -56,6 +58,7 @@ DEFAULT_CLAUDE_ARGS=(
   --allowedTools 'Bash(bd:*)' 'Bash(git:*)' 'Bash(mvn:*)' 'Bash(./mvnw:*)'
                  'Bash(export JAVA_HOME=*)' 'Bash(JAVA_HOME=*)' 'Bash(java:*)' 'Bash(npm:*)'
                  'Bash(npx playwright:*)' 'Bash(npx @playwright/test:*)'
+                 'Bash(/usr/lib/postgresql/16/bin/initdb:*)' 'Bash(/usr/lib/postgresql/16/bin/pg_ctl:*)'
                  WebSearch WebFetch
   --disallowedTools 'Bash(git commit:*)' 'Bash(git push:*)' 'Bash(git reset:*)'
                     'Bash(git clean:*)' 'Bash(git checkout:*)' 'Bash(git switch:*)'

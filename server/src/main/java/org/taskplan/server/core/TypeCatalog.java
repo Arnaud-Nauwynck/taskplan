@@ -7,6 +7,7 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import com.networknt.schema.dialect.DialectId;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -79,7 +80,7 @@ public final class TypeCatalog {
      * definitions are in the store.
      */
     public void load() {
-        ListResult page = store.list(new ListQuery(DEFINITION_TYPE, Set.of(ROOT_PLAN), false, null, null, 0, null));
+        ListResult page = listDefinitions();
         synchronized (this) {
             definitions.clear();
             for (Resource resource : page.items()) {
@@ -88,7 +89,27 @@ public final class TypeCatalog {
                 notifyListeners(new TypeChange(definition.name(), definition));
             }
         }
-        store.watch(page.revision(), this::onEvent);
+        store.watch(page.revision(), this::onEvent, compacted -> reload());
+    }
+
+    private ListResult listDefinitions() {
+        return store.list(new ListQuery(DEFINITION_TYPE, Set.of(ROOT_PLAN), false, null, null, 0, null));
+    }
+
+    /** Lists the definitions again after lost events, telling the listeners only what differs. */
+    private synchronized void reload() {
+        Set<String> removed = new HashSet<>(definitions.keySet());
+        for (Resource resource : listDefinitions().items()) {
+            removed.remove(resource.id());
+            TypeDefinition definition = TypeDefinition.parse(resource);
+            if (!definition.equals(definitions.put(resource.id(), definition))) {
+                notifyListeners(new TypeChange(definition.name(), definition));
+            }
+        }
+        for (String name : removed) {
+            definitions.remove(name);
+            notifyListeners(new TypeChange(name, null));
+        }
     }
 
     /**

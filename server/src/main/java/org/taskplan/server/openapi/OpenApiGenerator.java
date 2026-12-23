@@ -150,15 +150,16 @@ public final class OpenApiGenerator {
         ObjectNode get = operation(plan, "get", "getPlan", "plan", "Get a plan");
         written(get, "200", "Plan", false);
         errors(get, 400, 404);
-        ObjectNode delete =
-                operation(plan, "delete", "deletePlan", "plan", "Delete an empty plan; returns its last state");
+        ObjectNode delete = operation(plan, "delete", "deletePlan", "plan", "Delete a plan; returns its last state");
         queryParameter(
                 parametersOf(delete),
                 "cascade",
                 schema("boolean").put("default", false),
-                "Also delete the contents. Not implemented yet: refused with 403.");
+                "Also delete the sub-plans and resources (admin only). Without it a plan that is not empty is refused"
+                        + " with 409.");
         written(delete, "200", "Plan", false);
         errors(delete, 400, 403, 404, 409);
+        accepted(delete, "The plan was not empty: it is terminating and is removed once its contents are deleted");
 
         ObjectNode taskContext = paths.putObject("/plans/{plan}/task/{id}/context");
         parameters(taskContext, "Plan", "Id");
@@ -281,6 +282,20 @@ public final class OpenApiGenerator {
                 "The public keys the tokens are signed with; public, no token needed");
         response(jwks, "200", "A JSON Web Key Set", JSON, schema("object"));
 
+        ObjectNode everyPlan = paths.putObject("/resources/{type}");
+        parameters(everyPlan, "TypeName");
+        ObjectNode listEveryPlan = operation(
+                everyPlan, "get", "listEveryPlan", "server", "List the resources of one type across every plan");
+        parameters(listEveryPlan, "LabelSelector");
+        queryParameter(
+                parametersOf(listEveryPlan),
+                "fieldSelector",
+                schema("string"),
+                "Comma-separated requirements on system fields and the type's indexed fields.");
+        parameters(listEveryPlan, "Limit", "Continue");
+        response(listEveryPlan, "200", "One page of resources", JSON, ref("Api_ResourceList"));
+        errors(listEveryPlan, 400, 403, 404);
+
         ObjectNode watch = operation(
                 paths.putObject("/watch"), "get", "watchTypes", "server", "Watch several types across every plan");
         ObjectNode types = MAPPER.createObjectNode()
@@ -377,11 +392,7 @@ public final class OpenApiGenerator {
         }
         written(delete, "200", name, false);
         errors(delete, 400, 404, 409);
-        ObjectNode deleteResponses = (ObjectNode) delete.get("responses");
-        ObjectNode accepted = (ObjectNode) deleteResponses.get("200").deepCopy();
-        accepted.put(
-                "description", "Finalizers remain: the resource has a deletionTime and goes once they are removed");
-        deleteResponses.set("202", accepted);
+        accepted(delete, "Finalizers remain: the resource has a deletionTime and goes once they are removed");
     }
 
     private void addList(ObjectNode collection, TypeDefinition type, String name) {
@@ -395,7 +406,7 @@ public final class OpenApiGenerator {
                 "description",
                 "Returns one page. With watch=true it is an event stream instead: sinceVersion and timeoutSeconds apply,"
                         + " and sort, limit and continue are ignored. To follow a list, watch from the version it returned.");
-        parameters(list, "Inherit", "LabelSelector");
+        parameters(list, "Inherit", "Subtree", "LabelSelector");
         TreeSet<String> filterable = new TreeSet<>(Selectors.systemFields());
         TreeSet<String> sortable = new TreeSet<>(Selectors.systemFields());
         for (String field : type.indexedFields()) {
@@ -479,6 +490,12 @@ public final class OpenApiGenerator {
     }
 
     private void addListSchemas(String name) {
+        addPageSchema(name, name + "_List");
+        addEventSchemas(name + "_Event", name);
+    }
+
+    /** {@code listName}: one page of {@code name} resources. */
+    private void addPageSchema(String name, String listName) {
         ObjectNode list = schema("object");
         ObjectNode properties = list.putObject("properties");
         ObjectNode items = properties.putObject("items").put("type", "array");
@@ -492,8 +509,7 @@ public final class OpenApiGenerator {
         next.putArray("type").add("string").add("null");
         next.put("description", "Token of the next page, null on the last one.");
         list.putArray("required").add("items").add("version").add("continue");
-        schemas.set(name + "_List", list);
-        addEventSchemas(name + "_Event", name);
+        schemas.set(listName, list);
     }
 
     /** {@code eventName}: a change of a {@code resource}, a bookmark or an error. */
@@ -538,6 +554,7 @@ public final class OpenApiGenerator {
         owner.putArray("required").add("type").add("id");
         schemas.set("Api_OwnerReference", owner);
         addEventSchemas("Api_AnyEvent", "Api_Resource");
+        addPageSchema("Api_Resource", "Api_ResourceList");
 
         ObjectNode bookmark = schema("object");
         bookmark.put("description", "Everything up to version was delivered: resume from it.");
@@ -704,6 +721,7 @@ public final class OpenApiGenerator {
         ObjectNode revision = schema("integer").put("format", "int64").put("minimum", 0);
         parameter(parameters, "Plan", "plan", "path", schema("string"), "Dotted path of the plan, e.g. a.b.");
         parameter(parameters, "Id", "id", "path", schema("string"), "Id of the resource.");
+        parameter(parameters, "TypeName", "type", "path", schema("string"), "Name of a registered type.");
         parameter(
                 parameters, "IfMatch", "If-Match", "header", schema("string"), "Expected version, quoted as in ETag.");
         parameter(
@@ -719,7 +737,14 @@ public final class OpenApiGenerator {
                 "inherit",
                 "query",
                 schema("boolean").put("default", true),
-                "Include the resources of the ancestor plans.");
+                "Include the resources of the ancestor plans. Exclusive with subtree=true.");
+        parameter(
+                parameters,
+                "Subtree",
+                "subtree",
+                "query",
+                schema("boolean").put("default", false),
+                "Include the resources of all sub-plans of the plan instead of its ancestors'. Exclusive with inherit=true.");
         parameter(
                 parameters,
                 "LabelSelector",
@@ -871,6 +896,14 @@ public final class OpenApiGenerator {
                     .set("schema", schema("string"));
         }
         content(response, JSON, ref(resource));
+    }
+
+    /** A 202 response with the same headers and content as the 200 one, for a deletion that finishes later. */
+    private static void accepted(ObjectNode operation, String description) {
+        ObjectNode responses = (ObjectNode) operation.get("responses");
+        ObjectNode accepted = (ObjectNode) responses.get("200").deepCopy();
+        accepted.put("description", description);
+        responses.set("202", accepted);
     }
 
     private static void errors(ObjectNode operation, int... statuses) {

@@ -89,6 +89,11 @@ public final class WatchSubscription implements AutoCloseable {
         queue.add(item);
     }
 
+    /** Whether the watch started before {@code revision}, so it expects the events up to it. For the hub. */
+    boolean resumesBefore(long revision) {
+        return since < revision;
+    }
+
     /** Ends the watch after an overflow. The hub holds its lock. */
     void overflow() {
         closeLocked("slow consumer: buffer overflowed; resume from revision " + delivered);

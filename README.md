@@ -64,6 +64,10 @@ Single module: `./mvnw -pl server verify`, `./mvnw -pl cli -am verify`.
 
 Every platform can also use `taskplan_<ver>_portable.jar` from the same release. No publishing step yet: there is no remote.
 
+## Kubernetes
+
+A Helm chart (server with the file or PostgreSQL backend, runner StatefulSets, Ingress) is in `deploy/helm/`; see [deploy/helm/README.md](deploy/helm/README.md).
+
 ## Operators (Java SDK)
 
 A third-party operator is a separate process that watches resources through an informer and writes back through the public API (PRD.md, Operators). The SDK in `operator-sdk/` (artifact `taskplan-operator-sdk`, no Spring) provides:
@@ -87,6 +91,16 @@ The server's OpenAPI document is the contract. After changing the API or a built
 3. `ui/src/app/api/`: TypeScript models and the Angular `ApiService` (`npm run codegen` in `ui/` redoes only this step).
 
 Generated files are not edited by hand. Tests fail when one is stale: the first two in `./mvnw verify`, the TypeScript in `npm test` (both part of `make test`).
+
+## UI browser tests
+
+```sh
+cd ui
+npx playwright install chromium   # once
+npm run e2e
+```
+
+Playwright smoke tests (`ui/e2e/`): login, navigation and plan switching. The API is mocked, so no server is needed; the dev server is started on port 4300. They are not part of `make test`. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use another Chromium.
 
 ## Try it
 

@@ -42,6 +42,14 @@ export interface ResourceChange {
 /** One event of a watch. Ignore events of an unknown kind. */
 export type AnyEvent = ResourceChange | Bookmark | WatchError;
 
+export interface ResourceList {
+  items: Resource[];
+  /** Revision of the list: watch from it to follow later changes. */
+  version: number;
+  /** Token of the next page, null on the last one. */
+  continue: string | null;
+}
+
 /** Everything up to version was delivered: resume from it. */
 export interface Bookmark {
   event: "BOOKMARK";

@@ -50,6 +50,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       informer only logs bindings: running the bound tasks (with {@link ShellExecutor} or {@link PromptExecutor}) is taskplan-98b.12.
  * </ol>
  *
+ * <p>Each workspace and each running taskrun carries the finalizer {@code runner.taskplan/cleanup}. A deleted workspace
+ * stops its run; the runner then keeps the work found in the slot, removes the slot directory and the finalizers,
+ * releases the lease (which may already be gone) and stops serving the slot.
+ *
  * <p>{@link #shutdown} (also run from the JVM shutdown hook) stops provisioning, the heartbeat and the informers, sets each
  * workspace that is not {@code broken} to {@code draining} and then releases its lease. A runner killed without a shutdown lets its leases expire; the workspace
  * health operator then marks the workspaces broken.
@@ -126,6 +130,9 @@ public final class Runner {
     private final RunnerLog log;
     private final Clock clock;
     private final Object lifecycle = new Object();
+    /** Keeps a heartbeat from taking again the lease of a workspace that is being forgotten. */
+    private final Object leases = new Object();
+
     private final Provisioner provisioner;
     private final Map<String, Object> slotLocks = new ConcurrentHashMap<>();
     /** The spec whose provisioning failed, by workspace: it is not tried again until the pool changes. */
@@ -302,7 +309,7 @@ public final class Runner {
             while (!stopping() && held.contains(workspace)) {
                 try {
                     reconcile(workspace);
-                    if (taskRuns != null && !stopping()) {
+                    if (taskRuns != null && !stopping() && held.contains(workspace)) {
                         JsonNode pool = readPool();
                         Path dir = WorkspaceProvisioner.slotPath(config.root(), workspaces.indexOf(workspace) + 1);
                         if (MODE_PULL.equals(Json.text(pool.get("mode")))) {
@@ -349,46 +356,139 @@ public final class Runner {
      */
     void reconcile(String workspace) throws InterruptedException {
         synchronized (slotLocks.computeIfAbsent(workspace, id -> new Object())) {
-            JsonNode pool = readPool();
-            Provisioner.Spec spec = spec(pool.path("template"));
             Resource current = find(WORKSPACE, workspace);
             if (current == null) {
                 return;
             }
-            boolean first = reconciled.add(workspace);
-            String phase = phase(current);
-            if (!List.of("provisioning", "idle", "cleaning", "broken", "draining")
-                            .contains(phase)
-                    || (phase.equals("draining") && !first)
-                    || inUse(current)) {
+            if (current.deletionTime() != null) {
+                finalizeWorkspace(current);
                 return;
             }
-            int slot = workspaces.indexOf(workspace) + 1;
-            Object reuses = current.additionalProperties().get("reuseCount");
-            boolean worn = pool.has("maxReuses")
-                    && reuses instanceof Number count
-                    && count.intValue() >= pool.get("maxReuses").asInt();
-            if (phase.equals("broken")) {
-                if (spec.equals(failed.get(workspace))) {
-                    return;
+            reconcileSlot(CleanupFinalizer.add(api, current));
+            releaseRunFinalizers(workspace);
+        }
+    }
+
+    private void reconcileSlot(Resource current) throws InterruptedException {
+        String workspace = current.id();
+        JsonNode pool = readPool();
+        Provisioner.Spec spec = spec(pool.path("template"));
+        boolean first = reconciled.add(workspace);
+        String phase = phase(current);
+        if (!List.of("provisioning", "idle", "cleaning", "broken", "draining").contains(phase)
+                || (phase.equals("draining") && !first)
+                || inUse(current)) {
+            return;
+        }
+        int slot = workspaces.indexOf(workspace) + 1;
+        Object reuses = current.additionalProperties().get("reuseCount");
+        boolean worn = pool.has("maxReuses")
+                && reuses instanceof Number count
+                && count.intValue() >= pool.get("maxReuses").asInt();
+        if (phase.equals("broken")) {
+            if (spec.equals(failed.get(workspace))) {
+                return;
+            }
+        } else if (provisioner.isCurrent(slot, workspace, spec)) {
+            if (phase.equals("cleaning")) {
+                clean(current, slot, spec, pool);
+                return;
+            }
+            if (!worn) {
+                if (phase.equals("draining")) {
+                    // The shutdown may have come before or during a cleaning.
+                    reset(current, slot, spec, null);
+                } else if (!phase.equals("idle")) {
+                    setPhase(current, "idle");
                 }
-            } else if (provisioner.isCurrent(slot, workspace, spec)) {
-                if (phase.equals("cleaning")) {
-                    clean(current, slot, spec, pool);
-                    return;
+                return;
+            }
+        }
+        provision(current, slot, spec);
+    }
+
+    /**
+     * Removes the finalizer of the taskruns of the workspace that are over. Called from the thread that runs them, so none
+     * is running here. A taskrun that ended without its report (a runner that died) is released at once; a deleted one only
+     * once the workspace is clean again.
+     */
+    private void releaseRunFinalizers(String workspace) {
+        List<Resource> runs =
+                taskruns(workspace).stream().filter(CleanupFinalizer::isOn).toList();
+        for (Resource run : runs) {
+            if (run.deletionTime() == null) {
+                if (List.of("succeeded", "failed", "canceled").contains(phase(run))) {
+                    CleanupFinalizer.remove(api, run.plan(), TASKRUN, run.id());
                 }
-                if (!worn) {
-                    if (phase.equals("draining")) {
-                        // The shutdown may have come before or during a cleaning.
-                        reset(current, slot, spec, null);
-                    } else if (!phase.equals("idle")) {
-                        setPhase(current, "idle");
-                    }
-                    return;
+                continue;
+            }
+            Resource current = find(WORKSPACE, workspace);
+            if (current == null) {
+                return;
+            }
+            if (inUse(current)) {
+                // Deleted while nothing executes it: it gives the workspace back, which is then cleaned.
+                new WorkspaceUsage(api, config.plan()).release(workspace, run.id());
+            } else if (List.of("idle", "draining").contains(phase(current))) {
+                CleanupFinalizer.remove(api, run.plan(), TASKRUN, run.id());
+                log.info("taskrun.finalized", "taskrun", run.id(), "workspace", workspace);
+            }
+        }
+    }
+
+    /**
+     * The cleanup of a deleted workspace: the work found in the slot is kept and the slot removed, then the finalizers of
+     * its taskruns and its own are removed and the slot is no longer served. When the work cannot be kept, the slot and the
+     * finalizers stay, and the next pass tries again. Needs neither the lease nor the pool, which may both be gone.
+     */
+    private void finalizeWorkspace(Resource current) throws InterruptedException {
+        String workspace = current.id();
+        int slot = workspaces.indexOf(workspace) + 1;
+        Provisioner.Spec spec;
+        try {
+            spec = spec(readPool().path("template"));
+        } catch (IllegalStateException e) {
+            spec = spec(Json.mapper().valueToTree(current.additionalProperties()));
+        }
+        try {
+            keepWork(workspace, slot, spec);
+            provisioner.remove(slot);
+        } catch (Provisioner.ProvisionException e) {
+            log.error("workspace.finalize.failed", "workspace", workspace, "message", e.getMessage());
+            return;
+        }
+        for (Resource run : taskruns(workspace)) {
+            if (CleanupFinalizer.isOn(run)) {
+                CleanupFinalizer.remove(api, run.plan(), TASKRUN, run.id());
+            }
+        }
+        CleanupFinalizer.remove(api, config.plan(), WORKSPACE, workspace);
+        forget(workspace);
+        log.info("workspace.finalized", "workspace", workspace);
+    }
+
+    /** Stops serving a deleted workspace and drops its lease, when it is still there. */
+    private void forget(String workspace) {
+        SharedInformer<Resource> informer;
+        synchronized (lifecycle) {
+            informer = informers.remove(workspace);
+        }
+        if (informer != null) {
+            informer.close();
+        }
+        synchronized (leases) {
+            held.remove(workspace);
+            try {
+                api.delete(config.plan(), LEASE, workspace, null);
+            } catch (ApiException e) {
+                if (e.status() != 404) {
+                    log.error("lease.release.failed", "workspace", workspace, "status", e.status());
                 }
             }
-            provision(current, slot, spec);
         }
+        lastRuns.remove(workspace);
+        failed.remove(workspace);
+        reconciled.remove(workspace);
     }
 
     /** Cleans after a run; a workspace that reached {@code maxReuses} is reprovisioned instead. */
@@ -526,8 +626,8 @@ public final class Runner {
         }
     }
 
-    /** The latest read-write run of the workspace visible from the runner's plan, or null. */
-    private RunRef findLastRun(String workspace) {
+    /** The taskruns of the workspace visible from the runner's plan. */
+    private List<Resource> taskruns(String workspace) {
         ListOptions options = new ListOptions(config.plan(), TASKRUN, true, null, "workspace=" + workspace, 0, null);
         List<Resource> runs = new ArrayList<>();
         String token = null;
@@ -536,9 +636,14 @@ public final class Runner {
             runs.addAll(page.items());
             token = page.continueToken();
         } while (token != null);
+        return runs;
+    }
+
+    /** The latest read-write run of the workspace visible from the runner's plan, or null. */
+    private RunRef findLastRun(String workspace) {
         Comparator<Resource> byAge =
                 Comparator.comparing(Resource::createdTime, Comparator.nullsFirst(Comparator.naturalOrder()));
-        return runs.stream()
+        return taskruns(workspace).stream()
                 .filter(run -> "readWrite".equals(run.additionalProperties().get("access")))
                 .max(byAge.thenComparing(Resource::version))
                 .map(run -> new RunRef(run.plan(), run.id(), (String)
@@ -653,10 +758,15 @@ public final class Runner {
     public void heartbeat() {
         for (String workspace : List.copyOf(held)) {
             try {
-                if (!renewLease(workspace)) {
-                    held.remove(workspace);
-                    log.error("lease.lost", "workspace", workspace);
-                    continue;
+                synchronized (leases) {
+                    if (!held.contains(workspace)) {
+                        continue;
+                    }
+                    if (!renewLease(workspace)) {
+                        held.remove(workspace);
+                        log.error("lease.lost", "workspace", workspace);
+                        continue;
+                    }
                 }
                 ObjectNode patch = Json.mapper().createObjectNode();
                 patch.put("lastHeartbeatTime", clock.instant().toString());
@@ -808,6 +918,7 @@ public final class Runner {
         body.set("executors", executors(template));
         body.set("labels", Json.mapper().valueToTree(labels(template)));
         body.put("phase", "provisioning");
+        body.putArray("finalizers").add(CleanupFinalizer.NAME);
         body.put("lastHeartbeatTime", clock.instant().toString());
         api.create(config.plan(), WORKSPACE, body);
         log.info(

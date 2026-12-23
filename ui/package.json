@@ -12,6 +12,7 @@
     "codegen:check": "node scripts/generate-api.mjs --check",
     "pretest": "npm run codegen:check",
     "test": "ng test --watch=false",
+    "e2e": "playwright test",
     "lint": "eslint ."
   },
   "dependencies": {

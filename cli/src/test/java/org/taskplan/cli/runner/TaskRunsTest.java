@@ -126,6 +126,7 @@ class TaskRunsTest {
                 .containsEntry("task", "t1")
                 .containsEntry("command", "echo hello; echo bye");
         assertThat(run.additionalProperties()).containsKeys("startTime", "endTime");
+        assertThat(run.finalizers()).isNull();
         assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties().get("phase"))
                 .isEqualTo("cleaning");
         assertThat(Files.readString(root.resolve("runs").resolve(run.id().replace(':', '-') + ".log")))
@@ -218,6 +219,55 @@ class TaskRunsTest {
         assertThat(taskruns()).isZero();
         assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties().get("phase"))
                 .isEqualTo("idle");
+    }
+
+    @Test
+    void deletingTheTaskrunStopsItsRunAndKeepsTheFinalizer() throws Exception {
+        assertADeleteStopsTheRun("taskrun");
+
+        assertThat(onlyTaskrun().finalizers()).containsExactly("runner.taskplan/cleanup");
+    }
+
+    @Test
+    void deletingTheWorkspaceStopsItsRunAndKeepsItsFinalizer() throws Exception {
+        api.putWorkspaceWithFinalizer(WORKSPACE, "idle");
+
+        assertADeleteStopsTheRun("workspace");
+
+        assertThat(api.get(PLAN, "workspace", WORKSPACE).finalizers()).containsExactly("runner.taskplan/cleanup");
+        // The run is over and is not being deleted itself.
+        assertThat(onlyTaskrun().finalizers()).isNull();
+    }
+
+    /** Deletes the taskrun or the workspace while a long command runs. */
+    private void assertADeleteStopsTheRun(String type) throws Exception {
+        createTask("t1", "unstarted", "touch running; sleep 60");
+        Path dir = slot();
+        TaskRuns runs = taskRuns();
+        JsonNode pool = pool();
+        Thread runner = Thread.ofVirtual().start(() -> {
+            try {
+                runs.runOne(WORKSPACE, dir, pool);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (!Files.exists(dir.resolve("running")) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(onlyTaskrun().finalizers()).containsExactly("runner.taskplan/cleanup");
+
+        api.delete(PLAN, type, type.equals("taskrun") ? onlyTaskrun().id() : WORKSPACE, null);
+
+        assertThat(runner.join(Duration.ofSeconds(30))).isTrue();
+        Resource run = onlyTaskrun();
+        assertThat(run.additionalProperties())
+                .containsEntry("phase", "canceled")
+                .containsEntry("reason", "canceled");
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "unstarted");
+        assertThat(api.exists("lease", "t1")).isFalse();
+        assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties()).containsEntry("phase", "cleaning");
     }
 
     /** A runner task: unbound, with a command and a workspace selector. */

@@ -1,4 +1,13 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(helm:*)",
+      "Bash(make helm-test)",
+      "Bash(make image:*)",
+      "Bash(make image-runner:*)",
+      "Bash(sh deploy/helm/test.sh)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {

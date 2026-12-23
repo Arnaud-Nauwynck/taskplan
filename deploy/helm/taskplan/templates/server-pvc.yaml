@@ -1,0 +1,21 @@
+{{- $p := .Values.storage.persistence }}
+{{- if and (eq .Values.storage.backend "file") $p.enabled (not $p.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "taskplan.fullname" . }}-data
+  labels:
+    {{- include "taskplan.labels" . | nindent 4 }}
+  {{- if $p.keepOnUninstall }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $p.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size | quote }}
+{{- end }}

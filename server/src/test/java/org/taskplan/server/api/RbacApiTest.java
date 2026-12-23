@@ -149,6 +149,43 @@ class RbacApiTest extends HttpApiTest {
                 .isEqualTo(200);
     }
 
+    @Test
+    void everyPlanListNeedsTheListVerbOnTheType() throws Exception {
+        ensurePlan("rbac-every-a");
+        ensurePlan("rbac-every-b");
+        for (String plan : new String[] {"rbac-every-a", "rbac-every-b"}) {
+            assertThat(admin(
+                                    "POST",
+                                    "/api/v1/plans/" + plan + "/task",
+                                    JSON_TYPE,
+                                    "{\"title\":\"every plan\",\"spec\":\"s\"}")
+                            .statusCode())
+                    .isEqualTo(201);
+        }
+        String secret = keyFor("rbac-every");
+        assertThat(call("GET", "/api/v1/resources/task", secret, null, null).statusCode())
+                .isEqualTo(403);
+        role("rbac-every-role", "[{\"types\":[\"task\"],\"verbs\":[\"list\"]}]");
+        bind("rbac-every-binding", "rbac-every", "rbac-every-role");
+
+        HttpResponse<String> listed = call("GET", "/api/v1/resources/task?limit=500", secret, null, null);
+        assertThat(listed.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(listed.body())
+                        .get("items")
+                        .valueStream()
+                        .map(item -> item.get("plan").stringValue()))
+                .contains("rbac-every-a", "rbac-every-b");
+        assertThat(call("GET", "/api/v1/resources/role", secret, null, null).statusCode())
+                .isEqualTo(403);
+        assertThat(admin("GET", "/api/v1/resources/no-such-type", null, null).statusCode())
+                .isEqualTo(404);
+        assertThat(admin("GET", "/api/v1/resources/task?limit=0", null, null).statusCode())
+                .isEqualTo(400);
+        assertThat(admin("GET", "/api/v1/resources/task?fieldSelector=nope%3Dx", null, null)
+                        .statusCode())
+                .isEqualTo(400);
+    }
+
     /**
      * Deletes every role binding, so the context is discarded afterwards: otherwise the built-in operators lose their
      * bindings and the tests sharing this context fail depending on their order.

@@ -1,0 +1,2 @@
+2026-12-23 09:01:14.157 CET [2536920] FATAL:  lock file "postmaster.pid" already exists
+2026-12-23 09:01:14.157 CET [2536920] HINT:  Is another postmaster (PID 2535932) running in data directory "/home/arnaud/taskplan-pg-test"?

@@ -11,9 +11,11 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +26,10 @@ import org.taskplan.server.core.ApiExceptions.GoneException;
 import org.taskplan.server.core.AuditQuery;
 import org.taskplan.server.core.Event;
 import org.taskplan.server.core.Resource;
+import org.taskplan.server.watch.WatchFilter;
+import org.taskplan.server.watch.WatchHub;
+import org.taskplan.server.watch.WatchItem;
+import org.taskplan.server.watch.WatchSubscription;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -123,6 +129,47 @@ class PgTwoInstancesTest {
         List<Event> seen = new ArrayList<>();
         b.watch(1, seen::add).close();
         assertThat(seen).extracting(Event::version).containsExactly(2L);
+    }
+
+    @Test
+    void aWatcherThatFellBehindCompactionIsToldAndItsWatchesAreClosed() throws Exception {
+        List<Event> seen = Collections.synchronizedList(new ArrayList<>());
+        List<Long> gone = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch stalled = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        // holds up the delivery of B on the first event, as an outage would
+        b.watch(
+                0,
+                event -> {
+                    seen.add(event);
+                    stalled.countDown();
+                    try {
+                        resume.await(20, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                },
+                gone::add);
+        try (WatchHub hub = new WatchHub(b, 100)) {
+            WatchSubscription watch = hub.subscribe(0, WatchFilter.ofType("task"), 100);
+            a.create(task("t1"));
+            assertThat(stalled.await(20, TimeUnit.SECONDS)).isTrue();
+            a.create(task("t2"));
+            a.create(task("t3"));
+            a.compact(3);
+            a.create(task("t4"));
+            resume.countDown();
+
+            awaitSize(seen, 2);
+            assertThat(seen).extracting(Event::version).containsExactly(1L, 4L);
+            assertThat(gone).containsExactly(3L);
+            WatchItem item = watch.next(Duration.ofSeconds(5));
+            while (!(item instanceof WatchItem.Closed)) {
+                item = watch.next(Duration.ofSeconds(5));
+            }
+            long resumeFrom = ((WatchItem.Closed) item).resumeFrom();
+            assertThatThrownBy(() -> hub.requireResumable(resumeFrom)).isInstanceOf(GoneException.class);
+        }
     }
 
     @Test

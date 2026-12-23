@@ -74,8 +74,9 @@ class OpenApiEndpointTest extends HttpApiTest {
             for (String pattern : mapping.getPatternValues()) {
                 for (RequestMethod method : mapping.getMethodsCondition().getMethods()) {
                     if (pattern.startsWith("/api/v1")) {
-                        served.add(method + " "
-                                + pattern.substring("/api/v1".length()).replace("{type}", "task"));
+                        String path = pattern.substring("/api/v1".length());
+                        // type routes under a plan are documented per type; the every-plan list is one generic path
+                        served.add(method + " " + (path.startsWith("/plans/") ? path.replace("{type}", "task") : path));
                     }
                 }
             }

@@ -38,7 +38,8 @@ class ResourceControllerTest extends HttpApiTest {
                     .equals(JSON.readTree(response.body())
                             .path("labels")
                             .path("ready")
-                            .stringValue())) {
+                            // the default covers a task the operator has not labelled yet (a missing node)
+                            .stringValue(""))) {
                 return response;
             }
             if (System.nanoTime() > deadline) {

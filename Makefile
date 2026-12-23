@@ -32,7 +32,7 @@ ARCHIVE    := taskplan_$(VERSION)_$(HOST_OS)_$(HOST_ARCH).$(ARCHIVE_EXT)
 PORTABLE_JAR := taskplan_$(VERSION)_portable.jar
 CHECKSUMS  := taskplan_$(VERSION)_checksums.txt
 
-.PHONY: help build test test-e2e codegen lint format server cli cli-native cli-release ui image run-local clean
+.PHONY: help build test test-e2e codegen lint format server cli cli-native cli-release ui image image-runner helm-test run-local clean
 
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -130,6 +130,17 @@ IMAGE            ?= taskplan-server:$(VERSION)
 image: server ## Build the server OCI image taskplan-server:<version> (needs docker or podman; no push)
 	$(CONTAINER_ENGINE) build $(if $(filter podman,$(CONTAINER_ENGINE)),--format docker) -f server/docker/Dockerfile -t $(IMAGE) server/target
 	@echo "image: $(IMAGE)"
+
+# OCI image of the runner (cli/docker/Dockerfile), from the portable CLI jar.
+RUNNER_IMAGE     ?= taskplan-runner:$(VERSION)
+
+image-runner: ## Build the runner OCI image taskplan-runner:<version> (needs docker or podman; no push)
+	$(MVNW) -q package -pl cli -am -DskipTests
+	$(CONTAINER_ENGINE) build $(if $(filter podman,$(CONTAINER_ENGINE)),--format docker) -f cli/docker/Dockerfile -t $(RUNNER_IMAGE) cli/target
+	@echo "image: $(RUNNER_IMAGE)"
+
+helm-test: ## helm lint and helm template tests of the chart in deploy/helm (needs helm)
+	sh deploy/helm/test.sh
 
 run-local: server ## Run the server locally on :8080 with the file backend in .taskplan-data/
 	$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java) -jar server/target/taskplan-server.jar --taskplan.data-dir=.taskplan-data

@@ -1,0 +1,15 @@
+taskplan server: http://{{ include "taskplan.serverName" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+{{- if .Values.ingress.enabled }}
+Ingress: {{ ternary "https" "http" .Values.ingress.tls.enabled }}://{{ .Values.ingress.host }}
+{{- end }}
+
+Port-forward: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "taskplan.serverName" . }} 8080:{{ .Values.service.port }}
+{{- if not (include "taskplan.secretName" .) }}
+
+The bootstrap admin token was generated and printed once in the log of the first start:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "taskplan.serverName" . }} | grep "bootstrap admin token"
+{{- end }}
+{{- if and (eq .Values.storage.backend "file") (not .Values.storage.persistence.enabled) }}
+
+WARNING: persistence is disabled, all data is lost when the server pod is replaced.
+{{- end }}

@@ -106,6 +106,13 @@ interface Provisioner extends AutoCloseable {
      */
     default void clean(int slot, Spec spec) throws ProvisionException, InterruptedException {}
 
+    /**
+     * Removes the working directory of a slot, whose workspace is deleted. The caller keeps the work first.
+     *
+     * @throws ProvisionException when the directory cannot be removed
+     */
+    default void remove(int slot) throws ProvisionException, InterruptedException {}
+
     /** Releases the slot directories for other runners. */
     @Override
     default void close() throws IOException {}

@@ -591,8 +591,9 @@ public final class ResourceVerbs {
     }
 
     /**
-     * {@code taskplan delete <type> <id> [--propagation background|orphan]}: DELETE /plans/{plan}/{type}/{id}. While
-     * finalizers remain the server answers 202 with the resource and its {@code deletionTime}, which is printed.
+     * {@code taskplan delete <type> <id> [--propagation background|orphan] [--force]}: DELETE /plans/{plan}/{type}/{id}.
+     * While finalizers remain the server answers 202 with the resource and its {@code deletionTime}, which is printed. A
+     * busy workspace is refused with 409 {@code busy} unless {@code --force} (admin role).
      */
     @Command(name = "delete", description = "Delete a resource: DELETE /plans/{plan}/{type}/{id}.")
     public static class Delete implements Callable<Integer> {
@@ -615,6 +616,9 @@ public final class ResourceVerbs {
                 description = "For owned resources: background (default, delete them) or orphan (keep them).")
         String propagation;
 
+        @Option(names = "--force", description = "Delete a busy workspace (needs the admin role).")
+        boolean force;
+
         @Override
         public Integer call() {
             Context ctx = Context.of(root, spec);
@@ -626,6 +630,7 @@ public final class ResourceVerbs {
             }
             Map<String, String> params = new LinkedHashMap<>();
             params.put("propagation", propagation);
+            params.put("force", force ? "true" : null);
             String path = resourcePath(ctx.plan(), type, canonical) + query(params);
             return ctx.emit(ctx.client().send("DELETE", path, null), true);
         }

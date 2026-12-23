@@ -93,10 +93,12 @@ public record TextSearch(List<String> terms, List<String> fields, Map<String, Se
         List<String> out = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         String lower = text.toLowerCase(Locale.ROOT);
-        for (int i = 0; i < lower.length(); i++) {
-            char c = lower.charAt(i);
+        // by code point: a supplementary-plane letter is two chars, neither of them a letter
+        for (int i = 0; i < lower.length(); ) {
+            int c = lower.codePointAt(i);
+            i += Character.charCount(c);
             if (Character.isLetterOrDigit(c)) {
-                current.append(c);
+                current.appendCodePoint(c);
             } else if (!current.isEmpty()) {
                 out.add(current.toString());
                 current.setLength(0);

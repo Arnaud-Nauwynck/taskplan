@@ -39,6 +39,7 @@
   {"name": "org.taskplan.client.model.Problem$ErrorsItem", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Resource", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.ResourceChange", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
+  {"name": "org.taskplan.client.model.ResourceList", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Role", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Role$RulesItem", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.RoleBinding", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},

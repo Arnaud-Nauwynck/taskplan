@@ -1,0 +1,24 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "taskplan.serverName" . }}
+  labels:
+    {{- include "taskplan.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "taskplan.serverSelectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: {{ .Values.serviceMonitor.interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ required "serviceMonitor.tokenSecret.name is required: /actuator/prometheus needs a bearer token" .Values.serviceMonitor.tokenSecret.name | quote }}
+          key: {{ .Values.serviceMonitor.tokenSecret.key | quote }}
+{{- end }}

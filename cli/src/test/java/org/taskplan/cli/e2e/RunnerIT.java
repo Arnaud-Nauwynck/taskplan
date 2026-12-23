@@ -69,6 +69,7 @@ class RunnerIT {
     private static String serverUrl;
     private static HttpApiClient admin;
     private static String runnerToken;
+    private static String adminToken;
 
     private Process runner;
 
@@ -83,7 +84,7 @@ class RunnerIT {
         }
         serverUrl = LocalServer.url(port);
         Path dataDir = tempDir.resolve("data");
-        String adminToken = LocalServer.newToken(new SecureRandom());
+        adminToken = LocalServer.newToken(new SecureRandom());
         server = LocalServer.launch(
                 LocalServer.serverCommand(LocalServer.javaExecutable(System.getenv()), jar, port, dataDir),
                 LocalServer.logFile(dataDir),
@@ -350,6 +351,10 @@ class RunnerIT {
 
     /** Runs the CLI against the test server as the runner token; stdout goes to {@code stdout}, stderr next to it. */
     private static Process startCli(Path stdout, String... args) throws IOException {
+        return startCli(runnerToken, stdout, args);
+    }
+
+    private static Process startCli(String token, Path stdout, String... args) throws IOException {
         List<String> command = new ArrayList<>();
         String binary = System.getProperty(CliGoldenIT.CLI_BINARY_PROPERTY);
         if (binary != null && !binary.isBlank()) {
@@ -361,7 +366,7 @@ class RunnerIT {
                     .toAbsolutePath()
                     .toString());
         }
-        command.addAll(List.of("--server", serverUrl, "--token", runnerToken, "--plan", PLAN));
+        command.addAll(List.of("--server", serverUrl, "--token", token, "--plan", PLAN));
         command.addAll(List.of(args));
         ProcessBuilder builder = new ProcessBuilder(command)
                 .redirectOutput(stdout.toFile())
@@ -408,6 +413,50 @@ class RunnerIT {
         // The task of another pool is never claimed here: it has no status and no lease.
         assertThat(find("task", other.id()).additionalProperties()).doesNotContainKey("status");
         assertThat(find("lease", other.id())).isNull();
+    }
+
+    /** A deleted taskrun or workspace stops its run; the slot is cleaned before the object disappears. */
+    @Test
+    void deletedTaskrunsAndWorkspacesAreCleanedBeforeTheyGo() throws Exception {
+        String pool = "pool-d";
+        String workspace = HOST + "/" + pool + "/slot-1";
+        createPool(pool, "");
+        Path log = tempDir.resolve("runner-d.log");
+        Path root = tempDir.resolve("root-d");
+        runner = startRunner(log, pool, 1, root);
+        await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
+        awaitIdle(log, List.of(workspace));
+        assertThat(find("workspace", workspace).finalizers()).containsExactly("runner.taskplan/cleanup");
+
+        Resource slow = create(PLAN, "task", "{\"title\":\"deleted\",\"spec\":\"touch started; sleep 120\"}");
+        bind(slow.id(), workspace);
+        await("running", log, () -> Files.exists(root.resolve("slots/1/started")));
+        Resource run = taskrunOf(slow.id());
+        assertThat(run.finalizers()).containsExactly("runner.taskplan/cleanup");
+
+        admin.delete(PLAN, "taskrun", run.id(), null);
+        await("taskrun gone", log, () -> find("taskrun", run.id()) == null);
+        awaitIdle(log, List.of(workspace));
+        assertThat(field("task", slow.id(), "status")).isEqualTo("unstarted");
+        assertThat(root.resolve("slots/1/started")).doesNotExist();
+
+        // The task is offered again: out of the way of the next one.
+        admin.delete(PLAN, "task", slow.id(), null);
+        Resource second = create(PLAN, "task", "{\"title\":\"busy\",\"spec\":\"touch again; sleep 120\"}");
+        bind(second.id(), workspace);
+        await("running again", log, () -> Files.exists(root.resolve("slots/1/again")));
+        // A busy workspace needs --force, which the resource client does not send.
+        Path out = tempDir.resolve("delete-d.out");
+        Process delete = startCli(adminToken, out, "delete", "workspace", workspace, "--force");
+        assertThat(delete.waitFor(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(delete.exitValue()).isZero();
+
+        await("workspace gone", log, () -> find("workspace", workspace) == null);
+        assertThat(root.resolve("slots/1")).doesNotExist();
+        assertThat(find("lease", workspace)).isNull();
+        assertThat(field("task", second.id(), "status")).isEqualTo("unstarted");
+        runner.destroy();
+        assertThat(runner.waitFor(30, TimeUnit.SECONDS)).isTrue();
     }
 
     private static void bind(String task, String workspace) {

@@ -36,7 +36,8 @@ logging:
       console: logstash
 
 taskplan:
-  # File backend storage directory (event log and snapshots), and the local secrets and idempotency records of every backend.
+  # File backend storage directory (event log and snapshots, secrets, idempotency records). The postgresql backend keeps
+  # these in the database; secret files put under <data-dir>/security are still used, as configuration.
   data-dir: .taskplan-data
   store:
     # file: one instance, state in data-dir. postgresql: several instances share one database (migrated on start).

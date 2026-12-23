@@ -10,8 +10,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 /**
  * Server settings under the {@code taskplan.*} prefix.
  *
- * @param dataDir directory of the file storage backend (event log and snapshots), and of the local secrets and the
- *     idempotency records of every backend
+ * @param dataDir directory of the file storage backend (event log and snapshots, secrets, idempotency records); the
+ *     postgresql backend only reads secret files provided under its {@code security} directory
  * @param store the storage backend and its settings
  * @param ids id generation settings
  * @param watch watch stream settings

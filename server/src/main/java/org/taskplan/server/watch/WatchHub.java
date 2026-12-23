@@ -20,6 +20,8 @@ import org.taskplan.server.core.ResourceStore;
  *       event log for the missing part. A revision older than the store's retention is {@link GoneException} (410).
  *   <li>Slow consumers: each watch has a bounded queue. When it overflows, only that watch is closed; the client
  *       resumes from the last revision it received.
+ *   <li>Lost events: when the store compacted events before delivering them to this instance, the buffer is dropped and
+ *       every watch that needed them is closed; resuming it is then {@link GoneException}, so the client lists again.
  *   <li>Bookmarks: an idle watch receives a bookmark carrying the current revision (see {@link WatchSubscription#next}).
  * </ul>
  *
@@ -60,7 +62,7 @@ public final class WatchHub implements AutoCloseable {
         long current = store.currentRevision();
         this.latest = current;
         this.bufferedFrom = current + 1;
-        this.storeSubscription = store.watch(current, this::onEvent);
+        this.storeSubscription = store.watch(current, this::onEvent, this::onGone);
     }
 
     /**
@@ -185,6 +187,24 @@ public final class WatchHub implements AutoCloseable {
     public int subscriberCount() {
         synchronized (lock) {
             return subscribers.size();
+        }
+    }
+
+    /** The store lost the events up to {@code compacted} before delivering them (see {@link ResourceStore#watch}). */
+    void onGone(long compacted) {
+        synchronized (lock) {
+            ring.clear();
+            latest = compacted;
+            bufferedFrom = compacted + 1;
+            Iterator<WatchSubscription> iterator = subscribers.iterator();
+            while (iterator.hasNext()) {
+                WatchSubscription subscription = iterator.next();
+                if (subscription.resumesBefore(compacted)) {
+                    subscription.closeLocked(
+                            "events up to revision " + compacted + " were compacted before delivery; list again");
+                    iterator.remove();
+                }
+            }
         }
     }
 

@@ -18,6 +18,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -33,10 +34,10 @@ import tools.jackson.databind.node.ObjectNode;
  * recorded, the file is loaded (expired lines dropped) when the cache is opened, and it is rewritten atomically whenever
  * expired records are purged. Without a file the records live in memory only.
  *
- * <p>Callers that check then create must hold the cache's monitor across both steps, so two concurrent requests with the
- * same key cannot both create. The controller does this.
+ * <p>A {@linkplain #reserve reservation} holds one lock of the cache until it is closed, so two concurrent requests with the
+ * same key cannot both create.
  */
-public final class IdempotencyCache {
+public final class IdempotencyCache implements IdempotencyRecords {
 
     private static final Logger LOG = LoggerFactory.getLogger(IdempotencyCache.class);
 
@@ -68,6 +69,8 @@ public final class IdempotencyCache {
     /** Insertion order is recording order, so expired records sit at the head. */
     private final LinkedHashMap<String, Stored> entries = new LinkedHashMap<>();
 
+    private final ReentrantLock reservations = new ReentrantLock();
+
     /** An in-memory cache: records are lost on restart. */
     public IdempotencyCache(Clock clock, Duration ttl) {
         this(clock, ttl, null);
@@ -85,6 +88,36 @@ public final class IdempotencyCache {
         this.file = file;
         if (file != null) {
             load();
+        }
+    }
+
+    @Override
+    public Reservation reserve(String principal, String key) {
+        reservations.lock();
+        boolean reserved = false;
+        try {
+            Optional<Entry> first = find(principal, key);
+            reserved = true;
+            return new Reservation() {
+                @Override
+                public Optional<Entry> first() {
+                    return first;
+                }
+
+                @Override
+                public void record(String fingerprint, Resource resource) {
+                    IdempotencyCache.this.record(principal, key, fingerprint, resource);
+                }
+
+                @Override
+                public void close() {
+                    reservations.unlock();
+                }
+            };
+        } finally {
+            if (!reserved) {
+                reservations.unlock();
+            }
         }
     }
 

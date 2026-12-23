@@ -7,6 +7,7 @@ import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -66,6 +67,18 @@ public final class ResourceMetrics implements Consumer<Event> {
         }
     }
 
+    /**
+     * Counts the workspaces again from {@code current}, all the stored ones, after lost events. Run transitions that were
+     * lost stay uncounted.
+     */
+    public synchronized void recountWorkspaces(List<Resource> current) {
+        workspaces
+                .values()
+                .forEach(w -> metrics.workspaceCount(w.pool(), w.phase()).decrementAndGet());
+        workspaces.clear();
+        current.forEach(resource -> count(ResourceKey.of(resource), resource));
+    }
+
     private void taskrun(Event event, ResourceKey key) {
         if (event.type() == Event.EventType.DELETED) {
             return;
@@ -93,10 +106,12 @@ public final class ResourceMetrics implements Consumer<Event> {
         if (previous != null) {
             metrics.workspaceCount(previous.pool(), previous.phase()).decrementAndGet();
         }
-        if (event.type() == Event.EventType.DELETED) {
-            return;
+        if (event.type() != Event.EventType.DELETED) {
+            count(key, event.object());
         }
-        Resource workspace = event.object();
+    }
+
+    private void count(ResourceKey key, Resource workspace) {
         String phase = text(workspace.body().path("phase"));
         if (phase == null) {
             return;

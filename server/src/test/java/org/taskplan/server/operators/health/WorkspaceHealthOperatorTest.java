@@ -128,6 +128,36 @@ class WorkspaceHealthOperatorTest {
         assertThat(text("workspace", "ws", "phase")).isEqualTo("idle");
     }
 
+    @Test
+    void aTaskWithoutStatusIsOpenAndUnboundFromALostWorkspace() {
+        workspace("ws", "busy", LONG_AGO);
+        api.put("task", "bound", NOW, JSON.createObjectNode().put("workspace", "ws"));
+        api.put("task", "pulled", NOW, JSON.createObjectNode());
+        run("2026-12-22:1", "pulled", "running", null, null);
+        lease("pulled", "task");
+
+        operator.runCycle();
+
+        assertThat(api.store.get("task/bound").body().has("workspace")).isFalse();
+        assertThat(api.store.get("task/bound").body().has("status")).isFalse();
+        assertThat(api.store).doesNotContainKey("lease/pulled");
+    }
+
+    @Test
+    void aRunWithoutPhaseIsNotActive() {
+        workspace("ws", "busy", LONG_AGO);
+        api.put(
+                "taskrun",
+                "2026-12-22:1",
+                NOW,
+                JSON.createObjectNode().put("task", "t").put("workspace", "ws"));
+
+        operator.runCycle();
+
+        assertThat(text("workspace", "ws", "phase")).isEqualTo("broken");
+        assertThat(api.store.get("taskrun/2026-12-22:1").body().has("phase")).isFalse();
+    }
+
     private void workspace(String id, String phase, Instant written) {
         api.put("workspace", id, written, JSON.createObjectNode().put("phase", phase));
     }

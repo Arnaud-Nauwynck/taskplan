@@ -46,6 +46,9 @@ final class McpShortcuts {
     /** Lists read by {@code claim_next}: the first, and one re-list after every candidate of the first round lost. */
     static final int MAX_ROUNDS = 2;
 
+    /** Attempts of {@code update_task} when its own read of the task is outdated by the time of the PATCH. */
+    static final int MAX_UPDATE_ATTEMPTS = 10;
+
     private static final JsonMapper JSON = JsonMapper.shared();
     private static final String TASK = "task";
     private static final String COMMENT = "comment";
@@ -273,30 +276,11 @@ final class McpShortcuts {
         if (patch.has("blockedBy") && (!add.isEmpty() || !remove.isEmpty())) {
             throw new IllegalArgumentException("fields.blockedBy conflicts with addBlockedBy / removeBlockedBy");
         }
-        String path = path(plan, TASK, id);
-        String version = args.has("version") && !args.get("version").isNull()
-                ? args.get("version").asString()
-                : null;
-        if (!add.isEmpty() || !remove.isEmpty()) {
-            Reply current = api.send("GET", path, null, null, null, Map.of());
-            if (!current.ok()) {
-                return current;
-            }
-            Set<String> ids = new LinkedHashSet<>();
-            current.body().path("blockedBy").forEach(node -> ids.add(node.asString()));
-            ids.addAll(add);
-            ids.removeAll(remove);
-            ArrayNode blockedBy = patch.putArray("blockedBy");
-            ids.forEach(blockedBy::add);
-            if (version == null && current.body().path("version").isIntegralNumber()) {
-                version = current.body().path("version").asString();
-            }
-        }
+        String version = str(args, "version");
 
         Reply result = null;
-        if (!patch.isEmpty()) {
-            Map<String, String> headers = version == null ? Map.of() : Map.of("If-Match", "\"" + version + "\"");
-            result = api.send("PATCH", path, null, MERGE_PATCH, JSON.writeValueAsString(patch), headers);
+        if (!patch.isEmpty() || !add.isEmpty() || !remove.isEmpty()) {
+            result = patchTask(api, path(plan, TASK, id), patch, add, remove, version);
             if (!result.ok()) {
                 return result;
             }
@@ -316,6 +300,45 @@ final class McpShortcuts {
                     "nothing to update: give fields, labels, addBlockedBy, removeBlockedBy, comment or context");
         }
         return result;
+    }
+
+    /**
+     * The PATCH of {@code update_task}. A {@code blockedBy} edit reads the task first and, without a {@code version} of the
+     * caller, sends the version it read, so a concurrent change of the list is not overwritten. Other writers (such as the
+     * ready operator's labels) may bump that version before the PATCH arrives: the caller asked for no precondition, so the
+     * task is read and the list computed again.
+     */
+    private static Reply patchTask(
+            Api api, String path, ObjectNode patch, List<String> add, List<String> remove, String version)
+            throws IOException, InterruptedException {
+        boolean editsBlockedBy = !add.isEmpty() || !remove.isEmpty();
+        for (int attempt = 1; ; attempt++) {
+            String expected = version;
+            if (editsBlockedBy) {
+                Reply current = api.send("GET", path, null, null, null, Map.of());
+                if (!current.ok()) {
+                    return current;
+                }
+                Set<String> ids = new LinkedHashSet<>();
+                current.body().path("blockedBy").forEach(node -> ids.add(node.asString()));
+                ids.addAll(add);
+                ids.removeAll(remove);
+                ArrayNode blockedBy = patch.putArray("blockedBy");
+                ids.forEach(blockedBy::add);
+                if (expected == null && current.body().path("version").isIntegralNumber()) {
+                    expected = current.body().path("version").asString();
+                }
+            }
+            Map<String, String> headers = expected == null ? Map.of() : Map.of("If-Match", "\"" + expected + "\"");
+            Reply patched = api.send("PATCH", path, null, MERGE_PATCH, JSON.writeValueAsString(patch), headers);
+            boolean outdatedRead = editsBlockedBy
+                    && version == null
+                    && patched.status() == 409
+                    && "version_conflict".equals(patched.body().path("code").asString(""));
+            if (!outdatedRead || attempt >= MAX_UPDATE_ATTEMPTS) {
+                return patched;
+            }
+        }
     }
 
     private Reply addText(Api api, ObjectNode args, String kind) throws IOException, InterruptedException {

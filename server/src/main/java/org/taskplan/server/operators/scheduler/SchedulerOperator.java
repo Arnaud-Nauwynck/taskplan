@@ -43,6 +43,8 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>Order: priority, then age, then id.
  *   <li>A workspace bound by an open task, or in use, is not offered again, so one idle workspace is never bound twice,
  *       even by a cycle that runs before the runner has taken its lease.
+ *   <li>A workspace being deleted (it has a {@code deletionTime}, and stays until its finalizers are removed) is never
+ *       offered.
  *   <li>A conflict on the bind (another writer changed the task) skips the task until the next cycle.
  *   <li>No candidate: the task gets {@code labels.scheduling=pending} and {@code labels.schedulingReason}.
  *   <li>Attempts: a task with {@code maxAttempts} failed taskruns gets {@code labels.schedule=exhausted} and is not bound
@@ -129,7 +131,8 @@ public final class SchedulerOperator implements AutoCloseable {
         Map<Ref, Attempts> attempts = failedAttempts(listAll(TASKRUN_TYPE));
 
         Map<Ref, Placement> views = new HashMap<>();
-        workspaces.forEach(ws -> views.put(Ref.of(ws, ws.id()), new Placement(ws.plan(), WorkspaceView.of(ws))));
+        workspaces.forEach(
+                ws -> views.put(Ref.of(ws, ws.id()), new Placement(ws.plan(), ws.isDeleting(), WorkspaceView.of(ws))));
 
         // a workspace is taken by every open task bound to it, and by a read-write run
         Set<Ref> taken = new HashSet<>();
@@ -182,7 +185,7 @@ public final class SchedulerOperator implements AutoCloseable {
             List<WorkspaceView> all = new ArrayList<>();
             // only the workspaces of the task's plan or of an ancestor are visible to it
             views.forEach((ref, placement) -> {
-                if (!PlanPath.isAncestorOrSelf(placement.plan(), task.plan())) {
+                if (placement.deleting() || !PlanPath.isAncestorOrSelf(placement.plan(), task.plan())) {
                     return;
                 }
                 if (taken.contains(ref)) {
@@ -393,8 +396,8 @@ public final class SchedulerOperator implements AutoCloseable {
         }
     }
 
-    /** A workspace and the plan that owns it. */
-    private record Placement(String plan, WorkspaceView view) {}
+    /** A workspace, the plan that owns it, and whether it is being deleted. */
+    private record Placement(String plan, boolean deleting, WorkspaceView view) {}
 
     /** Failed attempts of a task and when the last one ended. */
     private record Attempts(int count, Instant lastEnd) {

@@ -26,6 +26,7 @@ import org.taskplan.server.core.TypeCatalog;
 public final class ApiMetricsFilter extends OncePerRequestFilter {
 
     private static final Pattern RESOURCE_PATH = Pattern.compile("^/api/v1/plans/([^/]+)/([^/]+)(?:/([^/]+))?/?$");
+    private static final Pattern EVERY_PLAN_PATH = Pattern.compile("^/api/v1/resources/([^/]+)/?$");
     private static final String WATCH_PATH = "/api/v1/watch";
 
     private final TaskplanMetrics metrics;
@@ -55,6 +56,12 @@ public final class ApiMetricsFilter extends OncePerRequestFilter {
     private void record(HttpServletRequest request, String path, int status, Duration latency) {
         if (WATCH_PATH.equals(path) || "true".equals(request.getParameter("watch"))) {
             metrics.watchRequest(status);
+            return;
+        }
+        Matcher everyPlan = EVERY_PLAN_PATH.matcher(path);
+        if (everyPlan.matches()) {
+            String type = types.contains(everyPlan.group(1)) ? everyPlan.group(1) : "unknown";
+            metrics.apiRequest(verb(request.getMethod(), false), type, status, latency);
             return;
         }
         Matcher matcher = RESOURCE_PATH.matcher(path);

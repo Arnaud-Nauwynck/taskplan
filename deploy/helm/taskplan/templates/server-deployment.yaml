@@ -1,0 +1,202 @@
+{{- include "taskplan.validate" . }}
+{{- $pg := include "taskplan.postgres" . }}
+{{- $secretName := include "taskplan.secretName" . }}
+{{- $image := printf "%s:%s" .Values.server.image.repository (.Values.server.image.tag | default .Chart.AppVersion) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "taskplan.serverName" . }}
+  labels:
+    {{- include "taskplan.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: {{ include "taskplan.replicas" . }}
+  strategy:
+    {{- if $pg }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- else }}
+    # The volume is ReadWriteOnce and the file backend single-writer: stop the old pod first.
+    type: Recreate
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "taskplan.serverSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "taskplan.serverSelectorLabels" . | nindent 8 }}
+        {{- with .Values.server.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or .Values.server.podAnnotations (include "taskplan.createSecret" .) }}
+      annotations:
+        {{- if include "taskplan.createSecret" . }}
+        checksum/secret: {{ include (print $.Template.BasePath "/server-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.server.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      # A Service named taskplan would otherwise inject TASKPLAN_* variables.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.server.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $secretName }}
+      initContainers:
+        # The server reads these files from its data directory and also writes next to them: copy, do not mount.
+        - name: install-secrets
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.server.image.pullPolicy }}
+          command:
+            - sh
+            - -ec
+            - |
+              mkdir -p /data/security
+              for f in api-key-pepper token-signing-keys.jwks; do
+                if [ -f "/secrets/$f" ]; then
+                  rm -f "/data/security/$f"
+                  (umask 077 && cat "/secrets/$f" > "/data/security/$f")
+                fi
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+      {{- end }}
+      containers:
+        - name: server
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.server.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: TASKPLAN_DATA_DIR
+              value: /data
+            - name: TASKPLAN_STORE_BACKEND
+              value: {{ .Values.storage.backend | quote }}
+            - name: TASKPLAN_IDS_TIMEZONE
+              value: {{ .Values.server.idsTimezone | quote }}
+            - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+              value: "true"
+            {{- if $pg }}
+            - name: TASKPLAN_STORE_POSTGRES_URL
+              value: {{ .Values.storage.postgresql.url | quote }}
+            - name: TASKPLAN_STORE_POSTGRES_USERNAME
+              value: {{ .Values.storage.postgresql.username | quote }}
+            - name: TASKPLAN_STORE_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  {{- if .Values.storage.postgresql.existingSecret }}
+                  name: {{ .Values.storage.postgresql.existingSecret | quote }}
+                  key: {{ .Values.storage.postgresql.passwordKey | quote }}
+                  {{- else }}
+                  name: {{ include "taskplan.serverName" . }}
+                  key: postgres-password
+                  {{- end }}
+            {{- end }}
+            {{- if $secretName }}
+            - name: TASKPLAN_SECURITY_BOOTSTRAPTOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName | quote }}
+                  key: bootstrap-token
+                  optional: {{ not $pg }}
+            {{- end }}
+            {{- if .Values.oidc.issuerUri }}
+            - name: TASKPLAN_OIDC_ISSUERURI
+              value: {{ .Values.oidc.issuerUri | quote }}
+            - name: TASKPLAN_OIDC_AUDIENCE
+              value: {{ .Values.oidc.audience | quote }}
+            - name: TASKPLAN_OIDC_CLIENTID
+              value: {{ .Values.oidc.clientId | quote }}
+            - name: TASKPLAN_OIDC_GROUPSCLAIM
+              value: {{ .Values.oidc.groupsClaim | quote }}
+            - name: TASKPLAN_OIDC_USERNAMECLAIM
+              value: {{ .Values.oidc.usernameClaim | quote }}
+            {{- end }}
+            {{- with .Values.server.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.server.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 2
+            failureThreshold: 90
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: data
+          {{- if and (not $pg) .Values.storage.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.storage.persistence.existingClaim | default (printf "%s-data" (include "taskplan.fullname" .)) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if $secretName }}
+        - name: secrets
+          secret:
+            secretName: {{ $secretName | quote }}
+            defaultMode: 0440
+        {{- end }}

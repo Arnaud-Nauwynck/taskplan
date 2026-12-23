@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import javax.sql.DataSource;
 import org.postgresql.PGConnection;
 import org.slf4j.Logger;
@@ -34,6 +35,9 @@ import tools.jackson.databind.json.JsonMapper;
  * thread that {@code LISTEN}s on {@link #CHANNEL} for the commits of other server instances. A notification is only a
  * wake-up; what is delivered is always read from the table. The thread starts with the first watch and holds one
  * connection of the pool until {@link #close()}.
+ *
+ * <p>An instance that was not delivering for longer than the retention may find that another instance compacted events it
+ * never read. Its listeners are told with their {@code onGone} callback, and delivery continues after the gap.
  */
 final class PgEventTailer implements AutoCloseable {
 
@@ -61,12 +65,17 @@ final class PgEventTailer implements AutoCloseable {
     private static final class Listener {
         final long from;
         final Consumer<Event> consumer;
+        final LongConsumer onGone;
 
-        Listener(long from, Consumer<Event> consumer) {
+        Listener(long from, Consumer<Event> consumer, LongConsumer onGone) {
             this.from = from;
             this.consumer = consumer;
+            this.onGone = onGone;
         }
     }
+
+    /** Events read in one snapshot, with the compacted revision of that snapshot. */
+    private record Batch(long compacted, List<Event> events) {}
 
     /**
      * @param reads a read-only repeatable-read transaction: the compacted revision and the rows are one snapshot
@@ -78,7 +87,7 @@ final class PgEventTailer implements AutoCloseable {
     }
 
     /** See {@link ResourceStore#watch}. */
-    ResourceStore.Subscription watch(long fromRevision, Consumer<Event> consumer) {
+    ResourceStore.Subscription watch(long fromRevision, Consumer<Event> consumer, LongConsumer onGone) {
         publishLock.lock();
         try {
             if (closed) {
@@ -88,10 +97,10 @@ final class PgEventTailer implements AutoCloseable {
             if (publishLock.getHoldCount() == 1) {
                 drain();
             }
-            Listener listener = new Listener(fromRevision, consumer);
+            Listener listener = new Listener(fromRevision, consumer, onGone);
             long after = fromRevision;
             while (true) {
-                List<Event> replay = readAfter(after, delivered, fromRevision);
+                List<Event> replay = readAfter(after, delivered, fromRevision).events();
                 if (replay.isEmpty()) {
                     break;
                 }
@@ -129,16 +138,34 @@ final class PgEventTailer implements AutoCloseable {
             return;
         }
         while (true) {
-            List<Event> events = readAfter(delivered, Long.MAX_VALUE, null);
-            if (events.isEmpty()) {
+            Batch batch = readAfter(delivered, Long.MAX_VALUE, null);
+            if (batch.compacted() > delivered) {
+                skipCompacted(batch.compacted());
+            }
+            if (batch.events().isEmpty()) {
                 return;
             }
-            for (Event event : events) {
+            for (Event event : batch.events()) {
                 delivered = event.version();
                 for (Listener listener : listeners) {
                     if (event.version() > listener.from) {
                         publish(listener, event);
                     }
+                }
+            }
+        }
+    }
+
+    /** Moves past events that were compacted before delivery, and tells the listeners that needed them. */
+    private void skipCompacted(long compacted) {
+        LOG.warn("events in ({}, {}] were compacted before this instance delivered them", delivered, compacted);
+        delivered = compacted;
+        for (Listener listener : listeners) {
+            if (compacted > listener.from) {
+                try {
+                    listener.onGone.accept(compacted);
+                } catch (RuntimeException e) {
+                    LOG.warn("watch listener failed to handle the events lost up to revision {}", compacted, e);
                 }
             }
         }
@@ -151,7 +178,7 @@ final class PgEventTailer implements AutoCloseable {
      * @throws GoneException when {@code resumeFrom} is older than the compacted revision, checked in the same snapshot as
      *     the read
      */
-    private List<Event> readAfter(long after, long upTo, Long resumeFrom) {
+    private Batch readAfter(long after, long upTo, Long resumeFrom) {
         return reads.execute(status -> {
             long compacted = jdbc.sql("SELECT compacted FROM revision WHERE id = 1")
                     .query(Long.class)
@@ -159,16 +186,15 @@ final class PgEventTailer implements AutoCloseable {
             if (resumeFrom != null && resumeFrom < compacted) {
                 throw new GoneException("revision " + resumeFrom + " is compacted; oldest retained is " + compacted);
             }
-            if (resumeFrom == null && after < compacted) {
-                LOG.warn("events in ({}, {}] were compacted before this instance delivered them", after, compacted);
-            }
-            return jdbc.sql("SELECT revision, type, plan, id, event_type, object, previous_labels FROM event"
-                            + " WHERE revision > :after AND revision <= :upTo ORDER BY revision LIMIT :limit")
+            List<Event> events = jdbc.sql(
+                            "SELECT revision, type, plan, id, event_type, object, previous_labels"
+                                    + " FROM event WHERE revision > :after AND revision <= :upTo ORDER BY revision LIMIT :limit")
                     .param("after", after)
                     .param("upTo", upTo)
                     .param("limit", BATCH)
                     .query(PgEventTailer::toEvent)
                     .list();
+            return new Batch(compacted, events);
         });
     }
 

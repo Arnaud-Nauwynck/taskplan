@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.taskplan.client.api.ApiClient;
 import org.taskplan.client.api.ApiClient.ApiWatch;
@@ -99,7 +100,7 @@ public final class SharedInformer<T> implements AutoCloseable {
     private final AtomicBoolean stopped = new AtomicBoolean();
     private volatile boolean synced;
     private volatile long lastVersion;
-    private volatile ApiWatch watch;
+    private final AtomicReference<ApiWatch> watch = new AtomicReference<>();
     private volatile Thread thread;
     private int failures; // consecutive failures; only the informer thread touches it
 
@@ -312,7 +313,7 @@ public final class SharedInformer<T> implements AutoCloseable {
                 ? 0
                 : System.nanoTime() + settings.resyncPeriod().toNanos();
         while (!stopped.get()) {
-            ApiWatch current = watch;
+            ApiWatch current = watch.get();
             if (current == null) {
                 current = client.watch(new WatchOptions(
                         listOptions.plan(),
@@ -321,7 +322,7 @@ public final class SharedInformer<T> implements AutoCloseable {
                         listOptions.labelSelector(),
                         listOptions.fieldSelector(),
                         lastVersion));
-                watch = current;
+                watch.set(current);
             }
             WatchItem item = current.next(settings.idleWait());
             switch (item) {
@@ -484,8 +485,7 @@ public final class SharedInformer<T> implements AutoCloseable {
     }
 
     private void closeWatch() {
-        ApiWatch current = watch;
-        watch = null;
+        ApiWatch current = watch.getAndSet(null); // atomic: a watch set concurrently is never lost
         if (current != null) {
             current.close();
         }

@@ -257,7 +257,7 @@
       },
       "delete" : {
         "operationId" : "deletePlan",
-        "summary" : "Delete an empty plan; returns its last state",
+        "summary" : "Delete a plan; returns its last state",
         "tags" : [
           "plan"
         ],
@@ -265,7 +265,7 @@
           {
             "name" : "cascade",
             "in" : "query",
-            "description" : "Also delete the contents. Not implemented yet: refused with 403.",
+            "description" : "Also delete the sub-plans and resources (admin only). Without it a plan that is not empty is refused with 409.",
             "schema" : {
               "type" : "boolean",
               "default" : false
@@ -305,6 +305,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "The plan was not empty: it is terminating and is removed once its contents are deleted",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Plan"
+                }
+              }
+            }
           }
         }
       }
@@ -648,6 +666,63 @@
         }
       }
     },
+    "/resources/{type}" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/TypeName"
+        }
+      ],
+      "get" : {
+        "operationId" : "listEveryPlan",
+        "summary" : "List the resources of one type across every plan",
+        "tags" : [
+          "server"
+        ],
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/LabelSelector"
+          },
+          {
+            "name" : "fieldSelector",
+            "in" : "query",
+            "description" : "Comma-separated requirements on system fields and the type's indexed fields.",
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "$ref" : "#/components/parameters/Limit"
+          },
+          {
+            "$ref" : "#/components/parameters/Continue"
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "One page of resources",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Api_ResourceList"
+                }
+              }
+            }
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/watch" : {
       "get" : {
         "operationId" : "watchTypes",
@@ -796,6 +871,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -1186,6 +1264,9 @@
             "$ref" : "#/components/parameters/Inherit"
           },
           {
+            "$ref" : "#/components/parameters/Subtree"
+          },
+          {
             "$ref" : "#/components/parameters/LabelSelector"
           },
           {
@@ -1574,6 +1655,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -1967,6 +2051,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -2370,6 +2457,9 @@
             "$ref" : "#/components/parameters/Inherit"
           },
           {
+            "$ref" : "#/components/parameters/Subtree"
+          },
+          {
             "$ref" : "#/components/parameters/LabelSelector"
           },
           {
@@ -2758,6 +2848,9 @@
             "$ref" : "#/components/parameters/Inherit"
           },
           {
+            "$ref" : "#/components/parameters/Subtree"
+          },
+          {
             "$ref" : "#/components/parameters/LabelSelector"
           },
           {
@@ -3143,6 +3236,9 @@
             "$ref" : "#/components/parameters/Inherit"
           },
           {
+            "$ref" : "#/components/parameters/Subtree"
+          },
+          {
             "$ref" : "#/components/parameters/LabelSelector"
           },
           {
@@ -3526,6 +3622,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -3916,6 +4015,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -4319,6 +4421,9 @@
             "$ref" : "#/components/parameters/Inherit"
           },
           {
+            "$ref" : "#/components/parameters/Subtree"
+          },
+          {
             "$ref" : "#/components/parameters/LabelSelector"
           },
           {
@@ -4705,6 +4810,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -5095,6 +5203,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -5490,6 +5601,9 @@
             "$ref" : "#/components/parameters/Inherit"
           },
           {
+            "$ref" : "#/components/parameters/Subtree"
+          },
+          {
             "$ref" : "#/components/parameters/LabelSelector"
           },
           {
@@ -5881,6 +5995,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -6283,6 +6400,9 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/Subtree"
           },
           {
             "$ref" : "#/components/parameters/LabelSelector"
@@ -6730,6 +6850,34 @@
           {
             "$ref" : "#/components/schemas/Api_WatchError"
           }
+        ]
+      },
+      "Api_ResourceList" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_Resource"
+            }
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the list: watch from it to follow later changes."
+          },
+          "continue" : {
+            "type" : [
+              "string",
+              "null"
+            ],
+            "description" : "Token of the next page, null on the last one."
+          }
+        },
+        "required" : [
+          "items",
+          "version",
+          "continue"
         ]
       },
       "Api_Bookmark" : {
@@ -13959,6 +14107,15 @@
           "type" : "string"
         }
       },
+      "TypeName" : {
+        "name" : "type",
+        "in" : "path",
+        "description" : "Name of a registered type.",
+        "required" : true,
+        "schema" : {
+          "type" : "string"
+        }
+      },
       "IfMatch" : {
         "name" : "If-Match",
         "in" : "header",
@@ -13978,10 +14135,19 @@
       "Inherit" : {
         "name" : "inherit",
         "in" : "query",
-        "description" : "Include the resources of the ancestor plans.",
+        "description" : "Include the resources of the ancestor plans. Exclusive with subtree=true.",
         "schema" : {
           "type" : "boolean",
           "default" : true
+        }
+      },
+      "Subtree" : {
+        "name" : "subtree",
+        "in" : "query",
+        "description" : "Include the resources of all sub-plans of the plan instead of its ancestors'. Exclusive with inherit=true.",
+        "schema" : {
+          "type" : "boolean",
+          "default" : false
         }
       },
       "LabelSelector" : {

@@ -260,8 +260,8 @@ class SharedInformerTest {
     void subtreeInformerSeesObjectsOfSubPlansInListAndWatch() throws IOException, InterruptedException {
         String child = "root." + plan;
         ensure("POST", "/api/v1/plans", "{\"id\":\"" + child + "\"}");
-        client.create(child, TYPE, note("subtree-before", "red"));
-        client.create(TypeCatalog.ROOT_PLAN, TYPE, note("subtree-root", "red"));
+        client.create(child, TYPE, note("subtree-before-" + plan, "red"));
+        client.create(TypeCatalog.ROOT_PLAN, TYPE, note("subtree-root-" + plan, "red"));
 
         SharedInformer<Resource> subtree = informer(
                 FAST, client, new ListOptions(TypeCatalog.ROOT_PLAN, TYPE, false, true, null, null, 500, null));
@@ -271,14 +271,52 @@ class SharedInformerTest {
         inherited.start();
         awaitUntil(() -> subtree.hasSynced() && inherited.hasSynced());
 
-        assertThat(ids(subtree)).contains("subtree-before", "subtree-root");
-        assertThat(ids(inherited)).containsExactly("subtree-root");
+        assertThat(ids(subtree)).contains("subtree-before-" + plan, "subtree-root-" + plan);
+        assertThat(ids(inherited)).contains("subtree-root-" + plan);
 
-        client.create(child, TYPE, note("subtree-after", "blue"));
-        awaitUntil(() -> ids(subtree).contains("subtree-after"));
-        assertThat(ids(inherited)).doesNotContain("subtree-after", "subtree-before");
+        client.create(child, TYPE, note("subtree-after-" + plan, "blue"));
+        awaitUntil(() -> ids(subtree).contains("subtree-after-" + plan));
+        assertThat(ids(inherited)).doesNotContain("subtree-after-" + plan, "subtree-before-" + plan);
         subtree.close();
         inherited.close();
+    }
+
+    /**
+     * An every-plan informer sees the objects of separate top-level plan trees and their sub-plans, in its paged initial
+     * list and in its watch.
+     */
+    @Test
+    void everyPlanInformerSeesEveryPlanTreeInListAndWatch() throws IOException, InterruptedException {
+        String child = plan + ".sub";
+        String other = plan + "-other";
+        ensure("POST", "/api/v1/plans", "{\"id\":\"" + child + "\"}");
+        ensure("POST", "/api/v1/plans", "{\"id\":\"" + other + "\"}");
+        client.create(plan, TYPE, note("every-top-" + plan, "red"));
+        client.create(child, TYPE, note("every-sub-" + plan, "red"));
+        client.create(other, TYPE, note("every-other-" + plan, "red"));
+
+        // a page of two, so the three objects (and those of other tests) need several pages
+        SharedInformer<Resource> informer = informer(FAST, client, ListOptions.everyPlan(TYPE, 2, null));
+        informer.start();
+        awaitUntil(informer::hasSynced);
+        // ids repeat across plan trees, so objects are told apart by their keys
+        ResourceKey sub = new ResourceKey(TYPE, child, "every-sub-" + plan);
+        assertThat(keys(informer))
+                .contains(
+                        new ResourceKey(TYPE, plan, "every-top-" + plan),
+                        sub,
+                        new ResourceKey(TYPE, other, "every-other-" + plan))
+                .doesNotHaveDuplicates();
+
+        client.create(other, TYPE, note("every-after-" + plan, "blue"));
+        awaitUntil(() -> keys(informer).contains(new ResourceKey(TYPE, other, "every-after-" + plan)));
+        client.delete(sub, null);
+        awaitUntil(() -> !keys(informer).contains(sub));
+        informer.close();
+    }
+
+    private static List<ResourceKey> keys(SharedInformer<Resource> informer) {
+        return informer.list().stream().map(ResourceKey::of).toList();
     }
 
     private static List<String> ids(SharedInformer<Resource> informer) {

@@ -82,6 +82,41 @@ class TextSearchEndpointTest extends HttpApiTest {
     }
 
     @Test
+    void subtreeSearchAndAggregationCoverSubPlansAndTheirComments() throws IOException, InterruptedException {
+        // Its own plans: the fixtures above are counted exactly by the other tests.
+        String parent = "tsubtree";
+        String child = parent + ".sub";
+        ensurePlan(parent);
+        ensurePlan(child);
+        createDay(parent, "task", "{\"title\":\"Top\",\"spec\":\"parent plan\"}");
+        String nested = createDay(child, "task", "{\"title\":\"Nested\",\"spec\":\"sub-plan\"}");
+        createDay(child, "comment", "{\"task\":\"" + nested + "\",\"body\":\"segfault in the lexer\"}");
+        String tasks = "/api/v1/plans/" + parent + "/task";
+
+        String search = "?q=" + enc("segfault") + "&include=comments";
+        assertThat(titles(get(tasks + search + "&subtree=true"))).containsExactly("Nested");
+        assertThat(titles(get(tasks + search))).isEmpty();
+
+        assertThat(count(get(tasks + "?aggregate=count&subtree=true"))).isEqualTo(2);
+        assertThat(count(get(tasks + "?aggregate=count"))).isEqualTo(1);
+        assertThat(count(get(tasks + search + "&aggregate=count&subtree=true"))).isEqualTo(1);
+    }
+
+    private JsonNode get(String path) throws IOException, InterruptedException {
+        HttpResponse<String> response = send("GET", path, null, null, null);
+        assertThat(response.statusCode()).as(path).isEqualTo(200);
+        return JSON.readTree(response.body());
+    }
+
+    private static int count(JsonNode aggregation) {
+        int total = 0;
+        for (JsonNode group : aggregation.get("groups")) {
+            total += group.get("count").intValue();
+        }
+        return total;
+    }
+
+    @Test
     void pagingAndTimeOrderApplyToSearchResults() throws IOException, InterruptedException {
         ensureFixtures();
         JsonNode first = list("?q=" + enc("parser") + "&limit=1");

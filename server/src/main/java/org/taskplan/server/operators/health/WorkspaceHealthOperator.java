@@ -175,15 +175,14 @@ public final class WorkspaceHealthOperator implements AutoCloseable {
         List<Resource> boundTasks = tasks.stream()
                 .filter(task -> workspace.id().equals(text(task, "workspace")))
                 .filter(task -> isUnder(task.plan(), workspace.plan()))
-                .filter(task -> OPEN.contains(text(task, "status")))
+                .filter(WorkspaceHealthOperator::isOpen)
                 .toList();
         List<Resource> ownRuns = runs.stream()
                 .filter(run -> workspace.id().equals(text(run, "workspace")))
                 .filter(run -> isUnder(run.plan(), workspace.plan()))
                 .toList();
-        List<Resource> activeRuns = ownRuns.stream()
-                .filter(run -> ACTIVE_RUN.contains(text(run, "phase")))
-                .toList();
+        List<Resource> activeRuns =
+                ownRuns.stream().filter(WorkspaceHealthOperator::isActive).toList();
 
         boolean broken = "broken".equals(phase);
         boolean lost = !leased
@@ -226,7 +225,7 @@ public final class WorkspaceHealthOperator implements AutoCloseable {
                 tasks.stream()
                         .filter(task -> task.id().equals(taskId))
                         .filter(task -> isUnder(task.plan(), workspace.plan()))
-                        .filter(task -> OPEN.contains(text(task, "status")))
+                        .filter(WorkspaceHealthOperator::isOpen)
                         .filter(task -> text(task, "workspace") == null
                                 || workspace.id().equals(text(task, "workspace")))
                         .forEach(task -> affected.put(new Ref(task.plan(), task.id()), task));
@@ -281,7 +280,7 @@ public final class WorkspaceHealthOperator implements AutoCloseable {
         // read again: the ready operator labels the task as soon as its claim goes
         Resource task = api.get(ResourceKey.of(snapshot));
         String bound = text(task, "workspace");
-        if (!OPEN.contains(text(task, "status")) || (bound != null && !bound.equals(text(snapshot, "workspace")))) {
+        if (!isOpen(task) || (bound != null && !bound.equals(text(snapshot, "workspace")))) {
             return;
         }
         ObjectNode patch = JSON.createObjectNode();
@@ -321,6 +320,17 @@ public final class WorkspaceHealthOperator implements AutoCloseable {
         return last.stream().allMatch(run -> "failed".equals(text(run, "phase")))
                 ? last.getLast().id()
                 : null;
+    }
+
+    /** Whether a task is open; {@code status} is optional, and a task without one is open, as for the scheduler. */
+    private static boolean isOpen(Resource task) {
+        String status = text(task, "status");
+        return status == null || OPEN.contains(status);
+    }
+
+    private static boolean isActive(Resource run) {
+        String phase = text(run, "phase");
+        return phase != null && ACTIVE_RUN.contains(phase);
     }
 
     private static Instant endTime(Resource run) {

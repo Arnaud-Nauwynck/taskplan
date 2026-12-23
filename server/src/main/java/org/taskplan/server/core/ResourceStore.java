@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /**
  * Storage SPI of the generic core (PRD-technical.md, Storage). Backends: the file backend (v1, single writer) and
@@ -112,6 +113,19 @@ public interface ResourceStore {
      *     retained history
      */
     Subscription watch(long fromRevision, Consumer<Event> listener);
+
+    /**
+     * Like {@link #watch(long, Consumer)}, and also tells the watcher when it lost events: a backend that delivers the
+     * writes of other instances can find them compacted before it read them. {@code onGone} then receives the compacted
+     * revision: events after the last delivered one and at or below that revision will never be delivered, so state
+     * built from the events must be listed again. It is called on the delivery thread, before the first event after the
+     * gap, and the subscription stays active.
+     *
+     * <p>The default never calls {@code onGone}: it is for backends that deliver every write as they commit it.
+     */
+    default Subscription watch(long fromRevision, Consumer<Event> listener, LongConsumer onGone) {
+        return watch(fromRevision, listener);
+    }
 
     /**
      * Drops events with revision at or below {@code upToRevision}. Later watches from an older revision fail with Gone.

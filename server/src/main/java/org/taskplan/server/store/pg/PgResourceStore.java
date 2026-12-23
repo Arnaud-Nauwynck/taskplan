@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.slf4j.Logger;
@@ -116,7 +117,12 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
 
     /** Applies the pending migrations to the database behind {@code dataSource}. Idempotent: applied ones are skipped. */
     public static void migrate(DataSource dataSource) {
-        Flyway.configure().dataSource(dataSource).locations(MIGRATIONS).load().migrate();
+        Flyway.configure()
+                .dataSource(dataSource)
+                .locations(MIGRATIONS)
+                .javaMigrations(new V4__RecomputeWords(), new V6__RecomputeWords())
+                .load()
+                .migrate();
     }
 
     @Override
@@ -198,8 +204,15 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
 
     /** The plan PostgreSQL chooses for {@code query}, with sequential scans discouraged; for tests of the indexes. */
     String explain(ListQuery query) {
+        return explain(query, false);
+    }
+
+    /** The plan of {@code query}; with {@code seqScans}, the one PostgreSQL chooses when nothing is discouraged. */
+    String explain(ListQuery query, boolean seqScans) {
         return reads.execute(status -> {
-            jdbc.sql("SET LOCAL enable_seqscan = off").update();
+            if (!seqScans) {
+                jdbc.sql("SET LOCAL enable_seqscan = off").update();
+            }
             PgListSql sql = PgListSql.of(COLUMNS, query, clock.instant());
             return String.join(
                     "\n",
@@ -329,7 +342,12 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
 
     @Override
     public Subscription watch(long fromRevision, Consumer<Event> listener) {
-        return tailer.watch(fromRevision, listener);
+        return watch(fromRevision, listener, compacted -> {});
+    }
+
+    @Override
+    public Subscription watch(long fromRevision, Consumer<Event> listener, LongConsumer onGone) {
+        return tailer.watch(fromRevision, listener, onGone);
     }
 
     @Override
@@ -538,7 +556,7 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
     }
 
     /** The distinct tokens of every string of the body, separated by spaces, which no token holds. */
-    private static String words(JsonNode body) {
+    static String words(JsonNode body) {
         Set<String> words = new LinkedHashSet<>();
         collectWords(body, words);
         return String.join(" ", words);

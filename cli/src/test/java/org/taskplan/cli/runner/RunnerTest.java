@@ -367,6 +367,18 @@ class RunnerTest {
             return Optional.ofNullable(work);
         }
 
+        final List<Integer> removed = new CopyOnWriteArrayList<>();
+        volatile String removeFailure;
+
+        @Override
+        public void remove(int slot) throws ProvisionException {
+            if (removeFailure != null) {
+                throw new ProvisionException(removeFailure);
+            }
+            current.remove(slot);
+            removed.add(slot);
+        }
+
         @Override
         public void clean(int slot, Spec spec) throws ProvisionException {
             if (cleanFailure != null) {
@@ -465,6 +477,126 @@ class RunnerTest {
         runner.shutdown();
     }
 
+    private static final String FINALIZER = "runner.taskplan/cleanup";
+
+    private void idleRunner() throws InterruptedException {
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("idle");
+    }
+
+    private void createTaskrun(String id, String phase) {
+        ObjectNode body = Json.mapper()
+                .createObjectNode()
+                .put("id", id)
+                .put("workspace", SLOT_1)
+                .put("access", "readWrite")
+                .put("phase", phase);
+        body.putArray("finalizers").add(FINALIZER);
+        api.create(PLAN, "taskrun", body);
+    }
+
+    @Test
+    void registeredAndAdoptedWorkspacesCarryTheCleanupFinalizer() throws InterruptedException {
+        api.putWorkspace("host1/pool-a/slot-2", HOST);
+        runner = runner(2, HOST);
+
+        runner.start();
+        runner.reconcile(SLOT_1);
+        runner.reconcile("host1/pool-a/slot-2");
+
+        assertThat(api.get(PLAN, "workspace", SLOT_1).finalizers()).containsExactly(FINALIZER);
+        assertThat(api.get(PLAN, "workspace", "host1/pool-a/slot-2").finalizers())
+                .containsExactly(FINALIZER);
+        runner.shutdown();
+    }
+
+    @Test
+    void aDeletedWorkspaceIsCleanedBeforeItGoes() throws InterruptedException {
+        idleRunner();
+        finishedRun();
+        provisioner.branches.clear();
+        api.delete(PLAN, "workspace", SLOT_1, null);
+        assertThat(api.exists("workspace", SLOT_1)).isTrue();
+
+        runner.reconcile(SLOT_1);
+
+        assertThat(provisioner.branches)
+                .containsExactly("taskplan/2026-12-22-7 taskplan/2026-12-22-7-run-2026-12-22-8");
+        assertThat(provisioner.removed).containsExactly(1);
+        assertThat(api.exists("workspace", SLOT_1)).isFalse();
+        assertThat(api.exists("lease", SLOT_1)).isFalse();
+        assertThat(runner.heldWorkspaces()).isEmpty();
+        runner.heartbeat();
+        assertThat(api.exists("lease", SLOT_1)).isFalse();
+        runner.shutdown();
+    }
+
+    @Test
+    void cleanupFinishesWhenTheLeaseAndThePoolAreAlreadyGone() throws InterruptedException {
+        idleRunner();
+        api.delete(PLAN, "workspace", SLOT_1, null);
+        api.remove("lease", SLOT_1);
+        api.removePool();
+
+        runner.reconcile(SLOT_1);
+
+        assertThat(provisioner.removed).containsExactly(1);
+        assertThat(api.exists("workspace", SLOT_1)).isFalse();
+        assertThat(api.exists("lease", SLOT_1)).isFalse();
+        runner.shutdown();
+    }
+
+    @Test
+    void theFinalizerStaysUntilTheSlotIsRemoved() throws InterruptedException {
+        idleRunner();
+        provisioner.removeFailure = "permission denied";
+        api.delete(PLAN, "workspace", SLOT_1, null);
+
+        runner.reconcile(SLOT_1);
+
+        assertThat(api.get(PLAN, "workspace", SLOT_1).finalizers()).containsExactly(FINALIZER);
+        assertThat(runner.heldWorkspaces()).containsExactly(SLOT_1);
+        assertThat(logs()).contains("\"event\":\"workspace.finalize.failed\"");
+
+        provisioner.removeFailure = null;
+        runner.reconcile(SLOT_1);
+        assertThat(api.exists("workspace", SLOT_1)).isFalse();
+        runner.shutdown();
+    }
+
+    @Test
+    void theFinalizerOfAnEndedTaskrunIsRemoved() throws InterruptedException {
+        idleRunner();
+        createTaskrun("2026-12-22:8", "failed");
+
+        runner.reconcile(SLOT_1);
+
+        assertThat(api.get(PLAN, "taskrun", "2026-12-22:8").finalizers()).isNull();
+        runner.shutdown();
+    }
+
+    @Test
+    void aDeletedTaskrunGoesOnceItsWorkspaceIsClean() throws InterruptedException {
+        idleRunner();
+        createTaskrun("2026-12-22:8", "running");
+        set("usage", Map.of("readWrite", "2026-12-22:8"));
+        set("phase", "busy");
+        api.delete(PLAN, "taskrun", "2026-12-22:8", null);
+
+        runner.reconcile(SLOT_1); // gives the workspace back
+
+        assertThat(fieldOfSlot1("phase")).isEqualTo("cleaning");
+        assertThat(api.exists("taskrun", "2026-12-22:8")).isTrue();
+
+        runner.reconcile(SLOT_1); // cleans, then lets the taskrun go
+
+        assertThat(fieldOfSlot1("phase")).isEqualTo("idle");
+        assertThat(provisioner.cleaned).hasValue(1);
+        assertThat(api.exists("taskrun", "2026-12-22:8")).isFalse();
+        runner.shutdown();
+    }
+
     @Test
     void rejectsTooShortTtlAndTooManySlots() {
         assertThatThrownBy(() -> new Runner.Config(PLAN, POOL, 1, Path.of("/r"), HOST, Map.of(), Duration.ofSeconds(2)))
@@ -545,6 +677,13 @@ class RunnerTest {
             store.put(key("workspace", id), resource("workspace", id, fields, null));
         }
 
+        synchronized void putWorkspaceWithFinalizer(String id, String phase) {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("phase", phase);
+            List<String> finalizers = List.of("runner.taskplan/cleanup");
+            store.put(key("workspace", id), resource("workspace", id, fields, null, finalizers, null));
+        }
+
         synchronized void putPool(String id) {
             Map<String, Object> template = new LinkedHashMap<>();
             template.put("repository", "git@example.org:repo.git");
@@ -621,10 +760,11 @@ class RunnerTest {
             Map<String, Object> fields = fields(body);
             fields.remove("id");
             Map<String, String> labels = labels(fields.remove("labels"));
+            List<String> finalizers = finalizers(fields.remove("finalizers"));
             if (type.equals("lease")) {
                 fields.put("holder", PRINCIPAL);
             }
-            Resource created = resource(type, id, fields, labels);
+            Resource created = resource(type, id, fields, labels, finalizers, null);
             store.put(key(type, id), created);
             return created;
         }
@@ -640,20 +780,35 @@ class RunnerTest {
                     && !PRINCIPAL.equals(current.additionalProperties().get("holder"))) {
                 throw new ApiException(409, "not the holder", "");
             }
+            if (patch.has("finalizers") && expectedVersion == null) {
+                throw new ApiException(422, "a change to finalizers needs the expected version", "");
+            }
             Map<String, Object> fields = new LinkedHashMap<>(current.additionalProperties());
             fields.putAll(fields(patch));
+            Object names = fields.remove("finalizers");
+            List<String> finalizers = patch.has("finalizers") ? finalizers(names) : current.finalizers();
             fields.values().removeIf(Objects::isNull);
             patchCounts.merge(key(type, id), 1, Integer::sum);
-            Resource updated = resource(type, id, fields, current.labels());
-            store.put(key(type, id), updated);
+            Resource updated = resource(type, id, fields, current.labels(), finalizers, current.deletionTime());
+            if (current.deletionTime() != null && finalizers == null) {
+                store.remove(key(type, id));
+            } else {
+                store.put(key(type, id), updated);
+            }
             return updated;
         }
 
         @Override
         public synchronized Resource delete(String plan, String type, String id, Long expectedVersion) {
-            Resource removed = get(plan, type, id);
-            store.remove(key(type, id));
-            return removed;
+            Resource current = get(plan, type, id);
+            if (current.finalizers() == null) {
+                store.remove(key(type, id));
+                return current;
+            }
+            Resource deleting =
+                    resource(type, id, current.additionalProperties(), current.labels(), current.finalizers(), NOW);
+            store.put(key(type, id), deleting);
+            return deleting;
         }
 
         @Override
@@ -671,8 +826,39 @@ class RunnerTest {
         }
 
         private Resource resource(String type, String id, Map<String, Object> fields, Map<String, String> labels) {
+            return resource(type, id, fields, labels, null, null);
+        }
+
+        private Resource resource(
+                String type,
+                String id,
+                Map<String, Object> fields,
+                Map<String, String> labels,
+                List<String> finalizers,
+                Instant deletionTime) {
             return new Resource(
-                    type, PLAN, id, ++version, null, null, null, null, labels, null, null, null, null, fields);
+                    type,
+                    PLAN,
+                    id,
+                    ++version,
+                    null,
+                    null,
+                    null,
+                    null,
+                    labels,
+                    null,
+                    null,
+                    finalizers,
+                    deletionTime,
+                    fields);
+        }
+
+        /** The finalizers of a request body; null when there are none. */
+        private static List<String> finalizers(Object raw) {
+            if (!(raw instanceof List<?> names) || names.isEmpty()) {
+                return null;
+            }
+            return names.stream().map(String::valueOf).toList();
         }
 
         private static Map<String, Object> fields(ObjectNode node) {

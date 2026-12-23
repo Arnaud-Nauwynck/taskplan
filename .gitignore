@@ -11,6 +11,8 @@ node_modules/
 dist/
 # Angular CLI cache
 .angular/
+# Playwright output
+ui/test-results/
 cli/bin/
 .taskplan-data/
 # UI build copied into the server artifact by `make ui` (generated)
@@ -26,3 +28,4 @@ local.mk
 .classpath
 .project
 .settings/
+/config

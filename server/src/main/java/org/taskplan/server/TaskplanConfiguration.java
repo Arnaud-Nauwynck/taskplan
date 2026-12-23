@@ -11,6 +11,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionHookRegistry;
 import org.taskplan.server.admission.CelExpressions;
@@ -35,10 +36,12 @@ import org.taskplan.server.api.ResourceController;
 import org.taskplan.server.core.ExpiryReaper;
 import org.taskplan.server.core.IdGenerator;
 import org.taskplan.server.core.IdempotencyCache;
+import org.taskplan.server.core.IdempotencyRecords;
 import org.taskplan.server.core.Plans;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.SharedSecrets;
 import org.taskplan.server.core.TypeCatalog;
 import org.taskplan.server.metrics.TaskplanMetrics;
 import org.taskplan.server.openapi.OpenApiDocuments;
@@ -57,7 +60,9 @@ import org.taskplan.server.security.Authorizer;
 import org.taskplan.server.security.BuiltinRoles;
 import org.taskplan.server.security.Principal;
 import org.taskplan.server.store.file.FileResourceStore;
+import org.taskplan.server.store.pg.PgIdempotencyRecords;
 import org.taskplan.server.store.pg.PgResourceStore;
+import org.taskplan.server.store.pg.PgSharedSecrets;
 import org.taskplan.server.watch.WatchHub;
 
 /** Wires the generic core. The resource store is the file backend under {@code taskplan.data-dir}, or PostgreSQL. */
@@ -365,13 +370,31 @@ class TaskplanConfiguration {
     }
 
     /**
-     * Remembers creates that carried an Idempotency-Key for 24 hours (PRD-technical.md, Ids). The records are kept in
-     * {@code idempotency.jsonl} under the data dir, so they survive a restart.
+     * Remembers creates that carried an Idempotency-Key for 24 hours (PRD-technical.md, Ids). With the file backend the
+     * records are kept in {@code idempotency.jsonl} under the data dir, so they survive a restart.
      */
     @Bean
-    IdempotencyCache idempotencyCache(Clock clock, TaskplanProperties properties) {
+    @ConditionalOnProperty(prefix = "taskplan.store", name = "backend", havingValue = "file", matchIfMissing = true)
+    IdempotencyRecords idempotencyCache(Clock clock, TaskplanProperties properties) {
         return new IdempotencyCache(
                 clock, IdempotencyCache.DEFAULT_TTL, properties.dataDir().resolve(IdempotencyCache.FILE_NAME));
+    }
+
+    /** The idempotency records of the PostgreSQL backend, shared by the instances. */
+    @Bean
+    @ConditionalOnProperty(prefix = "taskplan.store", name = "backend", havingValue = "postgresql")
+    @DependsOn("postgresResourceStore") // which migrates the database
+    IdempotencyRecords postgresIdempotencyRecords(HikariDataSource dataSource, Clock clock) {
+        return new PgIdempotencyRecords(
+                dataSource, clock, IdempotencyCache.DEFAULT_TTL, PgIdempotencyRecords.PENDING_TIMEOUT);
+    }
+
+    /** The secrets the instances of the PostgreSQL backend share; the file backend keeps its own in the data dir. */
+    @Bean
+    @ConditionalOnProperty(prefix = "taskplan.store", name = "backend", havingValue = "postgresql")
+    @DependsOn("postgresResourceStore")
+    SharedSecrets postgresSharedSecrets(HikariDataSource dataSource) {
+        return new PgSharedSecrets(dataSource);
     }
 
     /**

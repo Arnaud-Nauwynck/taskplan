@@ -499,6 +499,28 @@ class ResourceVerbsTest {
     }
 
     @Test
+    void deleteWithForceSendsForceTrue() {
+        router = request -> new Reply(204, null);
+
+        int code = run("delete", "workspace", "w1", "--force");
+
+        assertThat(code).isZero();
+        assertThat(seen.get(0).path()).isEqualTo("/api/v1/plans/p/workspace/w1");
+        assertThat(seen.get(0).query()).isEqualTo("force=true");
+        assertThat(out.toString()).isEmpty();
+    }
+
+    @Test
+    void deleteCombinesForceWithPropagation() {
+        router = request -> new Reply(204, null);
+
+        int code = run("delete", "workspace", "w1", "--propagation", "orphan", "--force");
+
+        assertThat(code).isZero();
+        assertThat(seen.get(0).query()).isEqualTo("propagation=orphan&force=true");
+    }
+
+    @Test
     void notFoundMapsToExitCodeFour() {
         router = request -> new Reply(404, "{\"status\":404,\"code\":\"not-found\"}");
 

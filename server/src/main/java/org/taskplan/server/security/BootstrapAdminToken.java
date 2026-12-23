@@ -10,6 +10,8 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.Optional;
+import org.taskplan.server.core.SharedSecrets;
 
 /**
  * The bootstrap admin token of local and first-time deployments (PRD.md, Identity). It is generated on the first start, printed
@@ -18,11 +20,16 @@ import java.util.HexFormat;
  *
  * <p>When a configured token is given, its hash replaces the stored one at every start and nothing is printed. That is for
  * automation and tests, where the token must be known in advance.
+ *
+ * <p>Instances sharing a database keep the hash there instead of the file: deleting that record issues a new token.
  */
 public final class BootstrapAdminToken {
 
     /** Prefix of every token, so secret scanners can recognise a leaked one. */
     public static final String PREFIX = "tp_";
+
+    /** Name of the shared token hash. */
+    static final String SHARED_HASH = "bootstrap-admin.sha256";
 
     private static final int TOKEN_BYTES = 32;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -50,13 +57,49 @@ public final class BootstrapAdminToken {
             return new BootstrapAdminToken(
                     Files.readString(file, StandardCharsets.UTF_8).strip());
         }
-        byte[] random = new byte[TOKEN_BYTES];
-        RANDOM.nextBytes(random);
-        String token = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+        String token = newToken();
         String hash = sha256(token);
         write(file, hash);
         out.println("taskplan: bootstrap admin token (shown once, only its hash is stored in " + file + "): " + token);
         return new BootstrapAdminToken(hash);
+    }
+
+    /**
+     * Loads or creates the bootstrap token of instances sharing a database. A configured token replaces the shared hash.
+     * Otherwise the shared hash is used; when there is none yet it is taken from a hash file left by an earlier start, or
+     * else from a new token, printed by the one instance that stored it.
+     *
+     * @param file hash file of an earlier start, read only
+     */
+    public static BootstrapAdminToken initialise(Path file, String configured, PrintStream out, SharedSecrets secrets)
+            throws IOException {
+        if (configured != null && !configured.isBlank()) {
+            String hash = sha256(configured);
+            secrets.put(SHARED_HASH, hash);
+            return new BootstrapAdminToken(hash);
+        }
+        Optional<String> stored = secrets.get(SHARED_HASH);
+        if (stored.isPresent()) {
+            return new BootstrapAdminToken(stored.get());
+        }
+        if (Files.exists(file)) {
+            String hash = Files.readString(file, StandardCharsets.UTF_8).strip();
+            return new BootstrapAdminToken(secrets.putIfAbsent(SHARED_HASH, hash));
+        }
+        String token = newToken();
+        String hash = sha256(token);
+        String kept = secrets.putIfAbsent(SHARED_HASH, hash);
+        if (kept.equals(hash)) {
+            out.println(
+                    "taskplan: bootstrap admin token (shown once, only its hash is stored in the database): " + token);
+        }
+        return new BootstrapAdminToken(kept);
+    }
+
+    private static String newToken() {
+        byte[] random = new byte[TOKEN_BYTES];
+        RANDOM.nextBytes(random);
+        return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(random);
     }
 
     /** Whether the presented token is the bootstrap token. Compares hashes in constant time. */

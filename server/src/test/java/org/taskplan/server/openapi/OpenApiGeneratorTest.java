@@ -69,6 +69,7 @@ class OpenApiGeneratorTest {
                         "deletePlan",
                         "getTaskContext",
                         "getGraph",
+                        "listEveryPlan",
                         "watchTypes",
                         "createMyItem",
                         "listMyItems",

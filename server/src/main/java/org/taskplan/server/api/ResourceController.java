@@ -49,6 +49,7 @@ import org.taskplan.server.core.ErrorCode;
 import org.taskplan.server.core.ExpiryReaper;
 import org.taskplan.server.core.IdGenerator;
 import org.taskplan.server.core.IdempotencyCache;
+import org.taskplan.server.core.IdempotencyRecords;
 import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.MergePatch;
@@ -126,7 +127,7 @@ public class ResourceController {
     private final TypeCatalog types;
     private final Plans plans;
     private final Clock clock;
-    private final IdempotencyCache idempotency;
+    private final IdempotencyRecords idempotency;
     private final AdmissionHookRegistry hooks;
     private final ApiKeys apiKeys;
     private final Authorizer authorizer;
@@ -138,7 +139,7 @@ public class ResourceController {
             TypeCatalog types,
             Plans plans,
             Clock clock,
-            IdempotencyCache idempotency,
+            IdempotencyRecords idempotency,
             AdmissionHookRegistry hooks,
             ApiKeys apiKeys,
             Authorizer authorizer,
@@ -179,8 +180,8 @@ public class ResourceController {
         String key = checkIdempotencyKey(idempotencyKey);
         String fingerprint = IdempotencyCache.fingerprint(plan, type, node.toString());
         // Held across check and create, so two concurrent requests with one key cannot both create.
-        synchronized (idempotency) {
-            Optional<IdempotencyCache.Entry> first = idempotency.find(actor(), key);
+        try (IdempotencyRecords.Reservation reservation = idempotency.reserve(actor(), key)) {
+            Optional<IdempotencyCache.Entry> first = reservation.first();
             if (first.isPresent()) {
                 if (!first.get().fingerprint().equals(fingerprint)) {
                     throw new IdempotencyMismatchException(key);
@@ -189,7 +190,7 @@ public class ResourceController {
                 return createdResponse(new Created(first.get().resource(), null));
             }
             Created created = createResource(plan, type, definition, node, false);
-            idempotency.record(actor(), key, fingerprint, created.resource());
+            reservation.record(fingerprint, created.resource());
             return createdResponse(created);
         }
     }
@@ -839,6 +840,7 @@ public class ResourceController {
                 plan,
                 type,
                 inherit,
+                false,
                 labelSelector,
                 fieldSelector,
                 sort,
@@ -862,13 +864,15 @@ public class ResourceController {
      * {@code textFields}: every whole word must occur (case-insensitively). With {@code include=comments} (task only) the
      * comment bodies of a task count too, so a task matches when the words occur across its text and its comments. The
      * response carries the list revision as {@code version}, which informers watch from
-     * ({@code watch=true} on the same path, see {@link WatchController}).
+     * ({@code watch=true} on the same path, see {@link WatchController}). With {@code subtree=true} the list, the
+     * comments it searches and its aggregation cover the plan and all its sub-plans instead of its ancestors.
      */
     @GetMapping
     public ResponseEntity<String> list(
             @PathVariable String plan,
             @PathVariable String type,
-            @RequestParam(name = "inherit", defaultValue = "true") boolean inherit,
+            @RequestParam(name = "inherit", required = false) Boolean inheritParam,
+            @RequestParam(name = "subtree", defaultValue = "false") boolean subtree,
             @RequestParam(name = "labelSelector", required = false) String labelSelector,
             @RequestParam(name = "fieldSelector", required = false) String fieldSelector,
             @RequestParam(name = "sort", required = false) String sort,
@@ -884,12 +888,14 @@ public class ResourceController {
             @RequestParam(name = "to", required = false) String to) {
         TypeDefinition definition = definitionFor(types, plan, type);
         authorizer.checkList(type, plan);
+        boolean inherit = inheritFor(inheritParam, subtree);
         if (aggregate != null) {
             return aggregated(
                     plan,
                     type,
                     definition,
                     inherit,
+                    subtree,
                     new AggregateParams(
                             labelSelector,
                             fieldSelector,
@@ -913,21 +919,35 @@ public class ResourceController {
         Selectors.FieldSelector fields = Selectors.FieldSelector.parse(fieldSelector);
         List<Selectors.SortKey> keys = Selectors.SortKey.parse(sort);
         checkDeclared(definition, fields, keys);
-        TextSearch text = textCondition(plan, type, definition, inherit, q, include);
-        ListResult page = plans.list(
-                new ListQuery(
-                        type,
-                        null,
-                        false,
-                        Selectors.LabelSelector.parse(labelSelector),
-                        fields,
-                        keys,
-                        limit,
-                        continueToken,
-                        text),
-                plan,
-                inherit);
+        TextSearch text = textCondition(plan, type, definition, inherit, subtree, q, include);
+        ListQuery query = new ListQuery(
+                type,
+                null,
+                false,
+                Selectors.LabelSelector.parse(labelSelector),
+                fields,
+                keys,
+                limit,
+                continueToken,
+                text);
+        ListResult page = select(query, plan, inherit, subtree);
         return pageResponse(page);
+    }
+
+    /** The objects of a list: of {@code plan} and all its sub-plans with {@code subtree}, else as inherited or not. */
+    private ListResult select(ListQuery query, String plan, boolean inherit, boolean subtree) {
+        return subtree ? plans.listSubtree(query, plan) : plans.list(query, plan, inherit);
+    }
+
+    /**
+     * The inherit flag of a list or watch. {@code subtree=true} selects the plan and all its sub-plans instead, so it is
+     * exclusive with {@code inherit=true}; without {@code inherit}, the default is true, or false with a subtree.
+     */
+    static boolean inheritFor(Boolean inherit, boolean subtree) {
+        if (subtree && Boolean.TRUE.equals(inherit)) {
+            throw new InvalidException("inherit and subtree are exclusive");
+        }
+        return inherit == null ? !subtree : inherit;
     }
 
     /**
@@ -957,7 +977,7 @@ public class ResourceController {
         return pageResponse(page);
     }
 
-    private static ResponseEntity<String> pageResponse(ListResult page) {
+    static ResponseEntity<String> pageResponse(ListResult page) {
         String items = page.items().stream()
                 .map(resource -> WebhookSubscriptions.redact(ApiKeys.redact(resource)))
                 .map(ResourceCodec::toJson)
@@ -990,7 +1010,12 @@ public class ResourceController {
      * count}]}. Paging parameters do not apply.
      */
     private ResponseEntity<String> aggregated(
-            String plan, String type, TypeDefinition definition, boolean inherit, AggregateParams params) {
+            String plan,
+            String type,
+            TypeDefinition definition,
+            boolean inherit,
+            boolean subtree,
+            AggregateParams params) {
         if (!"count".equals(params.aggregate())) {
             throw new InvalidException("aggregate must be count (the only aggregate in v1), got " + params.aggregate());
         }
@@ -1007,8 +1032,8 @@ public class ResourceController {
                 request.groupBy().stream()
                         .map(path -> new Selectors.SortKey(path, false))
                         .toList());
-        TextSearch text = textCondition(plan, type, definition, inherit, params.q(), params.include());
-        ListResult all = plans.list(
+        TextSearch text = textCondition(plan, type, definition, inherit, subtree, params.q(), params.include());
+        ListResult all = select(
                 new ListQuery(
                         type,
                         null,
@@ -1020,7 +1045,8 @@ public class ResourceController {
                         null,
                         text),
                 plan,
-                inherit);
+                inherit,
+                subtree);
         Aggregation.Result result = Aggregation.count(request, all.items());
         ObjectNode root = MAPPER.createObjectNode();
         root.put("version", all.revision());
@@ -1060,34 +1086,42 @@ public class ResourceController {
      * task with {@code include=comments}.
      */
     private TextSearch textCondition(
-            String plan, String type, TypeDefinition definition, boolean inherit, String q, String include) {
+            String plan,
+            String type,
+            TypeDefinition definition,
+            boolean inherit,
+            boolean subtree,
+            String q,
+            String include) {
         TextSearch text = TextSearch.parse(q, definition.textFields());
         if (include != null && !include.isBlank()) {
             if (!TaskShow.TASK.equals(type) || !"comments".equals(include.strip())) {
                 throw new InvalidException("include on a list accepts only 'comments', and only for type 'task'");
             }
             if (!text.isNone()) {
-                text = text.withRelatedTokens(commentTokens(plan, inherit));
+                text = text.withRelatedTokens(commentTokens(plan, inherit, subtree));
             }
         }
         return text;
     }
 
     /**
-     * The tokens of the comments visible from {@code plan}, grouped by the task they belong to, keyed {@code plan/task-id}
-     * (a comment matches only a task of its own plan). Used by {@code q} with {@code include=comments}.
+     * The tokens of the comments in the scope of the list (see {@link #select}), grouped by the task they belong to, keyed
+     * {@code plan/task-id} (a comment matches only a task of its own plan). Used by {@code q} with
+     * {@code include=comments}.
      */
-    private Map<String, Set<String>> commentTokens(String plan, boolean inherit) {
+    private Map<String, Set<String>> commentTokens(String plan, boolean inherit, boolean subtree) {
         authorizer.check(TaskShow.COMMENT, Verb.LIST);
         List<String> fields = types.get(TaskShow.COMMENT).textFields();
         Map<String, Set<String>> byTask = new HashMap<>();
         String token = null;
         do {
-            ListResult page = plans.list(
+            ListResult page = select(
                     new ListQuery(
                             TaskShow.COMMENT, null, false, null, null, ListQuery.DEFAULT_SORT, MAX_PAGE_SIZE, token),
                     plan,
-                    inherit);
+                    inherit,
+                    subtree);
             for (Resource comment : page.items()) {
                 String task = comment.body().path("task").asString("");
                 if (!task.isEmpty()) {

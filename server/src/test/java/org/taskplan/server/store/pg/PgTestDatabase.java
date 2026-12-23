@@ -59,7 +59,7 @@ final class PgTestDatabase {
     static void clean(HikariDataSource dataSource) {
         try (var connection = dataSource.getConnection();
                 var statement = connection.createStatement()) {
-            statement.execute("TRUNCATE resource, id_counter, event, audit");
+            statement.execute("TRUNCATE resource, id_counter, event, audit, idempotency_record, server_secret");
             statement.execute("UPDATE revision SET value = 0, compacted = 0 WHERE id = 1");
         } catch (SQLException e) {
             throw new IllegalStateException(e);

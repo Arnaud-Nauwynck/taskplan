@@ -221,6 +221,50 @@ class UpdateCommandTest {
         assertThat(seen).hasSize(1);
     }
 
+    private static final String VERSION_CONFLICT = "{\"status\":409,\"code\":\"version_conflict\"}";
+
+    @Test
+    void blockedByRereadsAndRecomputesAfterAVersionConflict() {
+        router = request -> {
+            boolean first = seen.size() <= 2;
+            if (request.method().equals("GET")) {
+                return new Reply(200, first ? task(9) : task(10, OTHER));
+            }
+            return first ? new Reply(409, VERSION_CONFLICT) : new Reply(200, task(11));
+        };
+
+        int code = run("update", ID, "--blocked-by", "2026-12-22:3");
+
+        assertThat(code).isZero();
+        assertThat(seen).extracting(Seen::method).containsExactly("GET", "PATCH", "GET", "PATCH");
+        Seen retry = seen.get(3);
+        assertThat(retry.headers()).containsEntry("if-match", "\"10\"");
+        assertThat(json(retry.body()).path("blockedBy").size()).isEqualTo(2);
+        assertThat(json(retry.body()).path("blockedBy").get(0).asString()).isEqualTo(OTHER);
+        assertThat(out.toString()).contains("\"version\":11").doesNotContain("version_conflict");
+    }
+
+    @Test
+    void blockedByRetriesAreBounded() {
+        router = request -> request.method().equals("GET") ? new Reply(200, task(9)) : new Reply(409, VERSION_CONFLICT);
+
+        int code = run("update", ID, "--blocked-by", OTHER, "--comment", "note");
+
+        assertThat(code).isEqualTo(ExitCodes.CONFLICT);
+        assertThat(seen).hasSize(2 * UpdateCommand.MAX_UPDATE_ATTEMPTS);
+        assertThat(seen).extracting(Seen::method).doesNotContain("POST");
+    }
+
+    @Test
+    void blockedByVersionConflictWithTheGivenIfMatchIsNotRetried() {
+        router = request -> request.method().equals("GET") ? new Reply(200, task(9)) : new Reply(409, VERSION_CONFLICT);
+
+        int code = run("update", ID, "--blocked-by", OTHER, "--if-match", "7");
+
+        assertThat(code).isEqualTo(ExitCodes.CONFLICT);
+        assertThat(seen).extracting(Seen::method).containsExactly("GET", "PATCH");
+    }
+
     @Test
     void commentOnlyPostsACommentAndPrintsIt() {
         router = request -> new Reply(201, "{\"id\":\"c1\",\"kind\":\"comment\"}");

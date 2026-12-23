@@ -38,13 +38,14 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>when {@code --blocked-by} or {@code --remove-blocked-by} is given: {@code GET} the task, to know its current
  *       {@code blockedBy} list and its {@code version};
  *   <li>when there are field changes: one {@code PATCH} with a merge-patch body. {@code --if-match} is sent as given;
- *       otherwise, when the task was read in step 1, its version is sent, so a concurrent change is not overwritten;
+ *       otherwise, when the task was read in step 1, its version is sent, so a concurrent change is not overwritten. A
+ *       {@code version_conflict} then repeats steps 1 and 2, a bounded number of times;
  *   <li>when there is {@code --comment} or {@code --context}: one {@code POST} to the {@code comment} type, with kind
  *       {@code comment} or {@code context}. It runs after the patch, and only if the patch succeeded.
  * </ol>
  *
- * <p>So a call carries at most one patch and one comment, and at most one extra {@code GET} for the blocked-by lists. Stdout
- * carries the updated task when fields changed (the comment is then created silently), or the new comment when only a
+ * <p>So a call applies at most one patch and one comment, with one extra {@code GET} per patch attempt for the blocked-by
+ * lists. Stdout carries the updated task when fields changed (the comment is then created silently), or the new comment when only a
  * comment was added. A failing call ends the command with its exit code; a 409 (for example from the holder check) is exit
  * code 3.
  *
@@ -63,6 +64,9 @@ public final class UpdateCommand implements Callable<Integer> {
     static final String COMMENT_TYPE = "comment";
 
     private static final String MERGE_PATCH = "application/merge-patch+json";
+
+    /** Attempts of a {@code blockedBy} edit without {@code --if-match} while other writers change the task. */
+    static final int MAX_UPDATE_ATTEMPTS = 10;
 
     @ParentCommand
     TaskplanCommand root;
@@ -148,28 +152,9 @@ public final class UpdateCommand implements Callable<Integer> {
             return ctx.emit(invalidInput(e.getMessage()));
         }
 
-        String version = ifMatch;
-        if (!addIds.isEmpty() || !removeIds.isEmpty()) {
-            ApiResult current = ctx.client().send("GET", path, null);
-            if (!isSuccess(current)) {
-                return ctx.emit(current);
-            }
-            JsonNode task = Json.mapper().readTree(current.body());
-            Set<String> ids = new LinkedHashSet<>();
-            task.path("blockedBy").forEach(node -> ids.add(node.asString()));
-            ids.addAll(addIds);
-            ids.removeAll(removeIds);
-            var array = patch.putArray("blockedBy");
-            ids.forEach(array::add);
-            if (version == null && task.path("version").isIntegralNumber()) {
-                version = task.path("version").asString();
-            }
-        }
-
         ApiResult result = null;
-        if (!patch.isEmpty()) {
-            Map<String, String> headers = version == null ? Map.of() : Map.of("If-Match", "\"" + version + "\"");
-            result = ctx.client().send("PATCH", path, Json.write(patch, false), MERGE_PATCH, headers);
+        if (!patch.isEmpty() || !addIds.isEmpty() || !removeIds.isEmpty()) {
+            result = patchTask(ctx, path, patch, addIds, removeIds);
             if (!isSuccess(result)) {
                 return ctx.emit(result);
             }
@@ -190,6 +175,43 @@ public final class UpdateCommand implements Callable<Integer> {
             }
         }
         return ctx.emit(result);
+    }
+
+    /**
+     * The PATCH of the field changes. A {@code blockedBy} edit reads the task first and, without {@code --if-match}, sends
+     * the version it read, so a concurrent change of the list is not overwritten. Other writers (such as the ready
+     * operator's labels) may bump that version before the PATCH arrives: the caller asked for no precondition, so the task
+     * is read and the list computed again, at most {@link #MAX_UPDATE_ATTEMPTS} times.
+     *
+     * @return the response of the PATCH, or of the GET when that fails
+     */
+    private ApiResult patchTask(Context ctx, String path, ObjectNode patch, List<String> add, List<String> remove) {
+        boolean editsBlockedBy = !add.isEmpty() || !remove.isEmpty();
+        for (int attempt = 1; ; attempt++) {
+            String version = ifMatch;
+            if (editsBlockedBy) {
+                ApiResult current = ctx.client().send("GET", path, null);
+                if (!isSuccess(current)) {
+                    return current;
+                }
+                JsonNode task = Json.mapper().readTree(current.body());
+                Set<String> ids = new LinkedHashSet<>();
+                task.path("blockedBy").forEach(node -> ids.add(node.asString()));
+                ids.addAll(add);
+                ids.removeAll(remove);
+                var array = patch.putArray("blockedBy");
+                ids.forEach(array::add);
+                if (version == null && task.path("version").isIntegralNumber()) {
+                    version = task.path("version").asString();
+                }
+            }
+            Map<String, String> headers = version == null ? Map.of() : Map.of("If-Match", "\"" + version + "\"");
+            ApiResult patched = ctx.client().send("PATCH", path, Json.write(patch, false), MERGE_PATCH, headers);
+            boolean outdatedRead = editsBlockedBy && ifMatch == null && isVersionConflict(patched);
+            if (!outdatedRead || attempt >= MAX_UPDATE_ATTEMPTS) {
+                return patched;
+            }
+        }
     }
 
     /** The text of {@code --comment} (where {@code -} reads stdin) or of {@code --context} (a file or stdin); null if none. */
@@ -278,6 +300,15 @@ public final class UpdateCommand implements Callable<Integer> {
             out.add(canonicalId(TYPE, id, today));
         }
         return out;
+    }
+
+    private static boolean isVersionConflict(ApiResult result) {
+        return result.status() == 409
+                && "version_conflict"
+                        .equals(Json.mapper()
+                                .readTree(result.body())
+                                .path("code")
+                                .asString(""));
     }
 
     private static boolean isSuccess(ApiResult result) {

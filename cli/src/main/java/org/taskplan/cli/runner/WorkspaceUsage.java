@@ -40,7 +40,7 @@ public final class WorkspaceUsage {
         ADMITTED,
         /** Not compatible for now (other runs, or the workspace is not yet idle): try again later. */
         WAIT,
-        /** The workspace is draining or broken and takes no new run. */
+        /** The workspace is draining, broken or being deleted and takes no new run. */
         UNAVAILABLE
     }
 
@@ -71,7 +71,7 @@ public final class WorkspaceUsage {
                 return Admission.ADMITTED;
             }
             String phase = String.valueOf(current.additionalProperties().get("phase"));
-            if (phase.equals("draining") || phase.equals("broken")) {
+            if (current.deletionTime() != null || phase.equals("draining") || phase.equals("broken")) {
                 return Admission.UNAVAILABLE;
             }
             // A writer keeps the phase busy, so an idle phase is required by readers and writers alike.

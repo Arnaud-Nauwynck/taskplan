@@ -151,6 +151,28 @@ class SchedulerOperatorTest {
         api.put("workspace", id, labels, workspaceBody(host, phase));
     }
 
+    /** Marks a workspace as deleted while its finalizer is still on it. */
+    private static void deleting(FakeApi api, String id) {
+        Resource ws = api.get("workspace", id);
+        api.store.put(
+                "workspace/root/" + id,
+                new Resource(
+                        ws.type(),
+                        ws.plan(),
+                        ws.id(),
+                        ws.version(),
+                        NOW,
+                        NOW,
+                        "u",
+                        "u",
+                        ws.labels(),
+                        null,
+                        ws.body(),
+                        List.of(),
+                        List.of("runner.taskplan/cleanup"),
+                        NOW));
+    }
+
     private static void task(FakeApi api, String id, int priority, Map<String, String> selector) {
         ObjectNode b = body().put("title", id)
                 .put("spec", "s")
@@ -164,6 +186,24 @@ class SchedulerOperatorTest {
 
     private static SchedulerOperator operator(FakeApi api) {
         return new SchedulerOperator(api, CLOCK, null, Duration.ofSeconds(5));
+    }
+
+    @Test
+    void neverBindsATaskToAWorkspaceBeingDeleted() {
+        FakeApi api = new FakeApi();
+        workspace(api, "ws-1", "h1", Map.of("pool", "web"), "idle");
+        deleting(api, "ws-1");
+        task(api, "t", 1, Map.of("pool", "web"));
+
+        assertThat(operator(api).runCycle()).isZero();
+        assertThat(api.get("task", "t").body().has("workspace")).isFalse();
+        assertThat(api.get("task", "t").labels())
+                .containsEntry(SchedulerRules.REASON_LABEL, Reason.NO_MATCHING_WORKSPACE.wire());
+
+        workspace(api, "ws-2", "h1", Map.of("pool", "web"), "idle");
+
+        assertThat(operator(api).runCycle()).isEqualTo(1);
+        assertThat(api.get("task", "t").body().path("workspace").asString()).isEqualTo("ws-2");
     }
 
     @Test

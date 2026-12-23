@@ -28,6 +28,7 @@ import type {
   OidcClient,
   Plan,
   PlanCreate,
+  ResourceList,
   Role,
   RoleBinding,
   RoleBindingCreate,
@@ -140,7 +141,7 @@ export class ApiService {
     return this.http.request<Plan>('GET', `${this.base}/plans/${encodeURIComponent(plan)}`);
   }
 
-  /** Delete an empty plan; returns its last state. */
+  /** Delete a plan; returns its last state. */
   deletePlan(plan: string, options: { cascade?: boolean } = {}): Observable<Plan> {
     return this.http.request<Plan>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}`, { params: queryParams({ cascade: options.cascade }) });
   }
@@ -175,19 +176,24 @@ export class ApiService {
     return this.http.request<Record<string, unknown>>('GET', `${this.base}/jwks.json`);
   }
 
+  /** List the resources of one type across every plan. */
+  listEveryPlan(type: string, options: { labelSelector?: string; fieldSelector?: string; limit?: number; continue?: string } = {}): Observable<ResourceList> {
+    return this.http.request<ResourceList>('GET', `${this.base}/resources/${encodeURIComponent(type)}`, { params: queryParams({ labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, limit: options.limit, continue: options.continue }) });
+  }
+
   /** URL for an EventSource: watch several types across every plan. */
   watchTypesUrl(types: string[], options: { labelSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
     return withQuery(`${this.base}/watch`, { types: types, labelSelector: options.labelSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** List or watch the resources of type admission-hook. */
-  listAdmissionHooks(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<AdmissionHookList> {
-    return this.http.request<AdmissionHookList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/admission-hook`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listAdmissionHooks(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<AdmissionHookList> {
+    return this.http.request<AdmissionHookList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/admission-hook`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type admission-hook. */
-  listAdmissionHooksWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/admission-hook`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listAdmissionHooksWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/admission-hook`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a admission-hook. */
@@ -216,13 +222,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type api-key. */
-  listApiKeys(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ApiKeyList> {
-    return this.http.request<ApiKeyList>('GET', `${this.base}/plans/root/api-key`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listApiKeys(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ApiKeyList> {
+    return this.http.request<ApiKeyList>('GET', `${this.base}/plans/root/api-key`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type api-key. */
-  listApiKeysWatchUrl(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/root/api-key`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listApiKeysWatchUrl(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/root/api-key`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a api-key. */
@@ -251,13 +257,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type artifact. */
-  listArtifacts(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ArtifactList> {
-    return this.http.request<ArtifactList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/artifact`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listArtifacts(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ArtifactList> {
+    return this.http.request<ArtifactList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/artifact`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type artifact. */
-  listArtifactsWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/artifact`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listArtifactsWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/artifact`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a artifact. */
@@ -286,13 +292,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type comment. */
-  listComments(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; q?: string; limit?: number; continue?: string } = {}): Observable<CommentList> {
-    return this.http.request<CommentList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/comment`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, q: options.q, limit: options.limit, continue: options.continue }) });
+  listComments(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; q?: string; limit?: number; continue?: string } = {}): Observable<CommentList> {
+    return this.http.request<CommentList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/comment`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, q: options.q, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type comment. */
-  listCommentsWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; q?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/comment`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, q: options.q, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listCommentsWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; q?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/comment`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, q: options.q, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a comment. */
@@ -321,13 +327,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type lease. */
-  listLeases(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<LeaseList> {
-    return this.http.request<LeaseList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/lease`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listLeases(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<LeaseList> {
+    return this.http.request<LeaseList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/lease`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type lease. */
-  listLeasesWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/lease`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listLeasesWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/lease`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a lease. */
@@ -356,13 +362,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type role. */
-  listRoles(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<RoleList> {
-    return this.http.request<RoleList>('GET', `${this.base}/plans/root/role`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listRoles(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<RoleList> {
+    return this.http.request<RoleList>('GET', `${this.base}/plans/root/role`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type role. */
-  listRolesWatchUrl(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/root/role`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listRolesWatchUrl(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/root/role`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a role. */
@@ -391,13 +397,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type role-binding. */
-  listRoleBindings(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<RoleBindingList> {
-    return this.http.request<RoleBindingList>('GET', `${this.base}/plans/root/role-binding`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listRoleBindings(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<RoleBindingList> {
+    return this.http.request<RoleBindingList>('GET', `${this.base}/plans/root/role-binding`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type role-binding. */
-  listRoleBindingsWatchUrl(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/root/role-binding`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listRoleBindingsWatchUrl(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/root/role-binding`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a role-binding. */
@@ -426,13 +432,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type service-account. */
-  listServiceAccounts(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ServiceAccountList> {
-    return this.http.request<ServiceAccountList>('GET', `${this.base}/plans/root/service-account`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listServiceAccounts(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ServiceAccountList> {
+    return this.http.request<ServiceAccountList>('GET', `${this.base}/plans/root/service-account`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type service-account. */
-  listServiceAccountsWatchUrl(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/root/service-account`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listServiceAccountsWatchUrl(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/root/service-account`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a service-account. */
@@ -461,13 +467,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type task. */
-  listTasks(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; q?: string; limit?: number; continue?: string } = {}): Observable<TaskList> {
-    return this.http.request<TaskList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/task`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, q: options.q, limit: options.limit, continue: options.continue }) });
+  listTasks(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; q?: string; limit?: number; continue?: string } = {}): Observable<TaskList> {
+    return this.http.request<TaskList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/task`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, q: options.q, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type task. */
-  listTasksWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; q?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/task`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, q: options.q, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listTasksWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; q?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/task`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, q: options.q, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a task. */
@@ -496,13 +502,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type taskrun. */
-  listTaskruns(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<TaskrunList> {
-    return this.http.request<TaskrunList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/taskrun`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listTaskruns(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<TaskrunList> {
+    return this.http.request<TaskrunList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/taskrun`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type taskrun. */
-  listTaskrunsWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/taskrun`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listTaskrunsWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/taskrun`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a taskrun. */
@@ -531,13 +537,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type type. */
-  listTypes(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<TypeList> {
-    return this.http.request<TypeList>('GET', `${this.base}/plans/root/type`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listTypes(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<TypeList> {
+    return this.http.request<TypeList>('GET', `${this.base}/plans/root/type`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type type. */
-  listTypesWatchUrl(options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/root/type`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listTypesWatchUrl(options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/root/type`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a type. */
@@ -566,13 +572,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type view. */
-  listViews(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ViewList> {
-    return this.http.request<ViewList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/view`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listViews(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ViewList> {
+    return this.http.request<ViewList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/view`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type view. */
-  listViewsWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/view`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listViewsWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/view`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a view. */
@@ -601,13 +607,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type webhook-subscription. */
-  listWebhookSubscriptions(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<WebhookSubscriptionList> {
-    return this.http.request<WebhookSubscriptionList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/webhook-subscription`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listWebhookSubscriptions(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<WebhookSubscriptionList> {
+    return this.http.request<WebhookSubscriptionList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/webhook-subscription`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type webhook-subscription. */
-  listWebhookSubscriptionsWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/webhook-subscription`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listWebhookSubscriptionsWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/webhook-subscription`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a webhook-subscription. */
@@ -636,13 +642,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type workspace. */
-  listWorkspaces(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<WorkspaceList> {
-    return this.http.request<WorkspaceList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/workspace`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listWorkspaces(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<WorkspaceList> {
+    return this.http.request<WorkspaceList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/workspace`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type workspace. */
-  listWorkspacesWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/workspace`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listWorkspacesWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/workspace`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a workspace. */
@@ -671,13 +677,13 @@ export class ApiService {
   }
 
   /** List or watch the resources of type workspace-pool. */
-  listWorkspacePools(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<WorkspacePoolList> {
-    return this.http.request<WorkspacePoolList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/workspace-pool`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  listWorkspacePools(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<WorkspacePoolList> {
+    return this.http.request<WorkspacePoolList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/workspace-pool`, { params: queryParams({ inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
   }
 
   /** URL for an EventSource: list or watch the resources of type workspace-pool. */
-  listWorkspacePoolsWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
-    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/workspace-pool`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  listWorkspacePoolsWatchUrl(plan: string, options: { inherit?: boolean; subtree?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/workspace-pool`, { watch: true, inherit: options.inherit, subtree: options.subtree, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
   }
 
   /** Create a workspace-pool. */

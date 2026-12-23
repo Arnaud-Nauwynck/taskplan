@@ -75,7 +75,8 @@ public final class GarbageCollector implements AutoCloseable {
         if (subscription != null) {
             return;
         }
-        subscription = store.watch(store.currentRevision(), this::onEvent);
+        // a lost event may have been a delete
+        subscription = store.watch(store.currentRevision(), this::onEvent, compacted -> requestSweep());
         long millis = Math.max(1, period.toMillis());
         executor.scheduleWithFixedDelay(this::requestSweep, 0, millis, TimeUnit.MILLISECONDS);
     }

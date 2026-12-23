@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.watch.WatchHub;
 
@@ -25,7 +26,12 @@ class MetricsConfiguration {
      */
     @Bean(destroyMethod = "close")
     ResourceStore.Subscription resourceMetricsSubscription(ResourceStore store, TaskplanMetrics metrics) {
-        return store.watch(store.currentRevision(), new ResourceMetrics(metrics));
+        ResourceMetrics resources = new ResourceMetrics(metrics);
+        return store.watch(
+                store.currentRevision(),
+                resources,
+                compacted -> resources.recountWorkspaces(
+                        store.list(ListQuery.all("workspace")).items()));
     }
 
     /** The watch gauges: open watch streams and the latest revision. */

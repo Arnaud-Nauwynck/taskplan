@@ -112,8 +112,8 @@ class ReadyLabelOperatorTopLevelPlanTest {
 
         // completing the first task readies the second one, through the top-level plan's edge
         client.patch(new ResourceKey(DagIndex.TASK_TYPE, plan, first), statusPatch("completed"), null);
-        awaitUntil(() -> "true".equals(readyLabel(second)));
-        assertThat(readyLabel(first)).isNotEqualTo("true");
+        // the label of the completed task is cleared by its own reconcile, which may run after the dependant's
+        awaitUntil(() -> "true".equals(readyLabel(second)) && !"true".equals(readyLabel(first)));
     }
 
     private String createTask(String title, String status, String... blockedBy) {

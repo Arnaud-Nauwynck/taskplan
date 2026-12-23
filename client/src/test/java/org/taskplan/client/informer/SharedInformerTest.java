@@ -2,12 +2,14 @@ package org.taskplan.client.informer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,18 +29,22 @@ class SharedInformerTest {
             new SharedInformer.Settings(Duration.ofMillis(50), null, Duration.ofMillis(5), Duration.ofMillis(50));
 
     private FakeTaskplanServer server;
+    private HttpClient http;
     private HttpApiClient client;
     private final List<SharedInformer<Resource>> informers = new ArrayList<>();
 
     @BeforeEach
     void setUp() throws Exception {
         server = new FakeTaskplanServer();
-        client = HttpApiClient.builder(server.url()).build();
+        http = HttpClient.newHttpClient();
+        client = HttpApiClient.builder(server.url()).httpClient(http).build();
     }
 
     @AfterEach
     void tearDown() {
         informers.forEach(SharedInformer::close);
+        // Not client.close() alone: it waits for every open response, so a leaked watch would hang the build.
+        http.shutdownNow();
         client.close();
         server.close();
     }
@@ -171,6 +177,25 @@ class SharedInformerTest {
         awaitTrue(() -> server.openWatches() == 0);
         assertThat(seen).hasSize(calls);
         informer.close(); // harmless the second time
+    }
+
+    /** An interrupt that arrives while the watch is being opened must not leave its response stream open. */
+    @Test
+    void closingAtAnyMomentLeavesNoWatchOpen() {
+        server.put(PLAN, TYPE, "a", "one");
+        Random random = new Random(7);
+        for (int i = 0; i < 100; i++) {
+            SharedInformer<Resource> informer = informer(new SharedInformer.EventHandler<>() {});
+            informer.start();
+            if (random.nextBoolean()) {
+                awaitTrue(informer::hasSynced);
+            }
+            LockSupport.parkNanos(random.nextInt(4_000_000));
+
+            informer.close();
+
+            awaitTrue(() -> server.openWatches() == 0);
+        }
     }
 
     private static boolean sameAsStore(SharedInformer<Resource> informer, Map<String, ObjectNode> expected) {

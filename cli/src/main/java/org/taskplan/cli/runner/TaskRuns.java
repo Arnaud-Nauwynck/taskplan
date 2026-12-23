@@ -58,6 +58,10 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Output is uploaded as {@code log} artifacts of the taskrun while the command runs ({@link OutputChunks}), and kept in
  * {@code <root>/runs/<taskrun-id>.log} on the runner's host; the taskrun's {@code outputRef} is the first chunk.
  *
+ * <p>The taskrun carries the finalizer {@code runner.taskplan/cleanup} while it runs. Deleting it, or its workspace,
+ * cancels the run and requeues the task; the finalizer of a deleted taskrun stays until {@link Runner} has cleaned the
+ * workspace.
+ *
  * <p>Called from the reconcile thread of one workspace only.
  */
 final class TaskRuns {
@@ -168,7 +172,7 @@ final class TaskRuns {
             return;
         }
         Resource current = api.get(config.plan(), Runner.WORKSPACE, workspace);
-        if (!"idle".equals(text(current, PHASE))) {
+        if (current.deletionTime() != null || !"idle".equals(text(current, PHASE))) {
             return;
         }
         List<Resource> candidates = pullCandidates(labelsOf(current));
@@ -184,7 +188,8 @@ final class TaskRuns {
 
     private boolean isIdle(String workspace) {
         Resource current = api.get(config.plan(), Runner.WORKSPACE, workspace);
-        return "idle".equals(current.additionalProperties().get(PHASE));
+        return current.deletionTime() == null
+                && "idle".equals(current.additionalProperties().get(PHASE));
     }
 
     /** The tasks bound to the workspace that wait to start, lowest priority number first, then the oldest. */
@@ -314,6 +319,7 @@ final class TaskRuns {
             // One trace per taskrun: its id is stored on the taskrun and handed to the executors as TRACEPARENT.
             TraceContext trace = TraceContext.newRoot(exporter != null);
             body.put("traceId", trace.traceId());
+            body.putArray("finalizers").add(CleanupFinalizer.NAME);
             Resource run = api.create(config.plan(), Runner.TASKRUN, body);
             runId = run.id();
             Admission admission = new WorkspaceUsage(api, config.plan()).tryAdmit(workspace, runId, Access.READ_WRITE);
@@ -377,10 +383,15 @@ final class TaskRuns {
                     artifactId -> setOutputRef(config.plan(), runId, artifactId),
                     Files.newOutputStream(output))) {
                 supervision = supervise(
-                        shell.start(text(task, SPEC), dir, context, timeout, sink), taskPlan, taskId, runId, sink);
+                        shell.start(text(task, SPEC), dir, context, timeout, sink),
+                        taskPlan,
+                        taskId,
+                        runId,
+                        workspace,
+                        sink);
             }
         } catch (UncheckedIOException | java.io.IOException e) {
-            supervision = new Supervision(null, false, false, false, false, messageOf(e));
+            supervision = new Supervision(null, false, false, false, false, false, messageOf(e));
         }
         if (supervision.interrupted()) {
             Thread.currentThread().interrupt();
@@ -424,7 +435,22 @@ final class TaskRuns {
 
     /** What happened to a run while it was watched. */
     private record Supervision(
-            Result result, boolean canceled, boolean stopped, boolean leaseLost, boolean interrupted, String error) {}
+            Result result,
+            boolean canceled,
+            boolean deleted,
+            boolean stopped,
+            boolean leaseLost,
+            boolean interrupted,
+            String error) {}
+
+    /** Why a running command must be stopped, as read from the server. */
+    private enum Cancellation {
+        NONE,
+        /** The task or its taskrun is set to {@code canceled}. */
+        CANCELED,
+        /** The taskrun or its workspace is being deleted: the run stops, the task is offered again. */
+        DELETED
+    }
 
     /** Writes the id of the first output chunk to the taskrun's {@code outputRef}; a failure is logged, the run goes on. */
     private void setOutputRef(String taskrunPlan, String runId, String artifactId) {
@@ -440,10 +466,15 @@ final class TaskRuns {
     /**
      * Waits for the command. Every {@link #PUBLISH_PERIOD} the partial output chunk is published, so that a live tail follows
      * the run. Every TTL/3 the task lease is renewed and a cancellation is checked. The command is killed when the task or the
-     * taskrun is canceled, the lease is lost, or the runner stops.
+     * taskrun is canceled, the taskrun or the workspace is deleted, the lease is lost, or the runner stops.
      */
     private Supervision supervise(
-            ShellExecutor.Execution execution, String taskPlan, String taskId, String runId, OutputChunks output) {
+            ShellExecutor.Execution execution,
+            String taskPlan,
+            String taskId,
+            String runId,
+            String workspace,
+            OutputChunks output) {
         CompletableFuture<Result> done = new CompletableFuture<>();
         Thread.ofVirtual().name("run-await").start(() -> {
             try {
@@ -456,6 +487,7 @@ final class TaskRuns {
             }
         });
         boolean canceled = false;
+        boolean deleted = false;
         boolean stopped = false;
         boolean leaseLost = false;
         boolean interrupted = false;
@@ -486,10 +518,14 @@ final class TaskRuns {
                 if (!renewLease(taskPlan, taskId)) {
                     leaseLost = true;
                     execution.cancel();
-                } else if (!canceled && isCanceled(taskPlan, taskId, runId)) {
-                    canceled = true;
-                    log.info("taskrun.cancel", "taskrun", runId, "task", taskId);
-                    execution.cancel();
+                } else if (!canceled && !deleted) {
+                    Cancellation cancellation = cancellation(taskPlan, taskId, runId, workspace);
+                    if (cancellation != Cancellation.NONE) {
+                        canceled = cancellation == Cancellation.CANCELED;
+                        deleted = cancellation == Cancellation.DELETED;
+                        log.info("taskrun.cancel", "taskrun", runId, "task", taskId);
+                        execution.cancel();
+                    }
                 }
             } catch (InterruptedException e) {
                 // The runner's thread is interrupted on shutdown: the run is killed, and waited for.
@@ -500,7 +536,7 @@ final class TaskRuns {
                 error = messageOf(e.getCause());
             }
         }
-        return new Supervision(result, canceled, stopped, leaseLost, interrupted, error);
+        return new Supervision(result, canceled, deleted, stopped, leaseLost, interrupted, error);
     }
 
     /** Writes the outcome of a run to the taskrun, the task, the lease and the usage. */
@@ -522,7 +558,7 @@ final class TaskRuns {
         if (result == null) {
             phase = FAILED;
             reason = "error";
-        } else if (supervision.canceled() || supervision.stopped()) {
+        } else if (supervision.canceled() || supervision.deleted() || supervision.stopped()) {
             phase = CANCELED;
             reason = "canceled";
         } else if (supervision.leaseLost()) {
@@ -565,6 +601,7 @@ final class TaskRuns {
         releaseUsage(workspace, runId);
     }
 
+    /** Writes the end of a taskrun and drops its cleanup finalizer, unless it is being deleted. */
     private void finishTaskrun(String runId, String phase, String reason, Integer exitCode, Instant end) {
         ObjectNode patch = Json.mapper().createObjectNode();
         patch.put(PHASE, phase);
@@ -575,7 +612,28 @@ final class TaskRuns {
         if (reason != null) {
             patch.put("reason", reason);
         }
-        api.patch(config.plan(), Runner.TASKRUN, runId, patch, null);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                Resource current = api.get(config.plan(), Runner.TASKRUN, runId);
+                Long expected = null;
+                if (current.deletionTime() == null && CleanupFinalizer.isOn(current)) {
+                    patch.set("finalizers", CleanupFinalizer.without(current));
+                    expected = current.version();
+                } else {
+                    patch.remove("finalizers");
+                }
+                api.patch(config.plan(), Runner.TASKRUN, runId, patch, expected);
+                return;
+            } catch (ApiException e) {
+                if (e.status() == 404) {
+                    // Removed by force: there is nothing left to report to.
+                    return;
+                }
+                if (e.status() != 409 || attempt >= WorkspaceUsage.MAX_ATTEMPTS) {
+                    throw e;
+                }
+            }
+        }
     }
 
     private void completeTask(String taskPlan, String taskId, String tail, List<String> files) {
@@ -636,16 +694,24 @@ final class TaskRuns {
         }
     }
 
-    /** Whether the task is set to {@code canceled}, or its taskrun to {@code canceled}. */
-    private boolean isCanceled(String taskPlan, String taskId, String runId) {
+    private Cancellation cancellation(String taskPlan, String taskId, String runId, String workspace) {
         try {
             if (CANCELED.equals(text(api.get(taskPlan, Runner.TASK, taskId), STATUS))) {
-                return true;
+                return Cancellation.CANCELED;
             }
-            return CANCELED.equals(text(api.get(config.plan(), Runner.TASKRUN, runId), PHASE));
+            Resource run = api.get(config.plan(), Runner.TASKRUN, runId);
+            if (run.deletionTime() != null
+                    || api.get(config.plan(), Runner.WORKSPACE, workspace).deletionTime() != null) {
+                return Cancellation.DELETED;
+            }
+            return CANCELED.equals(text(run, PHASE)) ? Cancellation.CANCELED : Cancellation.NONE;
         } catch (ApiException e) {
+            // Gone altogether, as after a forced removal.
+            if (e.status() == 404) {
+                return Cancellation.DELETED;
+            }
             log.warn("cancel.check.failed", "task", taskId, "status", e.status(), "message", e.getMessage());
-            return false;
+            return Cancellation.NONE;
         }
     }
 

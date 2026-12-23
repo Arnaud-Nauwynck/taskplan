@@ -152,6 +152,31 @@ class WatchHubTest {
     }
 
     @Test
+    void lostEventsCloseTheWatchesThatNeededThem() throws Exception {
+        WatchHub hub = hub(WatchHub.DEFAULT_RING_CAPACITY);
+        WatchSubscription behind = hub.subscribe(0, WatchFilter.ofType("task"), 100);
+        for (int i = 1; i <= 3; i++) {
+            create("task", "t" + i);
+        }
+        WatchSubscription current = hub.subscribe(3, WatchFilter.ofType("task"), 100);
+        store.compact(3);
+
+        hub.onGone(3);
+
+        WatchItem closed = behind.next(Duration.ofSeconds(1));
+        assertThat(closed).isInstanceOf(WatchItem.Closed.class);
+        assertThatThrownBy(() -> hub.requireResumable(((WatchItem.Closed) closed).resumeFrom()))
+                .isInstanceOf(GoneException.class);
+        assertThatThrownBy(() -> hub.subscribe(2, WatchFilter.ofType("task"), 100))
+                .isInstanceOf(GoneException.class);
+        assertThat(current.isClosed()).isFalse();
+        create("task", "t4");
+        assertThat(change(current.next(Duration.ofSeconds(1))).event().version())
+                .isEqualTo(4);
+        current.close();
+    }
+
+    @Test
     void overflowClosesOnlyTheSlowWatch() throws Exception {
         WatchHub hub = hub(WatchHub.DEFAULT_RING_CAPACITY);
         WatchSubscription slow = hub.subscribe(0, WatchFilter.ofType("task"), 2);

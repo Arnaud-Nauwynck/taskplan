@@ -64,6 +64,18 @@ class PlanVisibilityTest extends HttpApiTest {
     }
 
     @Test
+    void subtreeListsOwnAndSubPlanObjectsAndIsExclusiveWithInherit() throws IOException, InterruptedException {
+        // from vis: its own object and those of every sub-plan (vis.b, vis.b.c and vis.d)
+        assertThat(listedSubtreeIds("vis")).containsExactlyInAnyOrder("n-root", "n-b", "n-bc", "n-d");
+        // from vis.b: itself and vis.b.c, neither the ancestor nor the sibling
+        assertThat(listedSubtreeIds("vis.b")).containsExactlyInAnyOrder("n-b", "n-bc");
+
+        HttpResponse<String> both = send("GET", "/api/v1/plans/vis/note?subtree=true&inherit=true", null, null, null);
+        assertThat(both.statusCode()).isEqualTo(400);
+        assertThat(problemCode(both)).isEqualTo("invalid");
+    }
+
+    @Test
     void writesToMissingPlanAreNotFound() throws IOException, InterruptedException {
         HttpResponse<String> create = send("POST", "/api/v1/plans/vis.nope/note", JSON_TYPE, null, "{\"id\":\"n-x\"}");
         assertThat(create.statusCode()).isEqualTo(404);
@@ -153,6 +165,15 @@ class PlanVisibilityTest extends HttpApiTest {
         assertThat(problemCode(response)).isEqualTo("inherited_object");
         assertThat(JSON.readTree(response.body()).get("owningPlan").stringValue())
                 .isEqualTo(owner);
+    }
+
+    private Set<String> listedSubtreeIds(String plan) throws IOException, InterruptedException {
+        HttpResponse<String> response = send("GET", "/api/v1/plans/" + plan + "/note?subtree=true", null, null, null);
+        assertThat(response.statusCode()).isEqualTo(200);
+        JsonNode items = JSON.readTree(response.body()).get("items");
+        return StreamSupport.stream(items.spliterator(), false)
+                .map(item -> item.get("id").stringValue())
+                .collect(Collectors.toSet());
     }
 
     private Set<String> listedIds(String plan, boolean inherit) throws IOException, InterruptedException {

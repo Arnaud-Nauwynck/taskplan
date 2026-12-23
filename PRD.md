@@ -322,6 +322,7 @@ Every CRUD call on any resource is persisted and then published as a change even
 - Event = `{event: ADDED|MODIFIED|DELETED, type, plan, id, version, object}`; `object` = full document after the change (last state for DELETED).
 - A global, monotonic `version` (like the etcd revision) orders all events and doubles as the resource’s optimistic-concurrency token.
 - Watch endpoint: `GET /plans/{plan}/{type}?watch=true&labelSelector=&sinceVersion=N`, plus a cross-plan `GET /watch?types=` for operators; streamed as NDJSON or SSE.
+- Cross-plan list: `GET /resources/{type}?labelSelector=&fieldSelector=&limit=&continue=` returns one page of the type's objects in every plan, with the list `version` to watch from with `/watch?types=`. It needs the `list` verb on the type; a token pinned to a plan, task or pool is refused (403). No sort, `q` or aggregation; plans are listed by `GET /plans`. It has its own path segment so that a type name never collides with a fixed endpoint.
 - Retention window with compaction applies to the watch stream only; a watch from a compacted version returns 410 Gone. The audit log is not affected by it.
 - Delivery is at-least-once; order is by `version` across the merged stream (see Watch semantics below).
 
@@ -524,6 +525,7 @@ Decided (taskplan-hde.34): the generic `list` verb (`GET /plans/{plan}/{type}`, 
 | `q` | Full-text search over the type's `textFields` (see Full-text search) |
 | `include` | `comments`: for `task`, also match `q` against the bodies of the task's comments (see Full-text search) |
 | `inherit` | `true` (default) or `false`: plan inheritance, as in the plan decision (`?inherit=false` lists the addressed plan's own objects only) |
+| `subtree` | `true` or `false` (default): the addressed plan and all its sub-plans instead of its ancestors; exclusive with `inherit=true`. `q`, `include=comments` (comments of the same subtree) and `aggregate` cover the same scope |
 | `aggregate`, `groupBy`, `bucket`, `timeField` | Aggregation over the same filter, for dashboards (see Aggregation); a request with `aggregate` returns buckets, not items |
 
 **Label selector grammar** (Kubernetes syntax, applied to `labels`). A selector is a comma-separated list of requirements, combined with AND:

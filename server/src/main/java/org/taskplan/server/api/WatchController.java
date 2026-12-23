@@ -109,13 +109,15 @@ public class WatchController {
 
     /**
      * Watches {@code type} as seen from {@code plan}: its own objects, and its ancestors' unless {@code inherit} is false.
-     * The selectors are those of a list.
+     * With {@code subtree=true} it watches the plan's objects and those of all its sub-plans instead (exclusive with
+     * {@code inherit=true}). The selectors are those of a list.
      */
     @GetMapping(value = "/api/v1/plans/{plan}/{type}", params = "watch=true")
     public void watchPlan(
             @PathVariable String plan,
             @PathVariable String type,
-            @RequestParam(name = "inherit", defaultValue = "true") boolean inherit,
+            @RequestParam(name = "inherit", required = false) Boolean inheritParam,
+            @RequestParam(name = "subtree", defaultValue = "false") boolean subtree,
             @RequestParam(name = "labelSelector", required = false) String labelSelector,
             @RequestParam(name = "fieldSelector", required = false) String fieldSelector,
             @RequestParam(name = "sinceVersion", required = false) Long sinceVersion,
@@ -124,6 +126,7 @@ public class WatchController {
             @RequestHeader(name = LAST_EVENT_ID, required = false) String lastEventId,
             @RequestHeader(name = HttpHeaders.ACCEPT, defaultValue = MediaType.ALL_VALUE) String accept,
             HttpServletResponse response) {
+        boolean inherit = ResourceController.inheritFor(inheritParam, subtree);
         TypeDefinition definition = ResourceController.definitionFor(types, plan, type);
         authorizer.check(type, Verb.WATCH);
         Selectors.FieldSelector fields = Selectors.FieldSelector.parse(fieldSelector);
@@ -131,8 +134,8 @@ public class WatchController {
         plans.requireExists(plan);
         WatchFilter filter = new WatchFilter(
                 type,
-                inherit ? WatchFilter.inheritedScope(plan) : Set.of(plan),
-                false,
+                subtree || !inherit ? Set.of(plan) : WatchFilter.inheritedScope(plan),
+                subtree,
                 Selectors.LabelSelector.parse(labelSelector),
                 fields,
                 accessFilter());

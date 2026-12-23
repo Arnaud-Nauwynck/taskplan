@@ -1,6 +1,7 @@
 package org.taskplan.client.http;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -12,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import org.taskplan.client.Json;
 import org.taskplan.client.api.ApiClient;
 import org.taskplan.client.api.ApiClient.ApiWatch;
@@ -200,8 +203,7 @@ public final class HttpApiClient implements ApiClient, AutoCloseable {
         }
         HttpRequest.Builder request = request(path).header("Accept", NDJSON).GET();
         try {
-            HttpResponse<java.io.InputStream> response =
-                    http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> response = openStream(request.build());
             int status = response.statusCode();
             if (status >= 200 && status < 300) {
                 return HttpApiWatch.start(response.body());
@@ -213,6 +215,37 @@ public final class HttpApiClient implements ApiClient, AutoCloseable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new UncheckedIOException(new InterruptedIOException("interrupted"));
+        }
+    }
+
+    /**
+     * Sends a request whose response body is a stream. An interrupted {@link HttpClient#send}, or a cancelled future, can
+     * drop a response that is arriving, with its stream still open: the connection stays, and {@link #close()} waits for it
+     * forever. So an interrupt does not cancel the exchange; the stream is closed when the response arrives, which the
+     * request timeout bounds.
+     */
+    private HttpResponse<InputStream> openStream(HttpRequest request) throws IOException, InterruptedException {
+        if (Thread.interrupted()) {
+            throw new InterruptedException();
+        }
+        CompletableFuture<HttpResponse<InputStream>> pending =
+                http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        try {
+            return pending.get();
+        } catch (InterruptedException e) {
+            pending.thenAccept(late -> {
+                try {
+                    late.body().close();
+                } catch (IOException closing) {
+                    // the stream is already broken: nothing left to release
+                }
+            });
+            throw e;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof IOException cause) {
+                throw cause;
+            }
+            throw new IOException(e.getCause());
         }
     }
 

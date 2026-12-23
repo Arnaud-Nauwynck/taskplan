@@ -134,7 +134,10 @@ class WatchApiTest extends HttpApiTest {
         try (Stream stream = open(items(plan) + "?watch=true", null)) {
             assertThat(stream.contentType()).startsWith(NDJSON);
             long added = create(plan, "w-item", plan + "-a", ",\"status\":\"open\"");
-            send("PATCH", items(plan) + "/" + plan + "-a", PATCH_TYPE, null, "{\"status\":\"done\"}");
+            HttpResponse<String> patched =
+                    send("PATCH", items(plan) + "/" + plan + "-a", PATCH_TYPE, null, "{\"status\":\"done\"}");
+            assertThat(patched.statusCode()).as(patched.body()).isEqualTo(200);
+            long modified = JSON.readTree(patched.body()).get("version").longValue();
             send("DELETE", items(plan) + "/" + plan + "-a", null, null, null);
 
             JsonNode first = stream.change();
@@ -144,9 +147,11 @@ class WatchApiTest extends HttpApiTest {
             JsonNode second = stream.change();
             assertThat(second.get("event").stringValue()).isEqualTo("MODIFIED");
             assertThat(second.get("object").get("status").stringValue()).isEqualTo("done");
+            assertThat(second.get("version").longValue()).isEqualTo(modified).isGreaterThan(added);
             JsonNode third = stream.change();
             assertThat(third.get("event").stringValue()).isEqualTo("DELETED");
-            assertThat(third.get("version").longValue()).isEqualTo(added + 2);
+            // Revisions are store-wide and the built-in operators write too, so they are ordered but not consecutive.
+            assertThat(third.get("version").longValue()).isGreaterThan(modified);
         }
     }
 
@@ -168,7 +173,7 @@ class WatchApiTest extends HttpApiTest {
                 assertThat(id(stream.change())).isEqualTo(plan + "-" + i);
             }
             long unrelated = create(plan, "w-other", plan + "-x", "");
-            assertThat(unrelated).isEqualTo(last + 1);
+            assertThat(unrelated).isGreaterThan(last);
             JsonNode bookmark = JSON.readTree(stream.lines().readLine());
             while (bookmark.get("version").longValue() < unrelated) {
                 bookmark = JSON.readTree(stream.lines().readLine());
@@ -253,9 +258,12 @@ class WatchApiTest extends HttpApiTest {
             assertThat(id(initial)).isEqualTo(plan + "-a");
             JsonNode bookmark = JSON.readTree(stream.lines().readLine());
             assertThat(bookmark.get("event").stringValue()).isEqualTo("BOOKMARK");
-            assertThat(bookmark.get("version").longValue()).isEqualTo(listed);
+            // At least the revision before the watch: a built-in operator may have written in between.
+            long from = bookmark.get("version").longValue();
+            assertThat(from).isGreaterThanOrEqualTo(listed);
 
             long live = create(plan, "w-item", plan + "-c", ",\"status\":\"open\"");
+            assertThat(live).isGreaterThan(from);
             JsonNode event = stream.change();
             assertThat(id(event)).isEqualTo(plan + "-c");
             assertThat(event.get("version").longValue()).isEqualTo(live);

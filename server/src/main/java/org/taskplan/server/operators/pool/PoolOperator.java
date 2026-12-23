@@ -56,6 +56,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       no workspace can take yet.
  * </ul>
  *
+ * <p>A workspace being deleted (it has a {@code deletionTime}, and stays until its finalizers are removed) is no longer part
+ * of its pool: it counts neither toward {@code min} and {@code max} nor as idle, and it is not patched or deleted again. Its
+ * id stays taken until it is gone.
+ *
  * <p>A new workspace goes on a host that matches {@code hostSelector}. A host is advertised by the workspaces its runner
  * registered: its labels are the labels of those workspaces, and the selector key {@code host} matches its name. Hosts are
  * chosen by the fewest workspaces of the pool, then by name. A new workspace takes the id {@code <host>/<pool>/slot-<n>}, the
@@ -182,6 +186,7 @@ public final class PoolOperator implements AutoCloseable {
         }
         String plan = pool.plan();
         List<Resource> mine = workspaces.stream()
+                .filter(ws -> !ws.isDeleting())
                 .filter(ws ->
                         plan.equals(ws.plan()) && pool.id().equals(ws.labels().get(POOL_LABEL)))
                 .toList();
@@ -394,8 +399,10 @@ public final class PoolOperator implements AutoCloseable {
         return demand;
     }
 
+    /** A task without a status is open. */
     private static boolean isOpen(Resource task) {
-        return OPEN.contains(text(task.body(), "status"));
+        String status = text(task.body(), "status");
+        return status == null || OPEN.contains(status);
     }
 
     /** A workspace is in use by a run, or bound by an open task: it must not be deleted. */

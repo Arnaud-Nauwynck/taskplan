@@ -1,0 +1,139 @@
+# taskplan chart values. See deploy/helm/README.md for the install procedure.
+
+nameOverride: ""
+fullnameOverride: ""
+imagePullSecrets: []
+
+server:
+  image:
+    # Built by `make image`; push it to your registry and set the full name here.
+    repository: taskplan-server
+    # Defaults to the chart appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Unset (null): 1 with the file backend, 2 with postgresql. The file backend allows only 1.
+  replicas: null
+  # IANA zone whose current date is the day part of new ids.
+  idsTimezone: UTC
+  # Additional environment variables (any taskplan.* property in its environment form) and envFrom sources.
+  extraEnv: []
+  extraEnvFrom: []
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  terminationGracePeriodSeconds: 30
+
+storage:
+  # file: one replica, data on a ReadWriteOnce volume. postgresql: several replicas share one database.
+  backend: file
+  # Volume of the file backend (ignored with postgresql, whose replicas use an emptyDir).
+  persistence:
+    # false: emptyDir, all data is lost with the pod. For smoke tests only.
+    enabled: true
+    existingClaim: ""
+    storageClassName: ""
+    size: 10Gi
+    # Keep the claim the chart created on `helm uninstall`.
+    keepOnUninstall: true
+  postgresql:
+    # e.g. jdbc:postgresql://myserver.postgres.database.azure.com:5432/taskplan?sslmode=require
+    url: ""
+    username: ""
+    # Either an existing Secret holding the password, or `password` (stored in a Secret created by the chart).
+    existingSecret: ""
+    passwordKey: password
+    password: ""
+
+# Server secrets. All replicas must use the same pepper and signing keys, so the three are required with postgresql.
+# With the file backend they are optional: the server generates what is missing and keeps it on its volume.
+secrets:
+  # Existing Secret with the keys api-key-pepper, token-signing-keys.jwks and bootstrap-token. Preferred.
+  existingSecret: ""
+  # Or inline values, stored in a Secret created by the chart (they also end up in the Helm release record).
+  # Hex string, e.g. `openssl rand -hex 32`. Changing it invalidates every API key.
+  apiKeyPepper: ""
+  # JWKS with the private RSA keys that sign scoped tokens (the server's security/token-signing-keys.jwks file).
+  tokenSigningKeys: ""
+  # Bootstrap admin token, e.g. tp_ followed by random characters.
+  bootstrapToken: ""
+
+# OpenID Connect for human users. Enabled when issuerUri is set; audience is then required.
+oidc:
+  issuerUri: ""
+  audience: ""
+  clientId: ""
+  groupsClaim: groups
+  usernameClaim: preferred_username
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  # Watch streams are long-lived and must not be buffered. These annotations are for ingress-nginx.
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    # Artifacts may be large (server default cap 64 MiB).
+    nginx.ingress.kubernetes.io/proxy-body-size: 96m
+  host: taskplan.example.com
+  tls:
+    enabled: false
+    secretName: ""
+
+# Prometheus Operator ServiceMonitor for /actuator/prometheus, which requires a bearer token.
+serviceMonitor:
+  enabled: false
+  labels: {}
+  interval: 30s
+  # Secret holding an API key (a service account without any role is enough).
+  tokenSecret:
+    name: ""
+    key: token
+
+# Workspace runners: one StatefulSet per entry of `pools`, one pod per host group, one volume per pod that keeps the git
+# mirror and the slots across restarts.
+runner:
+  image:
+    # Built by `make image-runner`. Extend it with the tools your tasks and agents need.
+    repository: taskplan-runner
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Server URL used by runners and their task runs. Defaults to the in-cluster Service.
+  serverUrl: ""
+  # Secret holding the API key of a service account bound to the role `runner`. A pool may override it.
+  tokenSecret:
+    name: ""
+    key: token
+  # Each entry:
+  #   - name: java              # required, unique: part of the StatefulSet name
+  #     pool: java              # required: workspace-pool id
+  #     plan: demo              # required: plan of the pool
+  #     replicas: 1             # pods (host groups)
+  #     slots: 2                # workspaces per pod (1-64)
+  #     ttl: 90s                # lease lifetime
+  #     labels: {team: core}    # added to the workspaces
+  #     storage: {size: 50Gi, storageClassName: ""}
+  #     resources: {}
+  #     nodeSelector: {}
+  #     tolerations: []
+  #     affinity: {}
+  #     env: []                 # e.g. agent API keys
+  #     envFrom: []
+  #     extraVolumes: []        # e.g. git credentials
+  #     extraVolumeMounts: []
+  #     tokenSecret: {name: "", key: token}
+  #     terminationGracePeriodSeconds: 60
+  pools: []

@@ -59,7 +59,9 @@ public final class Authorizer {
     public Authorizer(ResourceStore store, Set<Principal> breakGlass) {
         this.store = store;
         this.breakGlass = Set.copyOf(breakGlass);
-        this.subscription = store.watch(store.currentRevision(), this::onEvent);
+        // lost events may have changed a role or binding: recompile
+        this.subscription =
+                store.watch(store.currentRevision(), this::onEvent, compacted -> generation.incrementAndGet());
     }
 
     /** Stops following the store. */

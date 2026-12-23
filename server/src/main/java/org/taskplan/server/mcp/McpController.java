@@ -19,6 +19,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.info.BuildProperties;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -72,6 +74,7 @@ public class McpController {
     private final HttpClient loopback = HttpClient.newHttpClient();
     private final List<SseEmitter> streams = new CopyOnWriteArrayList<>();
     private final McpShortcuts shortcuts;
+    private volatile boolean closing;
 
     // The tools of the last document; the document string changes only with the registered types.
     private String toolsDocument;
@@ -135,7 +138,17 @@ public class McpController {
         emitter.onCompletion(() -> streams.remove(emitter));
         emitter.onTimeout(() -> streams.remove(emitter));
         emitter.onError(e -> streams.remove(emitter));
+        if (closing) {
+            emitter.complete(); // opened during shutdown: onShutdown may have missed it
+        }
         return emitter;
+    }
+
+    /** Ends every stream before the web server drains requests, which would otherwise wait for them. */
+    @EventListener(ContextClosedEvent.class)
+    public void onShutdown() {
+        closing = true;
+        streams.forEach(SseEmitter::complete);
     }
 
     private ObjectNode dispatch(JsonNode id, String method, JsonNode params, String toolset, HttpServletRequest request)
