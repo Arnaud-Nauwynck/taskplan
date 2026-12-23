@@ -204,9 +204,9 @@ Invocation: `taskplan runner --pool taskplan-backend --slots 4 --root /var/lib/t
 
 | Step | Proposed implementation |
 | --- | --- |
-| Repository per host | One bare partial mirror per repository: `git clone --mirror --filter=blob:none`; slots are `git worktree`s of it, sharing objects (cheap slot creation, big win on monorepos) |
-| Provision a slot | `git worktree add --detach <path> <baseRef>`, `git sparse-checkout set --cone <sparsePaths>`, `git submodule update --init --recursive --jobs 8`, then `setupCommands` |
-| Clean a slot | `git reset --hard`, `git clean -ffdx` excluding `cachePaths`, same inside submodules, `git fetch`, `git checkout --detach <baseRef>` |
+| Repository per host | One bare partial repository per repository URL (`git init --bare` + remote `origin` with `blob:none`, refspec `+refs/heads/*:refs/remotes/origin/*`); slots are `git worktree`s of it, sharing objects. Not `clone --mirror` (see Git spike below) |
+| Provision a slot | `git worktree add --detach --no-checkout <path> origin/<baseRef>`, `git sparse-checkout set --cone <sparsePaths>`, `git checkout --detach origin/<baseRef>`, then for each submodule inside the cone `git submodule init` and `update --force --reference <submodule mirror>`, then `setupCommands` |
+| Clean a slot | `git fetch --prune` on the shared repository, `git reset --hard`, `git checkout --detach origin/<baseRef>`, submodule update as above, `git reset --hard` in submodules, then `git clean -ffdx` excluding `cachePaths`, also in submodules (clean comes last) |
 | Keep work before cleaning | Push `taskplan/<task-id>` branch (or store the diff as an artifact) |
 | `shell` executor | `bash -lc` in the slot, own process group, timeout, kill group on cancel; env `TASKPLAN_TASK`, `TASKPLAN_PLAN`, `TASKPLAN_URL`, scoped token |
 | `prompt` executor | Non-interactive agent CLI (e.g. `claude -p` with JSON output); prompt = `preprompt` + task `spec` + output of `contextCommands`, each wrapped in `<task-data>` delimiters (PRD.md, Prompt composition); capture transcript, tokens, cost into the taskrun |
@@ -214,7 +214,33 @@ Invocation: `taskplan runner --pool taskplan-backend --slots 4 --root /var/lib/t
 | Logs and output | Chunked upload to the API (artifact resource; blob files on the server's disk in v1, object storage later); live tail via the taskrun |
 | Heartbeat | Renew workspace and task leases every TTL/3 |
 
-Caveat: worktrees plus submodules have rough edges (submodule metadata per worktree, `git submodule update` cost); validate on the target monorepo early, fall back to full clones per slot if needed.
+**Git spike (taskplan-98b.4, December 2026): use worktrees on a shared partial repository.** Scripts in `cli/src/test/gitspike/`: `fixture.sh` (bare monorepo with 2 submodules, reusable by the provisioning tests), `slot.sh` (the recipe above, the reference for the runner), `spike.sh` (measurements and probes). Git 2.43.0, 16 cores, local NVMe, `file://` remote (no network latency), 20,004 files, 100 commits, about 360 MB per full clone; times vary by some tens of percent between runs.
+
+| Sparse cone = one service + `libs` unless said | Time |
+| --- | --- |
+| Full clone with submodules, per slot (362 MB) | 7-9 s |
+| Partial sparse clone, per slot, no sharing (150 MB) | 3 s |
+| Create the shared repository (3 MB) | 0.4 s |
+| First slot (fetches blobs, creates submodule mirrors) | 4.2-4.4 s |
+| Further slot | 1.7-1.9 s |
+| Full-tree slot, cold / warm blobs | 5-7 s / 3-4 s |
+| Clean, nothing new or one new commit | 0.8-1 s |
+
+The shared repository was 107 MB with five slots, two of them full-tree (worktree files not included).
+
+Findings, each handled by `slot.sh`:
+
+- `clone --mirror` maps `refs/*:refs/*`: `fetch --prune` deletes branches created in slots, fetch fails while a slot has a fetched branch checked out, and a plain `git push` in a slot deletes remote branches.
+- `worktree add` without `--no-checkout` checks out, and downloads, the whole tree before the cone is set.
+- `submodule update --init --recursive` also checks out submodules outside the cone.
+- Each worktree clones its own copy of every submodule (41 MB per slot in the fixture; 2 MB with a shared `--reference` mirror per submodule).
+- Plain concurrent fetches in 4 slots failed 30 times out of 40 (`cannot lock ref`); serialized with `flock` on the shared repository, none failed.
+- `git gc` fails on a bare partial repository when writing bitmaps: set `repack.writeBitmaps=false`. Automatic gc is off; the runner schedules it.
+- `cachePaths` are passed as `git clean -e` patterns: `node_modules` matches at any depth, submodules included; a leading `/` anchors at the root of the superproject or of each submodule.
+- Partial clone fetches missing blobs on demand. With the remote down, a warm slot still provisions, but reading history that needs unfetched blobs fails.
+- `git worktree remove` needs `--force` for a slot with submodules.
+
+Not covered: the real target monorepo, network latency, authentication, nested submodules, a changed submodule URL (`submodule sync`), LFS. Fall back to independent clones per slot only if the target repository breaks the recipe.
 
 On Kubernetes (AKS): runner as a StatefulSet, one pod per host group, a persistent volume per pod holding the mirror and slots, so warm workspaces survive pod restarts.
 
@@ -307,7 +333,9 @@ Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the lic
 - [x] Local mode storage: SQLite vs embedded PostgreSQL.
 
   Decided: neither; local mode uses the file backend (zero dependency, one directory). Rejected: SQLite (a third backend to maintain), embedded PostgreSQL (heavy for local use).
-- [ ] Workspace slots: worktrees on a shared mirror (proposed) vs independent clones; validate with submodules.
+- [x] Workspace slots: worktrees on a shared mirror (proposed) vs independent clones; validate with submodules.
+
+  Decided: worktrees of one shared bare partial repository per host, with a shared mirror per submodule (recipe and measurements under "Runner"). Rejected: independent clones per slot (in the fixture, 3 s for a partial sparse clone against under 2 s for a further slot, 7 to 9 s for a full clone, and no object sharing).
 - [x] Log and artifact storage: database, object storage (Azure Blob), or git branches.
 
   Decided: artifact metadata in the resource store; artifact content inline up to 256 KiB, larger content uploaded in chunks and kept as blob files in the server's data directory (outside the resource log), capped by `taskplan.artifact.maxSize` (default 64 MiB). Object storage (Azure Blob) comes later behind the same content interface and `contentRef`. Rejected: content in the database or log (snapshot and replay cost, and the restart target), object storage in v1 (an external dependency for a single-instance local-SSD deployment), git branches for logs (logs are not code; runs without a branch still need output).
