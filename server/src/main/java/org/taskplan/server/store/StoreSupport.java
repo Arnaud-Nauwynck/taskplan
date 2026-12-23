@@ -13,6 +13,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Optional;
 import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
@@ -218,7 +219,7 @@ public final class StoreSupport {
             Instant now,
             long revision,
             Collection<ResourceKey> candidates) {
-        List<SortKey> sort = query.sort().isEmpty() ? ListQuery.DEFAULT_SORT : query.sort();
+        List<SortKey> sort = sortOf(query);
         List<Row> rows = new ArrayList<>();
         for (ResourceKey key : candidates) {
             if (!key.type().equals(query.type())) {
@@ -266,8 +267,33 @@ public final class StoreSupport {
     /** One resource of a list with its sort values. */
     private record Row(ResourceKey key, Resource resource, List<JsonNode> values) {}
 
-    /** A position in the sort order: the sort values and key of the last item of the previous page. */
-    private record Cursor(List<JsonNode> values, ResourceKey key) {}
+    /**
+     * A position in the sort order: the sort values and key of the last item of the previous page. A value is null when that
+     * item had none.
+     */
+    public record Cursor(List<JsonNode> values, ResourceKey key) {}
+
+    /**
+     * Where the page of {@code query} starts, from its continue token; empty for the first page. For a backend that pages in
+     * its database.
+     *
+     * @throws InvalidException {@code invalid} (400) for a malformed or foreign continue token
+     */
+    public static Optional<Cursor> cursor(ListQuery query) {
+        return Optional.ofNullable(decodeCursor(query, sortOf(query)));
+    }
+
+    /** The continue token of a page of {@code query} that ends with {@code last}. */
+    public static String continueTokenAfter(ListQuery query, Resource last) {
+        List<JsonNode> values = sortOf(query).stream()
+                .map(key -> Selectors.sortValue(last, key.path()))
+                .toList();
+        return encodeCursor(query, new Row(ResourceKey.of(last), last, values));
+    }
+
+    private static List<SortKey> sortOf(ListQuery query) {
+        return query.sort().isEmpty() ? ListQuery.DEFAULT_SORT : query.sort();
+    }
 
     private static int compareRows(Row a, Row b, List<SortKey> sort) {
         return compareTuples(a.values(), a.key(), b.values(), b.key(), sort);

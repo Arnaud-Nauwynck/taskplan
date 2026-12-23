@@ -23,6 +23,9 @@ public record RoleBinding(
         String updatedBy,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
+        Instant deletionTime,
         List<SubjectsItem> subjects,
         String roleRef,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {

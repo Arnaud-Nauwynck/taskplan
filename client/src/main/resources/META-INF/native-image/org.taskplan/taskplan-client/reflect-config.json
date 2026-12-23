@@ -32,6 +32,7 @@
   {"name": "org.taskplan.client.model.LeaseList", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.LeaseReplace", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.OidcClient", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
+  {"name": "org.taskplan.client.model.OwnerReference", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Plan", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.PlanCreate", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Problem", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},

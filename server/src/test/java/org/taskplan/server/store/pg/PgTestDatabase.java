@@ -20,24 +20,39 @@ final class PgTestDatabase {
 
     private PgTestDatabase() {}
 
+    /** Whether there is a database to test against: {@code TASKPLAN_TEST_PG_URL} is set or Docker is available. */
+    static boolean isAvailable() {
+        return System.getenv("TASKPLAN_TEST_PG_URL") != null
+                || DockerClientFactory.instance().isDockerAvailable();
+    }
+
     /** A new pool on the migrated test database; the caller closes it. */
     static HikariDataSource open() {
         HikariConfig config = new HikariConfig();
-        String url = System.getenv("TASKPLAN_TEST_PG_URL");
-        if (url != null) {
-            config.setJdbcUrl(url);
-            config.setUsername(System.getenv("TASKPLAN_TEST_PG_USER"));
-            config.setPassword(System.getenv("TASKPLAN_TEST_PG_PASSWORD"));
-        } else {
-            PostgreSQLContainer postgres = container();
-            config.setJdbcUrl(postgres.getJdbcUrl());
-            config.setUsername(postgres.getUsername());
-            config.setPassword(postgres.getPassword());
-        }
+        config.setJdbcUrl(url());
+        config.setUsername(username());
+        config.setPassword(password());
         config.setMaximumPoolSize(16);
         HikariDataSource dataSource = new HikariDataSource(config);
         PgResourceStore.migrate(dataSource);
         return dataSource;
+    }
+
+    static String url() {
+        String url = System.getenv("TASKPLAN_TEST_PG_URL");
+        return url != null ? url : container().getJdbcUrl();
+    }
+
+    static String username() {
+        return System.getenv("TASKPLAN_TEST_PG_URL") != null
+                ? System.getenv("TASKPLAN_TEST_PG_USER")
+                : container().getUsername();
+    }
+
+    static String password() {
+        return System.getenv("TASKPLAN_TEST_PG_URL") != null
+                ? System.getenv("TASKPLAN_TEST_PG_PASSWORD")
+                : container().getPassword();
     }
 
     /** Empties every table: a store opened afterwards starts at revision 0. */
@@ -53,7 +68,7 @@ final class PgTestDatabase {
 
     private static synchronized PostgreSQLContainer container() {
         if (container == null) {
-            assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "no TASKPLAN_TEST_PG_URL and no Docker");
+            assumeTrue(isAvailable(), "no TASKPLAN_TEST_PG_URL and no Docker");
             container = new PostgreSQLContainer("postgres:17-alpine");
             container.start();
         }

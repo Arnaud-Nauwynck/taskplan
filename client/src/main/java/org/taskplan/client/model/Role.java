@@ -23,6 +23,9 @@ public record Role(
         String updatedBy,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
+        Instant deletionTime,
         String description,
         List<RulesItem> rules,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {

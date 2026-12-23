@@ -91,6 +91,18 @@ public final class ApiExceptions {
         }
     }
 
+    /**
+     * 409 {@code busy}: deleting a workspace that holds an unexpired lease or has an unfinished taskrun (PRD.md, Garbage
+     * collection, Busy workspace).
+     */
+    public static class BusyException extends ApiException {
+        private static final long serialVersionUID = 1L;
+
+        public BusyException(String detail, String resourceKey) {
+            super(ErrorCode.BUSY, ErrorCode.BUSY.status(), detail, List.of(), resourceKey, Map.of());
+        }
+    }
+
     /** 409 {@code already_exists}: create on an existing type + plan + id. */
     public static class AlreadyExistsException extends ApiException {
         private static final long serialVersionUID = 1L;

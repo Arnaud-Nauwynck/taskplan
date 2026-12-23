@@ -16,6 +16,8 @@ public record RoleBindingCreate(
         String id,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         List<SubjectsItem> subjects,
         String roleRef,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {

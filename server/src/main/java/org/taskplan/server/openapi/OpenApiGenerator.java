@@ -361,8 +361,27 @@ public final class OpenApiGenerator {
         ObjectNode delete = operation(
                 item, "delete", "delete" + name, type.name(), "Delete a " + type.name() + "; returns its last state");
         parameters(delete, "IfMatch");
+        ObjectNode propagation = schema("string").put("default", "background");
+        propagation.putArray("enum").add("background").add("orphan");
+        queryParameter(
+                parametersOf(delete),
+                "propagation",
+                propagation,
+                "What happens to the dependents: background deletes them after the owner, orphan keeps them.");
+        if (type.name().equals("workspace")) {
+            queryParameter(
+                    parametersOf(delete),
+                    "force",
+                    schema("boolean").put("default", false),
+                    "Delete a busy workspace (unexpired lease or unfinished taskrun) instead of 409 busy; admin only.");
+        }
         written(delete, "200", name, false);
         errors(delete, 400, 404, 409);
+        ObjectNode deleteResponses = (ObjectNode) delete.get("responses");
+        ObjectNode accepted = (ObjectNode) deleteResponses.get("200").deepCopy();
+        accepted.put(
+                "description", "Finalizers remain: the resource has a deletionTime and goes once they are removed");
+        deleteResponses.set("202", accepted);
     }
 
     private void addList(ObjectNode collection, TypeDefinition type, String name) {
@@ -436,6 +455,9 @@ public final class OpenApiGenerator {
             create.putArray("required").add("id");
         }
         writableMembers(createProperties);
+        if (!type.equals(Plans.TYPE)) {
+            ownershipMembers(createProperties);
+        }
         schemas.set(name + "_Create", BodySchemas.merge(create, body));
 
         if (type.equals(Plans.TYPE)) {
@@ -452,6 +474,7 @@ public final class OpenApiGenerator {
                 .put("format", "int64")
                 .put("description", "The version to replace, when If-Match is not sent.");
         writableMembers(replaceProperties);
+        ownershipMembers(replaceProperties);
         schemas.set(name + "_Replace", BodySchemas.merge(replace, body));
     }
 
@@ -507,6 +530,13 @@ public final class OpenApiGenerator {
     private void addSharedSchemas() {
         ObjectNode resource = envelope("A resource of any type: the system fields, plus the body fields of its type.");
         schemas.set("Api_Resource", resource);
+        ObjectNode owner = schema("object");
+        owner.put("description", "An owner of a resource.");
+        ObjectNode ownerProperties = owner.putObject("properties");
+        ownerProperties.putObject("type").put("type", "string");
+        ownerProperties.putObject("id").put("type", "string");
+        owner.putArray("required").add("type").add("id");
+        schemas.set("Api_OwnerReference", owner);
         addEventSchemas("Api_AnyEvent", "Api_Resource");
 
         ObjectNode bookmark = schema("object");
@@ -532,7 +562,9 @@ public final class OpenApiGenerator {
         schemas.set("Api_WatchError", error);
 
         ObjectNode patch = schema("object");
-        patch.put("description", "The fields to change: body fields, labels and expireTime.");
+        patch.put(
+                "description",
+                "The fields to change: body fields, labels, expireTime, ownerReferences and finalizers.");
         schemas.set("Api_MergePatch", patch);
 
         ObjectNode info = schema("object");
@@ -632,7 +664,23 @@ public final class OpenApiGenerator {
             required.add(principal);
         }
         writableMembers(properties);
+        ownershipMembers(properties);
+        properties
+                .putObject("deletionTime")
+                .put("type", "string")
+                .put("format", "date-time")
+                .put("description", "Set by a delete while finalizers remain; set by the server only.");
         return envelope;
+    }
+
+    /** The garbage collection fields a client may set; a plan create ignores them. */
+    private static void ownershipMembers(ObjectNode properties) {
+        ObjectNode owners = properties.putObject("ownerReferences").put("type", "array");
+        owners.put("description", "The resources that own this one.");
+        owners.set("items", ref("Api_OwnerReference"));
+        ObjectNode finalizers = properties.putObject("finalizers").put("type", "array");
+        finalizers.put("description", "Names that block the removal of a deleted resource until they are removed.");
+        finalizers.putObject("items").put("type", "string");
     }
 
     /** The system fields a client may set. */

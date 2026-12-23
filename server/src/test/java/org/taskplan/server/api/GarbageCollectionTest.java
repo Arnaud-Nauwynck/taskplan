@@ -91,6 +91,101 @@ class GarbageCollectionTest extends HttpApiTest {
     }
 
     @Test
+    void deletingATaskDeletesItsTaskrunsAndTheirArtifacts() throws IOException, InterruptedException {
+        newWorkspace("gc-runs");
+        String task = newTask("");
+        String run = newTaskrun("gc-runs", ",\"task\":\"" + task + "\"");
+        String runArtifact = newArtifact("\"taskrun\":\"" + run + "\",\"task\":\"" + task + "\"");
+        String taskArtifact = newArtifact("\"task\":\"" + task + "\"");
+        assertOwner(path("taskrun", run), "task", task);
+        assertOwner(path("artifact", runArtifact), "taskrun", run);
+        assertOwner(path("artifact", taskArtifact), "task", task);
+
+        HttpResponse<String> deleted = send("DELETE", taskPath(task), null, null, null);
+        assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(200);
+
+        awaitStatus(path("taskrun", run), status -> status == 404);
+        awaitStatus(path("artifact", runArtifact), status -> status == 404);
+        awaitStatus(path("artifact", taskArtifact), status -> status == 404);
+    }
+
+    @Test
+    void deletingAWorkspaceDeletesItsLease() throws IOException, InterruptedException {
+        newWorkspace("gc-leased");
+        HttpResponse<String> lease = send(
+                "POST",
+                "/api/v1/plans/" + PLAN + "/lease",
+                JSON_TYPE,
+                null,
+                "{\"id\":\"gc-leased\",\"resourceType\":\"workspace\",\"ttl\":\"PT5M\"}");
+        assertThat(lease.statusCode()).as(lease.body()).isEqualTo(201);
+        assertOwner(leasePath("gc-leased"), "workspace", "gc-leased");
+
+        // The lease makes the workspace busy, so the delete needs force.
+        HttpResponse<String> deleted = send("DELETE", path("workspace", "gc-leased") + "?force=true", null, null, null);
+        assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(200);
+
+        awaitStatus(leasePath("gc-leased"), status -> status == 404);
+    }
+
+    @Test
+    void aReplaceWithoutOwnerReferencesKeepsTheBuiltinOwner() throws IOException, InterruptedException {
+        newWorkspace("gc-replace");
+        String task = newTask("");
+        String run = newTaskrun("gc-replace", ",\"task\":\"" + task + "\"");
+        String etag = get(path("taskrun", run)).headers().firstValue("ETag").orElseThrow();
+
+        HttpResponse<String> replaced = send(
+                "PUT",
+                path("taskrun", run),
+                JSON_TYPE,
+                etag,
+                taskrunBody("gc-replace", ",\"task\":\"" + task + "\",\"agent\":\"a1\""));
+        assertThat(replaced.statusCode()).as(replaced.body()).isEqualTo(200);
+        assertOwner(path("taskrun", run), "task", task);
+    }
+
+    private static String path(String type, String id) {
+        return "/api/v1/plans/" + PLAN + "/" + type + "/" + id;
+    }
+
+    private void assertOwner(String path, String type, String id) throws IOException, InterruptedException {
+        JsonNode owners = JSON.readTree(get(path).body()).get("ownerReferences");
+        assertThat(owners).as(path).isNotNull();
+        assertThat(owners.size()).isEqualTo(1);
+        assertThat(owners.get(0).get("type").stringValue()).isEqualTo(type);
+        assertThat(owners.get(0).get("id").stringValue()).isEqualTo(id);
+    }
+
+    private void newWorkspace(String id) throws IOException, InterruptedException {
+        HttpResponse<String> created = send(
+                "POST",
+                "/api/v1/plans/" + PLAN + "/workspace",
+                JSON_TYPE,
+                null,
+                "{\"id\":\"" + id + "\",\"host\":\"h\",\"path\":\"/p\",\"repository\":\"r\",\"baseRef\":\"main\","
+                        + "\"executors\":[\"shell\"],\"phase\":\"idle\","
+                        + "\"lastHeartbeatTime\":\"2026-12-22T10:00:00Z\"}");
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+    }
+
+    private static String taskrunBody(String workspace, String extra) {
+        return "{\"workspace\":\"" + workspace + "\",\"executor\":\"shell\",\"command\":\"true\","
+                + "\"access\":\"readWrite\",\"phase\":\"succeeded\"" + extra + "}";
+    }
+
+    private String newTaskrun(String workspace, String extra) throws IOException, InterruptedException {
+        return createDay(PLAN, "taskrun", taskrunBody(workspace, extra));
+    }
+
+    private String newArtifact(String references) throws IOException, InterruptedException {
+        return createDay(
+                PLAN,
+                "artifact",
+                "{" + references + ",\"kind\":\"file\",\"contentType\":\"text/plain\",\"content\":\"x\"}");
+    }
+
+    @Test
     void aFinalizerBlocksRemovalUntilItIsRemoved() throws IOException, InterruptedException {
         String task = newTask(",\"finalizers\":[\"" + FINALIZER + "\"]");
 

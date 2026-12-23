@@ -16,6 +16,8 @@ public record ViewReplace(
         Long version,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         String targetType,
         String labelSelector,
         String fieldSelector,

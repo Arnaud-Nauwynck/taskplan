@@ -16,6 +16,8 @@ public record WorkspaceReplace(
         Long version,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         String host,
         String path,
         String repository,

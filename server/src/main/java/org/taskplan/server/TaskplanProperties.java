@@ -10,7 +10,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 /**
  * Server settings under the {@code taskplan.*} prefix.
  *
- * @param dataDir directory of the file storage backend (event log and snapshots)
+ * @param dataDir directory of the file storage backend (event log and snapshots), and of the local secrets and the
+ *     idempotency records of every backend
+ * @param store the storage backend and its settings
  * @param ids id generation settings
  * @param watch watch stream settings
  * @param admission admission hook settings
@@ -22,6 +24,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("taskplan")
 public record TaskplanProperties(
         @DefaultValue(".taskplan-data") Path dataDir,
+        @DefaultValue Store store,
         @DefaultValue Ids ids,
         @DefaultValue Watch watch,
         @DefaultValue Admission admission,
@@ -84,6 +87,62 @@ public record TaskplanProperties(
             }
             if (maxTtl == null || maxTtl.compareTo(defaultTtl) < 0) {
                 throw new IllegalArgumentException("taskplan.lease.max-ttl must be at least the default ttl");
+            }
+        }
+    }
+
+    /**
+     * Storage backend selection (PRD-technical.md, Storage). {@code file} is the default single-instance backend; {@code
+     * postgresql} shares one database between server instances.
+     *
+     * @param backend the backend to open
+     * @param postgres settings of the PostgreSQL backend, used when {@code backend} is {@code postgresql}
+     */
+    public record Store(
+            @DefaultValue("file") Backend backend,
+            @DefaultValue Postgres postgres) {
+
+        /** The storage backends. */
+        public enum Backend {
+            FILE,
+            POSTGRESQL
+        }
+
+        /**
+         * PostgreSQL settings.
+         *
+         * @param url JDBC URL of the database, for example {@code jdbc:postgresql://host:5432/taskplan}
+         * @param username database user
+         * @param password database password
+         * @param eventRetention events older than this are compacted: a watch from before them is Gone, while audit records
+         *     are kept
+         * @param compactionInterval how often each instance runs the compaction
+         */
+        public record Postgres(
+                String url,
+                String username,
+                String password,
+                @DefaultValue("PT24H") Duration eventRetention,
+                @DefaultValue("PT1M") Duration compactionInterval) {
+
+            public Postgres {
+                if (eventRetention == null || eventRetention.isNegative()) {
+                    throw new IllegalArgumentException("taskplan.store.postgres.event-retention must not be negative");
+                }
+                if (compactionInterval == null || !compactionInterval.isPositive()) {
+                    throw new IllegalArgumentException("taskplan.store.postgres.compaction-interval must be positive");
+                }
+            }
+        }
+
+        public Store {
+            if (backend == null) {
+                throw new IllegalArgumentException("taskplan.store.backend must be file or postgresql");
+            }
+            if (backend == Backend.POSTGRESQL
+                    && (postgres.url() == null || postgres.url().isBlank())) {
+                throw new IllegalArgumentException(
+                        "taskplan.store.postgres.url is required with the postgresql backend");
             }
         }
     }

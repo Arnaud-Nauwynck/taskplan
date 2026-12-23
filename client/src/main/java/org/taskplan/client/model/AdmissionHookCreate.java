@@ -16,6 +16,8 @@ public record AdmissionHookCreate(
         String id,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         Object mode,
         MatchObject match,
         String expression,

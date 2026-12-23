@@ -483,6 +483,19 @@ class ResourceVerbsTest {
         assertThat(seen.get(0).method()).isEqualTo("DELETE");
         assertThat(seen.get(0).path()).isEqualTo("/api/v1/plans/p/task/" + ID);
         assertThat(out.toString()).isEmpty();
+        assertThat(seen.get(0).query()).isNull();
+    }
+
+    @Test
+    void deleteSendsPropagationAndPrintsTheAcceptedResource() {
+        String deleting = "{\"id\":\"" + ID + "\",\"deletionTime\":\"2026-12-22T10:00:00Z\"}";
+        router = request -> new Reply(202, deleting);
+
+        int code = run("delete", "task", ID, "--propagation", "orphan");
+
+        assertThat(code).isZero();
+        assertThat(seen.get(0).query()).isEqualTo("propagation=orphan");
+        assertThat(out.toString().strip()).isEqualTo(deleting);
     }
 
     @Test

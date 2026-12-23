@@ -671,7 +671,8 @@ class RunnerTest {
         }
 
         private Resource resource(String type, String id, Map<String, Object> fields, Map<String, String> labels) {
-            return new Resource(type, PLAN, id, ++version, null, null, null, null, labels, null, fields);
+            return new Resource(
+                    type, PLAN, id, ++version, null, null, null, null, labels, null, null, null, null, fields);
         }
 
         private static Map<String, Object> fields(ObjectNode node) {

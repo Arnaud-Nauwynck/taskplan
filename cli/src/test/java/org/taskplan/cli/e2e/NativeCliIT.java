@@ -84,7 +84,9 @@ class NativeCliIT {
         try (InputStream out = process.getInputStream()) {
             stdout = new String(out.readAllBytes(), StandardCharsets.UTF_8);
         }
-        assertThat(process.waitFor(120, TimeUnit.SECONDS)).as("exit of %s", full).isTrue();
+        assertThat(process.waitFor(120, TimeUnit.SECONDS))
+                .as("exit of %s", full)
+                .isTrue();
         assertThat(process.exitValue()).as("exit code of %s", full).isZero();
         return stdout;
     }

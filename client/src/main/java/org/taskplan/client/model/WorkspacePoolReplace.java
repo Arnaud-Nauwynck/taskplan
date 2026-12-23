@@ -16,6 +16,8 @@ public record WorkspacePoolReplace(
         Long version,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         TemplateObject template,
         Map<String, String> hostSelector,
         Object mode,

@@ -55,6 +55,9 @@ class OutputChunksTest {
                     "test",
                     Map.of(),
                     null,
+                    null,
+                    null,
+                    null,
                     Map.of());
         }
 

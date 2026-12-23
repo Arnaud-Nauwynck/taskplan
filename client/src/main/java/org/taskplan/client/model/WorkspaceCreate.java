@@ -16,6 +16,8 @@ public record WorkspaceCreate(
         String id,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         String host,
         String path,
         String repository,

@@ -15,6 +15,7 @@ import java.util.Objects;
 import org.taskplan.server.core.ApiException;
 import org.taskplan.server.core.ApiException.FieldError;
 import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
+import org.taskplan.server.core.ApiExceptions.BusyException;
 import org.taskplan.server.core.ApiExceptions.ForbiddenException;
 import org.taskplan.server.core.ApiExceptions.GoneException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
@@ -203,6 +204,7 @@ public final class HttpApiClient implements ApiClient {
                 switch (code == null ? "" : code) {
                     case "version_conflict" -> new VersionConflictException(message, key);
                     case "already_exists" -> new AlreadyExistsException(message, key);
+                    case "busy" -> new BusyException(message, key);
                     default -> new TypeConflictException(knownCode(code, ErrorCode.VERSION_CONFLICT), message, key);
                 };
             case 400, 422 -> new InvalidException(knownCode(code, ErrorCode.INVALID), message, fieldErrors(problem));

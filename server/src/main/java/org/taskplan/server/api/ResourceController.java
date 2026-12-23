@@ -40,6 +40,7 @@ import org.taskplan.server.admission.AdmissionHookDefinition;
 import org.taskplan.server.admission.AdmissionHookRegistry;
 import org.taskplan.server.admission.AdmissionRequest;
 import org.taskplan.server.core.Aggregation;
+import org.taskplan.server.core.ApiExceptions.BusyException;
 import org.taskplan.server.core.ApiExceptions.IdempotencyMismatchException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
@@ -103,6 +104,11 @@ public class ResourceController {
     static String actor() {
         return Principals.current().map(Principal::id).orElse(ANONYMOUS);
     }
+
+    private static final String WORKSPACE_TYPE = "workspace";
+    private static final String TASKRUN_TYPE = "taskrun";
+    private static final String ARTIFACT_TYPE = "artifact";
+    private static final Set<String> UNFINISHED_PHASES = Set.of("pending", "running");
 
     /** Request header that makes a create retry-safe. */
     static final String IDEMPOTENCY_KEY = "Idempotency-Key";
@@ -339,6 +345,9 @@ public class ResourceController {
         ResourceCodec.Input input = ResourceCodec.parseInput(node);
         Instant now = clock.instant();
         List<OwnerReference> owners = orEmpty(input.ownerReferences());
+        if (owners.isEmpty()) {
+            owners = builtinOwners(type, plan, id, input.body());
+        }
         List<String> finalizers = orEmpty(input.finalizers());
         checkOwners(plan, type, id, owners);
         checkFinalizersAllowed(current, finalizers);
@@ -440,7 +449,7 @@ public class ResourceController {
 
     /** A delete without the {@code propagation} parameter (the in-process client's form): background. */
     public ResponseEntity<String> delete(String plan, String type, String id, String ifMatch, boolean dryRun) {
-        return delete(plan, type, id, ifMatch, dryRun, null);
+        return delete(plan, type, id, ifMatch, dryRun, null, false);
     }
 
     /**
@@ -449,6 +458,10 @@ public class ResourceController {
      * {@code propagation=orphan} the object gets the orphan finalizer, so the garbage collector detaches it from its
      * dependents before it goes. Dependents of a removed object are collected by the garbage collector ({@code background},
      * the default).
+     *
+     * <p>A busy workspace (an unexpired workspace lease, or an unfinished taskrun) is refused with 409 {@code busy} unless
+     * {@code force=true}, which needs the admin role. The server's own principals (garbage collector, operators) are not
+     * refused.
      */
     @DeleteMapping("/{id}")
     public ResponseEntity<String> delete(
@@ -457,7 +470,8 @@ public class ResourceController {
             @PathVariable("id") String rawId,
             @RequestHeader(name = HttpHeaders.IF_MATCH, required = false) String ifMatch,
             @RequestParam(name = "dryRun", defaultValue = "false") boolean dryRun,
-            @RequestParam(name = "propagation", required = false) String propagation) {
+            @RequestParam(name = "propagation", required = false) String propagation,
+            @RequestParam(name = "force", defaultValue = "false") boolean force) {
         String id = pathId(rawId);
         validateRoute(plan, type, id);
         authorizer.checkWrite(type, Verb.DELETE);
@@ -467,6 +481,9 @@ public class ResourceController {
         authorizer.checkResource(type, Verb.DELETE, plan, id, last.body(), true);
         if (type.equals(TypeCatalog.DEFINITION_TYPE)) {
             types.validateDelete(last);
+        }
+        if (type.equals(WORKSPACE_TYPE)) {
+            checkNotBusy(last, force);
         }
         admit(AdmissionRequest.Verb.DELETE, type, plan, id, last, null, dryRun, r -> {});
         boolean addOrphan = orphan && !last.finalizers().contains(Resource.ORPHAN_FINALIZER);
@@ -515,6 +532,48 @@ public class ResourceController {
             return written(HttpStatus.ACCEPTED, marked, null);
         }
         return written(HttpStatus.ACCEPTED, store.update(marked, expected), null);
+    }
+
+    /**
+     * Refuses to delete a busy workspace (PRD.md, Garbage collection, Busy workspace). {@code force} skips the check and
+     * needs the admin role, as a plan cascade does. A workspace already being deleted was accepted before, so a repeated
+     * delete is not checked again. The system principals act for the server (cascade and owner collection, pool scale
+     * down of a workspace whose runner still heartbeats) and are not refused.
+     */
+    private void checkNotBusy(Resource workspace, boolean force) {
+        if (force) {
+            authorizer.checkAllTypes(Verb.DELETE);
+            return;
+        }
+        boolean system = Principals.current()
+                .map(principal -> principal.kind() == Principal.PrincipalKind.SYSTEM)
+                .orElse(false);
+        if (system || workspace.isDeleting()) {
+            return;
+        }
+        String key = WORKSPACE_TYPE + "/" + workspace.plan() + "/" + workspace.id();
+        Instant now = clock.instant();
+        boolean leased = store.get(new ResourceKey(TaskShow.LEASE, workspace.plan(), workspace.id()))
+                .filter(lease -> WORKSPACE_TYPE.equals(textOf(lease.body(), "resourceType")))
+                .filter(lease ->
+                        lease.expireTime() == null || lease.expireTime().isAfter(now))
+                .isPresent();
+        if (leased) {
+            throw new BusyException(
+                    "workspace '" + workspace.id() + "' holds an unexpired lease; delete with force=true to override",
+                    key);
+        }
+        // runs of the workspace's plan and of its sub-plans, which see the workspace
+        ListQuery runs = new ListQuery(TASKRUN_TYPE, Set.of(workspace.plan()), true, null, null, List.of(), 0, null);
+        for (Resource run : store.list(runs).items()) {
+            if (workspace.id().equals(textOf(run.body(), "workspace"))
+                    && UNFINISHED_PHASES.contains(textOf(run.body(), "phase"))) {
+                throw new BusyException(
+                        "workspace '" + workspace.id() + "' has the unfinished taskrun '" + run.id()
+                                + "'; delete with force=true to override",
+                        key);
+            }
+        }
     }
 
     /** {@code background} (the default) or {@code orphan}: true for orphan; other values are rejected. */
@@ -600,23 +659,33 @@ public class ResourceController {
     }
 
     /**
-     * The owners a built-in type gets when its creator names none (PRD.md, Garbage collection, built-in usage): a comment
-     * is owned by its task, a task lease by the task it holds (the lease id is the task id). Only an owner that exists is
-     * set, so a write that names no task keeps working as before.
+     * The owner a built-in type gets on create and replace when the writer names none (PRD.md, Garbage collection,
+     * built-in usage): a comment and a taskrun are owned by their task, an artifact by its taskrun or else by its task, a
+     * lease by the task or workspace it holds (the lease id is the id of that resource). Only an owner that exists is set,
+     * so a write that names none keeps working as before.
      */
     private List<OwnerReference> builtinOwners(String type, String plan, String id, ObjectNode body) {
-        String task = null;
-        if (TaskShow.COMMENT.equals(type)
-                && body.get("task") != null
-                && body.get("task").isString()) {
-            task = body.get("task").stringValue();
-        } else if (TaskShow.LEASE.equals(type) && id != null && "task".equals(textOf(body, "resourceType"))) {
-            task = id;
+        Optional<OwnerReference> owner = switch (type) {
+            case TaskShow.COMMENT, TASKRUN_TYPE -> existingOwner(plan, TaskShow.TASK, textOf(body, "task"));
+            case ARTIFACT_TYPE ->
+                existingOwner(plan, TASKRUN_TYPE, textOf(body, "taskrun"))
+                        .or(() -> existingOwner(plan, TaskShow.TASK, textOf(body, "task")));
+            case TaskShow.LEASE -> {
+                String held = textOf(body, "resourceType");
+                yield TaskShow.TASK.equals(held) || WORKSPACE_TYPE.equals(held)
+                        ? existingOwner(plan, held, id)
+                        : Optional.empty();
+            }
+            default -> Optional.empty();
+        };
+        return owner.stream().toList();
+    }
+
+    private Optional<OwnerReference> existingOwner(String plan, String type, String id) {
+        if (id == null || id.isBlank() || plans.findVisible(type, plan, id).isEmpty()) {
+            return Optional.empty();
         }
-        if (task == null || plans.findVisible(TaskShow.TASK, plan, task).isEmpty()) {
-            return List.of();
-        }
-        return List.of(new OwnerReference(TaskShow.TASK, task));
+        return Optional.of(new OwnerReference(type, id));
     }
 
     private static String textOf(ObjectNode body, String field) {

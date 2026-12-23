@@ -7,6 +7,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** The whole new state; fields left out are removed. Taskrun_Body has the full rules of the body. */
@@ -15,6 +16,8 @@ public record TaskrunReplace(
         Long version,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         String task,
         String workspace,
         Object executor,

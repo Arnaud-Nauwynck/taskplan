@@ -7,6 +7,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Input to create it. Comment_Body has the full rules of the body. */
@@ -14,6 +15,8 @@ import java.util.Map;
 public record CommentCreate(
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         String task,
         Object kind,
         String body,

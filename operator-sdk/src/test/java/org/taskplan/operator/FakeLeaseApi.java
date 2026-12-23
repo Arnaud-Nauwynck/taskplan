@@ -55,7 +55,7 @@ final class FakeLeaseApi {
     }
 
     private static Resource resource(String plan, String type, String id, long version) {
-        return new Resource(type, plan, id, version, null, null, null, null, null, null, null);
+        return new Resource(type, plan, id, version, null, null, null, null, null, null, null, null, null, null);
     }
 
     /** The stored lease of {@code id} in the root plan, or null when absent or expired. */

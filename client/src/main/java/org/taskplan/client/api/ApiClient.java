@@ -51,6 +51,40 @@ public interface ApiClient {
     ApiWatch watch(WatchOptions options);
 
     /**
+     * Deletes a resource, choosing what happens to the resources it owns. When finalizers remain, the returned resource
+     * carries a {@code deletionTime} and goes once they are removed.
+     *
+     * @param propagation the propagation, or null for the server's default ({@link Propagation#BACKGROUND})
+     * @return the last state of the resource, or null when the server sent no body
+     * @throws UnsupportedOperationException when the implementation cannot orphan dependents
+     */
+    default Resource delete(String plan, String type, String id, Long expectedVersion, Propagation propagation) {
+        if (propagation == Propagation.ORPHAN) {
+            throw new UnsupportedOperationException("this client cannot delete with propagation=orphan");
+        }
+        return delete(plan, type, id, expectedVersion);
+    }
+
+    /** What a delete does with the resources owned by the deleted one. */
+    enum Propagation {
+        /** The garbage collector deletes them once the owner is removed. */
+        BACKGROUND("background"),
+        /** They stay, without the owner reference. */
+        ORPHAN("orphan");
+
+        private final String wireName;
+
+        Propagation(String wireName) {
+            this.wireName = wireName;
+        }
+
+        /** The value of the {@code propagation} query parameter. */
+        public String wireName() {
+            return wireName;
+        }
+    }
+
+    /**
      * The selection of a list, as the query parameters of the REST API.
      *
      * @param limit the page size, or 0 for no limit

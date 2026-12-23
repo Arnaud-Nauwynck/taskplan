@@ -3,20 +3,28 @@ package org.taskplan.client.http;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.taskplan.client.api.ApiClient.ApiWatch;
 import org.taskplan.client.api.ApiClient.ListOptions;
+import org.taskplan.client.api.ApiClient.Propagation;
 import org.taskplan.client.api.ApiClient.WatchOptions;
 import org.taskplan.client.api.ApiException;
 import org.taskplan.client.api.GoneException;
 import org.taskplan.client.api.ListPage;
 import org.taskplan.client.api.WatchItem;
+import org.taskplan.client.model.OwnerReference;
+import org.taskplan.client.model.Resource;
 import org.taskplan.client.testsupport.FakeTaskplanServer;
 
 class HttpApiClientTest {
@@ -54,6 +62,37 @@ class HttpApiClientTest {
         assertThatThrownBy(() -> client.get("root", "task", "nope"))
                 .isInstanceOfSatisfying(
                         ApiException.class, e -> assertThat(e.status()).isEqualTo(404));
+    }
+
+    @Test
+    void deleteSendsThePropagationAndReadsTheGarbageCollectionFields() throws Exception {
+        List<String> queries = new CopyOnWriteArrayList<>();
+        byte[] body = ("{\"type\":\"task\",\"plan\":\"root\",\"id\":\"t1\",\"version\":2,"
+                        + "\"ownerReferences\":[{\"type\":\"task\",\"id\":\"t0\"}],"
+                        + "\"finalizers\":[\"example/cleanup\"],\"deletionTime\":\"2026-12-22T10:00:00Z\"}")
+                .getBytes(StandardCharsets.UTF_8);
+        HttpServer stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        stub.createContext("/", exchange -> {
+            queries.add(String.valueOf(exchange.getRequestURI().getRawQuery()));
+            exchange.sendResponseHeaders(202, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        stub.start();
+        try (HttpApiClient deleting = HttpApiClient.builder(
+                        "http://127.0.0.1:" + stub.getAddress().getPort())
+                .build()) {
+            Resource accepted = deleting.delete("root", "task", "t1", null, Propagation.ORPHAN);
+            deleting.delete("root", "task", "t1", null);
+
+            assertThat(queries).containsExactly("propagation=orphan", "null");
+            assertThat(accepted.ownerReferences()).containsExactly(new OwnerReference("task", "t0"));
+            assertThat(accepted.finalizers()).containsExactly("example/cleanup");
+            assertThat(accepted.deletionTime()).isEqualTo(Instant.parse("2026-12-22T10:00:00Z"));
+            assertThat(accepted.additionalProperties()).isEmpty();
+        } finally {
+            stub.stop(0);
+        }
     }
 
     @Test

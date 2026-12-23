@@ -16,6 +16,8 @@ public record WebhookSubscriptionReplace(
         Long version,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         String url,
         String secret,
         List<String> types,

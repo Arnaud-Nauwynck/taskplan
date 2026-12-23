@@ -16,6 +16,8 @@ public record RoleCreate(
         String id,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
         String description,
         List<RulesItem> rules,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {

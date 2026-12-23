@@ -1,11 +1,14 @@
 package org.taskplan.server;
 
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.taskplan.server.admission.AdmissionHook;
@@ -54,9 +57,10 @@ import org.taskplan.server.security.Authorizer;
 import org.taskplan.server.security.BuiltinRoles;
 import org.taskplan.server.security.Principal;
 import org.taskplan.server.store.file.FileResourceStore;
+import org.taskplan.server.store.pg.PgResourceStore;
 import org.taskplan.server.watch.WatchHub;
 
-/** Wires the generic core. The resource store is the file backend under {@code taskplan.data-dir}. */
+/** Wires the generic core. The resource store is the file backend under {@code taskplan.data-dir}, or PostgreSQL. */
 @Configuration(proxyBeanMethods = false)
 class TaskplanConfiguration {
 
@@ -67,8 +71,39 @@ class TaskplanConfiguration {
 
     /** The file backend, closed with the context (its inferred {@code close} releases the directory lock). */
     @Bean
-    ResourceStore resourceStore(Clock clock, TaskplanProperties properties) {
+    @ConditionalOnProperty(prefix = "taskplan.store", name = "backend", havingValue = "file", matchIfMissing = true)
+    ResourceStore fileResourceStore(Clock clock, TaskplanProperties properties) {
         return new FileResourceStore(properties.dataDir(), clock);
+    }
+
+    /**
+     * The PostgreSQL pool, closed after the store that uses it. The server does not use Boot's DataSource auto-configuration
+     * (see pom.xml), so this is the only one.
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(prefix = "taskplan.store", name = "backend", havingValue = "postgresql")
+    HikariDataSource postgresDataSource(TaskplanProperties properties) {
+        TaskplanProperties.Store.Postgres settings = properties.store().postgres();
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl(settings.url());
+        config.setUsername(settings.username());
+        config.setPassword(settings.password());
+        config.setPoolName("taskplan-store");
+        return new HikariDataSource(config);
+    }
+
+    /**
+     * The PostgreSQL backend: migrates the database, then compacts the events older than the retention on every instance.
+     * Closed with the context, after the watch threads have stopped.
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(prefix = "taskplan.store", name = "backend", havingValue = "postgresql")
+    ResourceStore postgresResourceStore(HikariDataSource dataSource, Clock clock, TaskplanProperties properties) {
+        PgResourceStore.migrate(dataSource);
+        PgResourceStore store = new PgResourceStore(dataSource, clock);
+        TaskplanProperties.Store.Postgres settings = properties.store().postgres();
+        store.startCompaction(settings.eventRetention(), settings.compactionInterval());
+        return store;
     }
 
     /**

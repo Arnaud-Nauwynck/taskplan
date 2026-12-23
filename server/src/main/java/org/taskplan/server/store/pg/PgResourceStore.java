@@ -13,6 +13,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -44,6 +45,8 @@ import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.TextSearch;
+import org.taskplan.server.core.TypeDefinition;
 import org.taskplan.server.store.StoreSupport;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -62,8 +65,8 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Events are dropped only by {@link #compact}, run by hand or by {@link #startCompaction}; audit records are never
  * dropped. {@link #close()} stops the background threads and leaves the data source open.
  *
- * <p>Plans are stored as text, not {@code ltree}: a plan segment may contain {@code -}, which {@code ltree} labels do not
- * allow. A resource is identified by (type, plan, id); the tree-wide uniqueness of ids is checked above the store.
+ * <p>Lists run in SQL (see {@link PgListSql}) over the indexes of the migrations and of {@link PgTypeIndexes}. Plans are
+ * stored as text, with an {@code ltree} expression index for sub-plan queries. A resource is identified by (type, plan, id); the tree-wide uniqueness of ids is checked above the store.
  */
 public final class PgResourceStore implements ResourceStore, AutoCloseable {
 
@@ -87,6 +90,7 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
     private final TransactionTemplate reads;
     private final Clock clock;
     private final PgEventTailer tailer;
+    private final PgTypeIndexes typeIndexes;
     /** Months whose audit partition is known to be committed. */
     private final Set<YearMonth> partitions = ConcurrentHashMap.newKeySet();
 
@@ -107,6 +111,7 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
         this.reads.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.clock = clock;
         this.tailer = new PgEventTailer(dataSource, jdbc, reads);
+        this.typeIndexes = new PgTypeIndexes(dataSource);
     }
 
     /** Applies the pending migrations to the database behind {@code dataSource}. Idempotent: applied ones are skipped. */
@@ -154,16 +159,64 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
         Instant now = clock.instant();
         return reads.execute(status -> {
             long revision = currentRevision();
-            List<Resource> rows = jdbc.sql("SELECT " + COLUMNS + " FROM resource WHERE type = :type")
-                    .param("type", query.type())
+            PgListSql sql = PgListSql.of(COLUMNS, query, now);
+            List<Resource> rows = statement(sql, sql.statement())
                     .query(PgResourceStore::toResource)
                     .list();
+            if (sql.exact()) {
+                // the statement returned the page, and one row more when another page follows
+                String next = null;
+                if (query.limit() > 0 && rows.size() > query.limit()) {
+                    rows = rows.subList(0, query.limit());
+                    next = StoreSupport.continueTokenAfter(query, rows.getLast());
+                }
+                return new ListResult(rows, revision, next);
+            }
             Map<ResourceKey, Resource> objects = new HashMap<>();
             for (Resource row : rows) {
                 objects.put(ResourceKey.of(row), row);
             }
             return StoreSupport.page(objects, query, now, revision, objects.keySet());
         });
+    }
+
+    /** Creates, in the background, the expression indexes of the type's {@code indexedFields}. */
+    @Override
+    public void declareIndexes(TypeDefinition definition) {
+        typeIndexes.declare(definition);
+    }
+
+    @Override
+    public void dropIndexes(String type) {
+        typeIndexes.drop(type);
+    }
+
+    /** Returns once the indexes of every type declared so far are in place. */
+    public void awaitIndexes() {
+        typeIndexes.await();
+    }
+
+    /** The plan PostgreSQL chooses for {@code query}, with sequential scans discouraged; for tests of the indexes. */
+    String explain(ListQuery query) {
+        return reads.execute(status -> {
+            jdbc.sql("SET LOCAL enable_seqscan = off").update();
+            PgListSql sql = PgListSql.of(COLUMNS, query, clock.instant());
+            return String.join(
+                    "\n",
+                    statement(sql, "EXPLAIN " + sql.statement())
+                            .query(String.class)
+                            .list());
+        });
+    }
+
+    private JdbcClient.StatementSpec statement(PgListSql sql, String text) {
+        JdbcClient.StatementSpec spec = jdbc.sql(text);
+        for (Map.Entry<String, Object> param : sql.params().entrySet()) {
+            spec = sql.nullableParams().contains(param.getKey())
+                    ? spec.param(param.getKey(), param.getValue(), Types.VARCHAR)
+                    : spec.param(param.getKey(), param.getValue());
+        }
+        return spec;
     }
 
     @Override
@@ -201,14 +254,15 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
                                                 + " labels = CAST(:labels AS jsonb), body = CAST(:body AS jsonb),"
                                                 + " owner_references = CAST(:ownerReferences AS jsonb),"
                                                 + " finalizers = CAST(:finalizers AS jsonb),"
-                                                + " expire_time = :expireTime, deletion_time = :deletionTime"
+                                                + " expire_time = :expireTime, deletion_time = :deletionTime,"
+                                                + " words = string_to_array(:words, ' ')"
                                                 + " WHERE type = :type AND plan = :plan AND id = :id"),
                                         change.getValue())
                                 .update();
                     } else {
                         bind(
-                                        jdbc.sql("INSERT INTO resource (" + COLUMNS + ") VALUES (" + UPSERT_VALUES
-                                                + ")"),
+                                        jdbc.sql("INSERT INTO resource (" + COLUMNS + ", words) VALUES ("
+                                                + UPSERT_VALUES + ", string_to_array(:words, ' '))"),
                                         change.getValue())
                                 .update();
                     }
@@ -342,11 +396,16 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
             compaction.close();
         }
         tailer.close();
+        typeIndexes.close();
     }
 
+    /**
+     * The state lives in the database, which is durable at every acknowledged write, so there is nothing to write: the
+     * answer is the current revision. A backup of the database taken after the response restores at least that revision.
+     */
     @Override
     public long snapshot() {
-        throw new UnsupportedOperationException("the PostgreSQL backend keeps no snapshots; use database backups");
+        return currentRevision();
     }
 
     @Override
@@ -474,7 +533,27 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
                 .param("ownerReferences", ownersJson(resource).toString())
                 .param("finalizers", finalizersJson(resource).toString())
                 .param("expireTime", utcOrNull(resource.expireTime()), Types.TIMESTAMP_WITH_TIMEZONE)
-                .param("deletionTime", utcOrNull(resource.deletionTime()), Types.TIMESTAMP_WITH_TIMEZONE);
+                .param("deletionTime", utcOrNull(resource.deletionTime()), Types.TIMESTAMP_WITH_TIMEZONE)
+                .param("words", words(resource.body()));
+    }
+
+    /** The distinct tokens of every string of the body, separated by spaces, which no token holds. */
+    private static String words(JsonNode body) {
+        Set<String> words = new LinkedHashSet<>();
+        collectWords(body, words);
+        return String.join(" ", words);
+    }
+
+    private static void collectWords(JsonNode node, Set<String> words) {
+        if (node.isString()) {
+            for (String word : TextSearch.tokenize(node.stringValue())) {
+                if (word.length() <= PgListSql.MAX_WORD) {
+                    words.add(word);
+                }
+            }
+        } else {
+            node.forEach(child -> collectWords(child, words));
+        }
     }
 
     private static ObjectNode labelsJson(Resource resource) {

@@ -13,6 +13,7 @@ public enum ErrorCode {
     INHERITED_OBJECT("inherited_object", 409, "Conflict"),
     PLAN_NOT_EMPTY("plan_not_empty", 409, "Conflict"),
     PLAN_TERMINATING("plan_terminating", 409, "Conflict"),
+    BUSY("busy", 409, "Conflict"),
     ALREADY_EXISTS("already_exists", 409, "Conflict"),
     TYPE_IN_USE("type_in_use", 409, "Conflict"),
     BUILTIN_TYPE("builtin_type", 409, "Conflict"),

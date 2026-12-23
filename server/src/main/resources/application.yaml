@@ -36,8 +36,20 @@ logging:
       console: logstash
 
 taskplan:
-  # File backend storage directory (event log and snapshots).
+  # File backend storage directory (event log and snapshots), and the local secrets and idempotency records of every backend.
   data-dir: .taskplan-data
+  store:
+    # file: one instance, state in data-dir. postgresql: several instances share one database (migrated on start).
+    backend: file
+    postgres:
+      # JDBC URL, user and password; set with TASKPLAN_STORE_POSTGRES_URL and so on, not in this file.
+      url: ${TASKPLAN_STORE_POSTGRES_URL:}
+      username: ${TASKPLAN_STORE_POSTGRES_USERNAME:}
+      password: ${TASKPLAN_STORE_POSTGRES_PASSWORD:}
+      # Events older than this are compacted; a watch from before them gets 410 Gone. Audit records are kept.
+      event-retention: 24h
+      # How often each instance compacts.
+      compaction-interval: 1m
   ids:
     # IANA zone whose current date is the day part of new ids; exposed at GET /api/v1/info.
     timezone: UTC

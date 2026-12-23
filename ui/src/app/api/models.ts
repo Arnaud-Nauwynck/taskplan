@@ -15,8 +15,20 @@ export interface Resource {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
+}
+
+/** An owner of a resource. */
+export interface OwnerReference {
+  type: string;
+  id: string;
 }
 
 export interface ResourceChange {
@@ -47,7 +59,7 @@ export interface WatchError {
   };
 }
 
-/** The fields to change: body fields, labels and expireTime. */
+/** The fields to change: body fields, labels, expireTime, ownerReferences and finalizers. */
 export type MergePatch = Record<string, unknown>;
 
 export interface ServerInfo {
@@ -105,6 +117,12 @@ export interface Plan {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -135,6 +153,12 @@ export interface AdmissionHook {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   mode: "mutating" | "validating";
   match: {
     types: string[];
@@ -162,6 +186,10 @@ export interface AdmissionHookCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   mode: "mutating" | "validating";
   match: {
     types: string[];
@@ -189,6 +217,10 @@ export interface AdmissionHookReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   mode: "mutating" | "validating";
   match: {
     types: string[];
@@ -243,6 +275,12 @@ export interface ApiKey {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   serviceAccount: string;
   prefix?: string;
   secretHash?: string;
@@ -258,6 +296,10 @@ export interface ApiKeyCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   serviceAccount: string;
   prefix?: string;
   secretHash?: string;
@@ -273,6 +315,10 @@ export interface ApiKeyReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   serviceAccount: string;
   prefix?: string;
   secretHash?: string;
@@ -315,6 +361,12 @@ export interface Artifact {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   taskrun?: string;
   task?: string;
   kind: "log" | "transcript" | "diff" | "file";
@@ -333,6 +385,10 @@ export interface ArtifactCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   taskrun?: string;
   task?: string;
   kind: "log" | "transcript" | "diff" | "file";
@@ -353,6 +409,10 @@ export interface ArtifactReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   taskrun?: string;
   task?: string;
   kind: "log" | "transcript" | "diff" | "file";
@@ -400,6 +460,12 @@ export interface Comment {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   task: string;
   kind?: "comment" | "context";
   body: string;
@@ -412,6 +478,10 @@ export interface CommentCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   task: string;
   kind?: "comment" | "context";
   body: string;
@@ -426,6 +496,10 @@ export interface CommentReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   task: string;
   kind?: "comment" | "context";
   body: string;
@@ -467,6 +541,12 @@ export interface Lease {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   resourceType: "task" | "workspace" | "operator";
   holder?: string;
   agent?: string;
@@ -485,6 +565,10 @@ export interface LeaseCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   resourceType: "task" | "workspace" | "operator";
   holder?: string;
   agent?: string;
@@ -503,6 +587,10 @@ export interface LeaseReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   resourceType: "task" | "workspace" | "operator";
   holder?: string;
   agent?: string;
@@ -548,6 +636,12 @@ export interface Role {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   description?: string;
   rules: ({
       types: string[];
@@ -564,6 +658,10 @@ export interface RoleCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   description?: string;
   rules: ({
       types: string[];
@@ -580,6 +678,10 @@ export interface RoleReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   description?: string;
   rules: ({
       types: string[];
@@ -623,6 +725,12 @@ export interface RoleBinding {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   subjects: ({
       kind: "user" | "group" | "service-account";
       name: string;
@@ -639,6 +747,10 @@ export interface RoleBindingCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   subjects: ({
       kind: "user" | "group" | "service-account";
       name: string;
@@ -655,6 +767,10 @@ export interface RoleBindingReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   subjects: ({
       kind: "user" | "group" | "service-account";
       name: string;
@@ -698,6 +814,12 @@ export interface ServiceAccount {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   description?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
@@ -710,6 +832,10 @@ export interface ServiceAccountCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   description?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
@@ -722,6 +848,10 @@ export interface ServiceAccountReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   description?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
@@ -761,6 +891,12 @@ export interface Task {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   title: string;
   spec: string;
   status?: "backlog" | "unstarted" | "started" | "completed" | "canceled";
@@ -798,6 +934,10 @@ export interface TaskCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   title: string;
   spec: string;
   status?: "backlog" | "unstarted" | "started" | "completed" | "canceled";
@@ -837,6 +977,10 @@ export interface TaskReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   title: string;
   spec: string;
   status?: "backlog" | "unstarted" | "started" | "completed" | "canceled";
@@ -903,6 +1047,12 @@ export interface Taskrun {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   task?: string;
   workspace: string;
   executor: "prompt" | "shell" | "container";
@@ -930,6 +1080,10 @@ export interface TaskrunCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   task?: string;
   workspace: string;
   executor: "prompt" | "shell" | "container";
@@ -959,6 +1113,10 @@ export interface TaskrunReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   task?: string;
   workspace: string;
   executor: "prompt" | "shell" | "container";
@@ -1015,6 +1173,12 @@ export interface Type {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -1026,6 +1190,10 @@ export interface TypeCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -1037,6 +1205,10 @@ export interface TypeReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -1075,6 +1247,12 @@ export interface View {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   targetType: string;
   labelSelector?: string;
   fieldSelector?: string;
@@ -1094,6 +1272,10 @@ export interface ViewCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   targetType: string;
   labelSelector?: string;
   fieldSelector?: string;
@@ -1113,6 +1295,10 @@ export interface ViewReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   targetType: string;
   labelSelector?: string;
   fieldSelector?: string;
@@ -1159,6 +1345,12 @@ export interface WebhookSubscription {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   url: string;
   secret?: string;
   types: string[];
@@ -1176,6 +1368,10 @@ export interface WebhookSubscriptionCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   url: string;
   secret?: string;
   types: string[];
@@ -1194,6 +1390,10 @@ export interface WebhookSubscriptionReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   url: string;
   secret?: string;
   types: string[];
@@ -1239,6 +1439,12 @@ export interface Workspace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   host: string;
   path: string;
   repository: string;
@@ -1265,6 +1471,10 @@ export interface WorkspaceCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   host: string;
   path: string;
   repository: string;
@@ -1291,6 +1501,10 @@ export interface WorkspaceReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   host: string;
   path: string;
   repository: string;
@@ -1344,6 +1558,12 @@ export interface WorkspacePool {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Set by a delete while finalizers remain; set by the server only. */
+  deletionTime?: string;
   template: {
     repository: string;
     baseRef: string;
@@ -1385,6 +1605,10 @@ export interface WorkspacePoolCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   template: {
     repository: string;
     baseRef: string;
@@ -1426,6 +1650,10 @@ export interface WorkspacePoolReplace {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** The resources that own this one. */
+  ownerReferences?: OwnerReference[];
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   template: {
     repository: string;
     baseRef: string;

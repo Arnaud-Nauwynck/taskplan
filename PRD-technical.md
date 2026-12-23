@@ -113,6 +113,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 | --- | --- | --- |
 | `not_found` | 404 | No such resource, or not visible to the caller |
 | `already_exists` | 409 | Create on an existing type + plan + id |
+| `busy` | 409 | Delete of a workspace with an unexpired lease or an unfinished taskrun, without `?force=true` |
 | `version_conflict` | 409 | Optimistic concurrency check failed (`If-Match` or `version` on replace and compare-and-set writes) |
 | `invalid` | 400 | Malformed or invalid request body |
 | `schema_violation` | 422 | Body violates the type's JSON Schema |

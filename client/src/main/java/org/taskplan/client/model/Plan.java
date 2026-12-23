@@ -7,6 +7,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** A plan: a container of resources. Its id is its dotted path. */
@@ -22,6 +23,9 @@ public record Plan(
         String updatedBy,
         Map<String, String> labels,
         Instant expireTime,
+        List<OwnerReference> ownerReferences,
+        List<String> finalizers,
+        Instant deletionTime,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {
 
     public Plan {

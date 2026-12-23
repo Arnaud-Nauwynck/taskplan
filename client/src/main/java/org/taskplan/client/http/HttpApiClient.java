@@ -16,6 +16,7 @@ import org.taskplan.client.Json;
 import org.taskplan.client.api.ApiClient;
 import org.taskplan.client.api.ApiClient.ApiWatch;
 import org.taskplan.client.api.ApiClient.ListOptions;
+import org.taskplan.client.api.ApiClient.Propagation;
 import org.taskplan.client.api.ApiClient.WatchOptions;
 import org.taskplan.client.api.ApiException;
 import org.taskplan.client.api.GoneException;
@@ -163,7 +164,13 @@ public final class HttpApiClient implements ApiClient, AutoCloseable {
 
     @Override
     public Resource delete(String plan, String type, String id, Long expectedVersion) {
-        HttpRequest.Builder request = request(itemPath(plan, type, id)).DELETE();
+        return delete(plan, type, id, expectedVersion, null);
+    }
+
+    @Override
+    public Resource delete(String plan, String type, String id, Long expectedVersion, Propagation propagation) {
+        String query = query("propagation", propagation == null ? null : propagation.wireName());
+        HttpRequest.Builder request = request(itemPath(plan, type, id) + query).DELETE();
         if (expectedVersion != null) {
             request.header("If-Match", "\"" + expectedVersion + "\"");
         }

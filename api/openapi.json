@@ -1043,6 +1043,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -1075,6 +1088,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AdmissionHook"
+                }
+              }
+            }
           }
         }
       }
@@ -1397,6 +1428,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -1429,6 +1473,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiKey"
+                }
+              }
+            }
           }
         }
       }
@@ -1759,6 +1821,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -1791,6 +1866,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact"
+                }
+              }
+            }
           }
         }
       }
@@ -2129,6 +2222,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -2161,6 +2267,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Comment"
+                }
+              }
+            }
           }
         }
       }
@@ -2491,6 +2615,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -2523,6 +2660,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Lease"
+                }
+              }
+            }
           }
         }
       }
@@ -2845,6 +3000,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -2877,6 +3045,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Role"
+                }
+              }
+            }
           }
         }
       }
@@ -3199,6 +3385,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -3231,6 +3430,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RoleBinding"
+                }
+              }
+            }
           }
         }
       }
@@ -3553,6 +3770,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -3585,6 +3815,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ServiceAccount"
+                }
+              }
+            }
           }
         }
       }
@@ -3923,6 +4171,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -3955,6 +4216,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Task"
+                }
+              }
+            }
           }
         }
       }
@@ -4285,6 +4564,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -4317,6 +4609,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Taskrun"
+                }
+              }
+            }
           }
         }
       }
@@ -4639,6 +4949,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -4671,6 +4994,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Type"
+                }
+              }
+            }
           }
         }
       }
@@ -5001,6 +5342,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -5033,6 +5387,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/View"
+                }
+              }
+            }
           }
         }
       }
@@ -5363,6 +5735,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -5395,6 +5780,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/WebhookSubscription"
+                }
+              }
+            }
           }
         }
       }
@@ -5725,6 +6128,28 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
+          },
+          {
+            "name" : "force",
+            "in" : "query",
+            "description" : "Delete a busy workspace (unexpired lease or unfinished taskrun) instead of 409 busy; admin only.",
+            "schema" : {
+              "type" : "boolean",
+              "default" : false
+            }
           }
         ],
         "responses" : {
@@ -5757,6 +6182,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Workspace"
+                }
+              }
+            }
           }
         }
       }
@@ -6087,6 +6530,19 @@
         "parameters" : [
           {
             "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "propagation",
+            "in" : "query",
+            "description" : "What happens to the dependents: background deletes them after the owner, orphan keeps them.",
+            "schema" : {
+              "type" : "string",
+              "default" : "background",
+              "enum" : [
+                "background",
+                "orphan"
+              ]
+            }
           }
         ],
         "responses" : {
@@ -6119,6 +6575,24 @@
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
+          },
+          "202" : {
+            "description" : "Finalizers remain: the resource has a deletionTime and goes once they are removed",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/WorkspacePool"
+                }
+              }
+            }
           }
         }
       }
@@ -6169,6 +6643,25 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
           }
         },
         "required" : [
@@ -6180,6 +6673,22 @@
           "updatedTime",
           "createdBy",
           "updatedBy"
+        ]
+      },
+      "Api_OwnerReference" : {
+        "type" : "object",
+        "description" : "An owner of a resource.",
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          },
+          "id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [
+          "type",
+          "id"
         ]
       },
       "Api_Resource_Change" : {
@@ -6280,7 +6789,7 @@
       },
       "Api_MergePatch" : {
         "type" : "object",
-        "description" : "The fields to change: body fields, labels and expireTime."
+        "description" : "The fields to change: body fields, labels, expireTime, ownerReferences and finalizers."
       },
       "Api_ServerInfo" : {
         "type" : "object",
@@ -6369,6 +6878,7 @@
               "inherited_object",
               "plan_not_empty",
               "plan_terminating",
+              "busy",
               "already_exists",
               "type_in_use",
               "builtin_type",
@@ -6471,6 +6981,25 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
           }
         },
         "required" : [
@@ -6651,6 +7180,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "mode" : {
             "enum" : [
               "mutating",
@@ -6756,6 +7304,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "mode" : {
             "enum" : [
               "mutating",
@@ -6854,6 +7416,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "mode" : {
             "enum" : [
@@ -7070,6 +7646,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "serviceAccount" : {
             "type" : "string",
             "minLength" : 1,
@@ -7117,6 +7712,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "serviceAccount" : {
             "type" : "string",
             "minLength" : 1,
@@ -7157,6 +7766,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "serviceAccount" : {
             "type" : "string",
@@ -7359,6 +7982,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "taskrun" : {
             "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
           },
@@ -7428,6 +8070,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "taskrun" : {
             "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
           },
@@ -7493,6 +8149,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "taskrun" : {
             "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
@@ -7683,6 +8353,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "task" : {
             "$ref" : "#/components/schemas/Comment_Body/$defs/dayId"
           },
@@ -7726,6 +8415,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "task" : {
             "$ref" : "#/components/schemas/Comment_Body/$defs/dayId"
           },
@@ -7765,6 +8468,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "task" : {
             "$ref" : "#/components/schemas/Comment_Body/$defs/dayId"
@@ -7939,6 +8656,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "resourceType" : {
             "enum" : [
               "task",
@@ -8002,6 +8738,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "resourceType" : {
             "enum" : [
               "task",
@@ -8058,6 +8808,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "resourceType" : {
             "enum" : [
@@ -8261,6 +9025,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "description" : {
             "type" : "string",
             "maxLength" : 1024
@@ -8337,6 +9120,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "description" : {
             "type" : "string",
             "maxLength" : 1024
@@ -8406,6 +9203,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "description" : {
             "type" : "string",
@@ -8608,6 +9419,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "subjects" : {
             "type" : "array",
             "minItems" : 1,
@@ -8670,6 +9500,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "subjects" : {
             "type" : "array",
             "minItems" : 1,
@@ -8725,6 +9569,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "subjects" : {
             "type" : "array",
@@ -8884,6 +9742,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "description" : {
             "type" : "string",
             "maxLength" : 1024
@@ -8919,6 +9796,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "description" : {
             "type" : "string",
             "maxLength" : 1024
@@ -8947,6 +9838,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "description" : {
             "type" : "string",
@@ -9241,6 +10146,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "title" : {
             "type" : "string",
             "minLength" : 1,
@@ -9428,6 +10352,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "title" : {
             "type" : "string",
             "minLength" : 1,
@@ -9611,6 +10549,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "title" : {
             "type" : "string",
@@ -9996,6 +10948,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "task" : {
             "$ref" : "#/components/schemas/Taskrun_Body/$defs/dayId"
           },
@@ -10116,6 +11087,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "task" : {
             "$ref" : "#/components/schemas/Taskrun_Body/$defs/dayId"
           },
@@ -10232,6 +11217,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "task" : {
             "$ref" : "#/components/schemas/Taskrun_Body/$defs/dayId"
@@ -10446,6 +11445,25 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
           }
         },
         "required" : [
@@ -10477,6 +11495,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           }
         },
         "required" : [
@@ -10502,6 +11534,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           }
         }
       },
@@ -10663,6 +11709,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "targetType" : {
             "type" : "string",
             "pattern" : "^[a-z][a-z0-9-]{0,62}$"
@@ -10731,6 +11796,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "targetType" : {
             "type" : "string",
             "pattern" : "^[a-z][a-z0-9-]{0,62}$"
@@ -10792,6 +11871,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "targetType" : {
             "type" : "string",
@@ -10997,6 +12090,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "url" : {
             "type" : "string",
             "pattern" : "^https?://",
@@ -11067,6 +12179,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "url" : {
             "type" : "string",
             "pattern" : "^https?://",
@@ -11133,6 +12259,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "url" : {
             "type" : "string",
@@ -11415,6 +12555,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "host" : {
             "type" : "string",
             "minLength" : 1,
@@ -11548,6 +12707,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "host" : {
             "type" : "string",
             "minLength" : 1,
@@ -11674,6 +12847,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "host" : {
             "type" : "string",
@@ -12075,6 +13262,25 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deletionTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Set by a delete while finalizers remain; set by the server only."
+          },
           "template" : {
             "type" : "object",
             "required" : [
@@ -12273,6 +13479,20 @@
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
           },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          },
           "template" : {
             "type" : "object",
             "required" : [
@@ -12464,6 +13684,20 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "ownerReferences" : {
+            "type" : "array",
+            "description" : "The resources that own this one.",
+            "items" : {
+              "$ref" : "#/components/schemas/Api_OwnerReference"
+            }
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           },
           "template" : {
             "type" : "object",

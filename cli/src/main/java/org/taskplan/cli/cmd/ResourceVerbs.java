@@ -590,7 +590,10 @@ public final class ResourceVerbs {
         }
     }
 
-    /** {@code taskplan delete <type> <id>}: DELETE /plans/{plan}/{type}/{id}. */
+    /**
+     * {@code taskplan delete <type> <id> [--propagation background|orphan]}: DELETE /plans/{plan}/{type}/{id}. While
+     * finalizers remain the server answers 202 with the resource and its {@code deletionTime}, which is printed.
+     */
     @Command(name = "delete", description = "Delete a resource: DELETE /plans/{plan}/{type}/{id}.")
     public static class Delete implements Callable<Integer> {
 
@@ -606,6 +609,12 @@ public final class ResourceVerbs {
         @Parameters(index = "1", paramLabel = "<id>", description = "Resource id.")
         String id;
 
+        @Option(
+                names = "--propagation",
+                paramLabel = "<mode>",
+                description = "For owned resources: background (default, delete them) or orphan (keep them).")
+        String propagation;
+
         @Override
         public Integer call() {
             Context ctx = Context.of(root, spec);
@@ -615,7 +624,10 @@ public final class ResourceVerbs {
             } catch (IllegalArgumentException e) {
                 return ctx.emit(ShortIds.invalidProblem(e));
             }
-            return ctx.emit(ctx.client().send("DELETE", resourcePath(ctx.plan(), type, canonical), null), true);
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("propagation", propagation);
+            String path = resourcePath(ctx.plan(), type, canonical) + query(params);
+            return ctx.emit(ctx.client().send("DELETE", path, null), true);
         }
     }
 

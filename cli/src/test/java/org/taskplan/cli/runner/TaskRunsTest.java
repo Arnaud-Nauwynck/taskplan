@@ -299,6 +299,6 @@ class TaskRunsTest {
         if (selector != null) {
             fields.put("workspaceSelector", selector);
         }
-        return new Resource("task", PLAN, "t", null, null, null, null, null, null, null, fields);
+        return new Resource("task", PLAN, "t", null, null, null, null, null, null, null, null, null, null, fields);
     }
 }

@@ -211,8 +211,8 @@ export class ApiService {
   }
 
   /** Delete a admission-hook; returns its last state. */
-  deleteAdmissionHook(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<AdmissionHook> {
-    return this.http.request<AdmissionHook>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/admission-hook/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteAdmissionHook(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<AdmissionHook> {
+    return this.http.request<AdmissionHook>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/admission-hook/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type api-key. */
@@ -246,8 +246,8 @@ export class ApiService {
   }
 
   /** Delete a api-key; returns its last state. */
-  deleteApiKey(id: string, options: { ifMatch?: string } = {}): Observable<ApiKey> {
-    return this.http.request<ApiKey>('DELETE', `${this.base}/plans/root/api-key/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteApiKey(id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<ApiKey> {
+    return this.http.request<ApiKey>('DELETE', `${this.base}/plans/root/api-key/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type artifact. */
@@ -281,8 +281,8 @@ export class ApiService {
   }
 
   /** Delete a artifact; returns its last state. */
-  deleteArtifact(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<Artifact> {
-    return this.http.request<Artifact>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/artifact/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteArtifact(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<Artifact> {
+    return this.http.request<Artifact>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/artifact/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type comment. */
@@ -316,8 +316,8 @@ export class ApiService {
   }
 
   /** Delete a comment; returns its last state. */
-  deleteComment(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<Comment> {
-    return this.http.request<Comment>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/comment/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteComment(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<Comment> {
+    return this.http.request<Comment>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/comment/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type lease. */
@@ -351,8 +351,8 @@ export class ApiService {
   }
 
   /** Delete a lease; returns its last state. */
-  deleteLease(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<Lease> {
-    return this.http.request<Lease>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/lease/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteLease(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<Lease> {
+    return this.http.request<Lease>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/lease/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type role. */
@@ -386,8 +386,8 @@ export class ApiService {
   }
 
   /** Delete a role; returns its last state. */
-  deleteRole(id: string, options: { ifMatch?: string } = {}): Observable<Role> {
-    return this.http.request<Role>('DELETE', `${this.base}/plans/root/role/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteRole(id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<Role> {
+    return this.http.request<Role>('DELETE', `${this.base}/plans/root/role/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type role-binding. */
@@ -421,8 +421,8 @@ export class ApiService {
   }
 
   /** Delete a role-binding; returns its last state. */
-  deleteRoleBinding(id: string, options: { ifMatch?: string } = {}): Observable<RoleBinding> {
-    return this.http.request<RoleBinding>('DELETE', `${this.base}/plans/root/role-binding/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteRoleBinding(id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<RoleBinding> {
+    return this.http.request<RoleBinding>('DELETE', `${this.base}/plans/root/role-binding/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type service-account. */
@@ -456,8 +456,8 @@ export class ApiService {
   }
 
   /** Delete a service-account; returns its last state. */
-  deleteServiceAccount(id: string, options: { ifMatch?: string } = {}): Observable<ServiceAccount> {
-    return this.http.request<ServiceAccount>('DELETE', `${this.base}/plans/root/service-account/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteServiceAccount(id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<ServiceAccount> {
+    return this.http.request<ServiceAccount>('DELETE', `${this.base}/plans/root/service-account/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type task. */
@@ -491,8 +491,8 @@ export class ApiService {
   }
 
   /** Delete a task; returns its last state. */
-  deleteTask(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<Task> {
-    return this.http.request<Task>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/task/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteTask(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<Task> {
+    return this.http.request<Task>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/task/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type taskrun. */
@@ -526,8 +526,8 @@ export class ApiService {
   }
 
   /** Delete a taskrun; returns its last state. */
-  deleteTaskrun(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<Taskrun> {
-    return this.http.request<Taskrun>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/taskrun/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteTaskrun(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<Taskrun> {
+    return this.http.request<Taskrun>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/taskrun/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type type. */
@@ -561,8 +561,8 @@ export class ApiService {
   }
 
   /** Delete a type; returns its last state. */
-  deleteType(id: string, options: { ifMatch?: string } = {}): Observable<Type> {
-    return this.http.request<Type>('DELETE', `${this.base}/plans/root/type/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteType(id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<Type> {
+    return this.http.request<Type>('DELETE', `${this.base}/plans/root/type/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type view. */
@@ -596,8 +596,8 @@ export class ApiService {
   }
 
   /** Delete a view; returns its last state. */
-  deleteView(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<View> {
-    return this.http.request<View>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/view/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteView(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<View> {
+    return this.http.request<View>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/view/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type webhook-subscription. */
@@ -631,8 +631,8 @@ export class ApiService {
   }
 
   /** Delete a webhook-subscription; returns its last state. */
-  deleteWebhookSubscription(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<WebhookSubscription> {
-    return this.http.request<WebhookSubscription>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/webhook-subscription/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteWebhookSubscription(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<WebhookSubscription> {
+    return this.http.request<WebhookSubscription>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/webhook-subscription/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type workspace. */
@@ -666,8 +666,8 @@ export class ApiService {
   }
 
   /** Delete a workspace; returns its last state. */
-  deleteWorkspace(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<Workspace> {
-    return this.http.request<Workspace>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/workspace/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteWorkspace(plan: string, id: string, options: { propagation?: "background" | "orphan"; force?: boolean; ifMatch?: string } = {}): Observable<Workspace> {
+    return this.http.request<Workspace>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/workspace/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation, force: options.force }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type workspace-pool. */
@@ -701,7 +701,7 @@ export class ApiService {
   }
 
   /** Delete a workspace-pool; returns its last state. */
-  deleteWorkspacePool(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<WorkspacePool> {
-    return this.http.request<WorkspacePool>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/workspace-pool/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  deleteWorkspacePool(plan: string, id: string, options: { propagation?: "background" | "orphan"; ifMatch?: string } = {}): Observable<WorkspacePool> {
+    return this.http.request<WorkspacePool>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/workspace-pool/${encodeURIComponent(id)}`, { params: queryParams({ propagation: options.propagation }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 }
