@@ -11,7 +11,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -55,8 +57,10 @@ import tools.jackson.databind.node.ObjectNode;
  * releases the lease (which may already be gone) and stops serving the slot.
  *
  * <p>{@link #shutdown} (also run from the JVM shutdown hook) stops provisioning, the heartbeat and the informers, sets each
- * workspace that is not {@code broken} to {@code draining} and then releases its lease. A runner killed without a shutdown lets its leases expire; the workspace
- * health operator then marks the workspaces broken.
+ * workspace that is not {@code broken} to {@code draining}, marked {@code drainReason: runnerShutdown} so that the pool
+ * operator keeps it for the restarted runner, and then releases its lease. A runner killed without a shutdown lets its leases expire; the workspace
+ * health operator then marks the workspaces broken. One restarted before that ends the runs it left itself
+ * ({@link #recoverRuns}).
  *
  * <p>Thread model: one scheduled thread for heartbeats, one virtual thread per informer and one per slot for provisioning,
  * so that a long provisioning does not delay the heartbeats. Log lines are written to stderr through {@link RunnerLog}.
@@ -65,6 +69,11 @@ public final class Runner {
 
     /** The resource type of a workspace. */
     static final String WORKSPACE = "workspace";
+
+    /** The workspace field that tells why it is {@code draining}; absent when someone else drained it. */
+    private static final String DRAIN_REASON = "drainReason";
+
+    private static final String RUNNER_SHUTDOWN = "runnerShutdown";
 
     /** The resource type of a lease. */
     static final String LEASE = "lease";
@@ -140,10 +149,16 @@ public final class Runner {
     /** The workspaces seen once: a draining one is reactivated only when the runner starts. */
     private final Set<String> reconciled = ConcurrentHashMap.newKeySet();
 
+    /** The workspaces whose runs left by a previous runner process were ended ({@link #recoverRuns}). */
+    private final Set<String> recovered = ConcurrentHashMap.newKeySet();
+
     /** The last read-write run of each workspace, as told by {@link #recordRun}. */
     private final Map<String, RunRef> lastRuns = new ConcurrentHashMap<>();
 
     private final List<Thread> provisioning = new ArrayList<>(); // guarded by lifecycle
+    /** The reconcile threads now in {@link TaskRuns}, which a shutdown does not interrupt. */
+    private final Set<Thread> runningTasks = new HashSet<>(); // guarded by lifecycle
+
     private final List<String> workspaces = new ArrayList<>();
     private final Set<String> held = ConcurrentHashMap.newKeySet();
     private final Map<String, SharedInformer<Resource>> informers = new LinkedHashMap<>();
@@ -182,7 +197,7 @@ public final class Runner {
         this(api, config, log, clock, provisioner, null, null);
     }
 
-    private Runner(
+    Runner(
             ApiClient api,
             Config config,
             RunnerLog log,
@@ -309,14 +324,12 @@ public final class Runner {
             while (!stopping() && held.contains(workspace)) {
                 try {
                     reconcile(workspace);
-                    if (taskRuns != null && !stopping() && held.contains(workspace)) {
-                        JsonNode pool = readPool();
-                        Path dir = WorkspaceProvisioner.slotPath(config.root(), workspaces.indexOf(workspace) + 1);
-                        if (MODE_PULL.equals(Json.text(pool.get("mode")))) {
-                            taskRuns.pullOne(workspace, dir, pool);
-                        } else {
-                            taskRuns.runOne(workspace, dir, pool);
-                        }
+                    if (taskRuns != null && held.contains(workspace)) {
+                        runTask(workspace);
+                    }
+                    // A shutdown during a run does not interrupt this thread: it must not sleep on.
+                    if (stopping()) {
+                        return;
                     }
                 } catch (RuntimeException e) {
                     if (stopping()) {
@@ -328,6 +341,33 @@ public final class Runner {
             }
         } catch (InterruptedException e) {
             // shutdown
+        }
+    }
+
+    /**
+     * Runs at most one task on the workspace, unless the runner is stopping. Meanwhile a shutdown does not interrupt this
+     * thread: an interrupted thread sends no request, so the run could not be reported. The run sees the shutdown through
+     * {@link #stopping} and cancels itself.
+     */
+    private void runTask(String workspace) throws InterruptedException {
+        synchronized (lifecycle) {
+            if (stopped) {
+                return;
+            }
+            runningTasks.add(Thread.currentThread());
+        }
+        try {
+            JsonNode pool = readPool();
+            Path dir = WorkspaceProvisioner.slotPath(config.root(), workspaces.indexOf(workspace) + 1);
+            if (MODE_PULL.equals(Json.text(pool.get("mode")))) {
+                taskRuns.pullOne(workspace, dir, pool);
+            } else {
+                taskRuns.runOne(workspace, dir, pool);
+            }
+        } finally {
+            synchronized (lifecycle) {
+                runningTasks.remove(Thread.currentThread());
+            }
         }
     }
 
@@ -350,15 +390,31 @@ public final class Runner {
      * Brings one held workspace to {@code idle}, provisioning its slot when needed: a new or {@code broken} workspace, a
      * change of the pool's repository, sparse paths or submodules, or {@code maxReuses} reached. A {@code cleaning}
      * workspace is cleaned: the work of its run is kept, the slot reset and {@code reuseCount} incremented. One found
-     * {@code draining} at start is cleaned too, without counting a reuse. A workspace in use ({@code busy}, or with a run
-     * in {@code usage}) is left alone, as is one drained while the runner runs. A failed provisioning or cleaning leaves it
-     * {@code broken} with a {@code message}; it is tried again when the pool changes or the runner restarts.
+     * {@code draining} at start, or drained by a runner shutdown, is cleaned too, without counting a reuse. A workspace
+     * in use ({@code busy}, or with a run in {@code usage}) is left alone, as is one drained by someone else while the
+     * runner runs. A failed provisioning or cleaning leaves it
+     * {@code broken} with a {@code message}; it is tried again when the pool changes or the runner restarts. The first
+     * pass of a runner process first kills the processes that a previous one left in the slot, then ends the runs it left
+     * on the workspace ({@link #recoverRuns}).
      */
     void reconcile(String workspace) throws InterruptedException {
         synchronized (slotLocks.computeIfAbsent(workspace, id -> new Object())) {
             Resource current = find(WORKSPACE, workspace);
             if (current == null) {
                 return;
+            }
+            if (!recovered.contains(workspace)) {
+                // First: nothing may write to the slot once its runs are over and it is cleaned.
+                int left = provisioner.killLeftovers(workspaces.indexOf(workspace) + 1);
+                if (left > 0) {
+                    log.warn("workspace.leftovers.killed", "workspace", workspace, "processes", left);
+                }
+                recoverRuns(current);
+                recovered.add(workspace);
+                current = find(WORKSPACE, workspace);
+                if (current == null) {
+                    return;
+                }
             }
             if (current.deletionTime() != null) {
                 finalizeWorkspace(current);
@@ -369,6 +425,98 @@ public final class Runner {
         }
     }
 
+    /**
+     * Ends the runs that a previous process of this runner left on a workspace. A runner restarted before the health
+     * operator saw it gone takes its leases again, so nothing else would end them and the workspace would stay in use.
+     * Called before this process runs anything on the workspace: every run found there is orphaned.
+     *
+     * <p>A {@code pending} or {@code running} taskrun becomes {@code failed} with reason {@code stuck}, and its
+     * {@code started} task goes back to {@code unstarted}; then {@code usage} is released, which sets a {@code busy}
+     * workspace to {@code cleaning}. The usage goes last, so that a pass that failed in the middle is repeated.
+     */
+    private void recoverRuns(Resource workspace) {
+        String id = workspace.id();
+        JsonNode usage =
+                Json.mapper().valueToTree(workspace.additionalProperties().get("usage"));
+        Set<String> used = new LinkedHashSet<>();
+        if (usage != null) {
+            String writer = Json.text(usage.get("readWrite"));
+            if (writer != null) {
+                used.add(writer);
+            }
+            used.addAll(strings(usage, "readOnly"));
+        }
+        Set<String> tasks = new HashSet<>();
+        for (Resource run : taskruns(id)) {
+            boolean active = List.of("pending", "running").contains(phase(run));
+            // A run still in usage and already stuck is one an earlier pass failed without finishing.
+            boolean interrupted = used.contains(run.id())
+                    && "stuck".equals(run.additionalProperties().get("reason"));
+            if (!active && !interrupted) {
+                continue;
+            }
+            if (active) {
+                ObjectNode patch = Json.mapper().createObjectNode();
+                patch.put("phase", "failed");
+                patch.put("reason", "stuck");
+                patch.put("endTime", clock.instant().toString());
+                api.patch(run.plan(), TASKRUN, run.id(), patch, run.version());
+                log.warn("taskrun.orphaned", "taskrun", run.id(), "workspace", id);
+            }
+            if (run.additionalProperties().get("task") instanceof String task) {
+                tasks.add(task);
+            }
+        }
+        if (!tasks.isEmpty()) {
+            requeue(id, tasks);
+        }
+        WorkspaceUsage admission = new WorkspaceUsage(api, config.plan());
+        used.forEach(run -> admission.release(id, run));
+    }
+
+    /**
+     * Releases the claim of the {@code started} tasks of orphaned runs and offers them again. A task that another
+     * workspace or an agent has taken since is left alone.
+     */
+    private void requeue(String workspace, Set<String> ids) {
+        // Listed, not read by id: a task may be in a sub-plan of the runner's plan.
+        ListOptions options = new ListOptions(config.plan(), TASK, true, null, "status=started", 0, null);
+        List<Resource> started = new ArrayList<>();
+        String token = null;
+        do {
+            ListPage page = api.list(token == null ? options : options.withContinue(token));
+            page.items().stream().filter(task -> ids.contains(task.id())).forEach(started::add);
+            token = page.continueToken();
+        } while (token != null);
+        for (Resource task : started) {
+            Object bound = task.additionalProperties().get(TASK_WORKSPACE_FIELD);
+            if (bound != null && !workspace.equals(bound)) {
+                continue;
+            }
+            try {
+                Resource lease = api.get(task.plan(), LEASE, task.id());
+                if (!workspace.equals(lease.additionalProperties().get(TASK_WORKSPACE_FIELD))) {
+                    continue;
+                }
+                api.delete(task.plan(), LEASE, task.id(), null);
+            } catch (ApiException e) {
+                if (e.status() != 404) {
+                    throw e;
+                }
+            }
+            // Read again: the task may change as soon as its claim goes.
+            Resource current = api.get(task.plan(), TASK, task.id());
+            if (!"started".equals(current.additionalProperties().get("status"))) {
+                continue;
+            }
+            ObjectNode patch = Json.mapper().createObjectNode();
+            patch.put("status", "unstarted");
+            patch.putNull(TASK_WORKSPACE_FIELD);
+            api.patch(task.plan(), TASK, task.id(), patch, current.version());
+            log.info("task.requeued", "task", task.id(), "workspace", workspace);
+        }
+    }
+
     private void reconcileSlot(Resource current) throws InterruptedException {
         String workspace = current.id();
         JsonNode pool = readPool();
@@ -376,7 +524,7 @@ public final class Runner {
         boolean first = reconciled.add(workspace);
         String phase = phase(current);
         if (!List.of("provisioning", "idle", "cleaning", "broken", "draining").contains(phase)
-                || (phase.equals("draining") && !first)
+                || (phase.equals("draining") && !first && !drainedByShutdown(current))
                 || inUse(current)) {
             return;
         }
@@ -489,6 +637,7 @@ public final class Runner {
         lastRuns.remove(workspace);
         failed.remove(workspace);
         reconciled.remove(workspace);
+        recovered.remove(workspace);
     }
 
     /** Cleans after a run; a workspace that reached {@code maxReuses} is reprovisioned instead. */
@@ -655,6 +804,7 @@ public final class Runner {
         String workspace = current.id();
         ObjectNode patch = Json.mapper().createObjectNode();
         patch.put("phase", "provisioning");
+        patch.putNull(DRAIN_REASON);
         patch.put("path", WorkspaceProvisioner.slotPath(config.root(), slot).toString());
         patch.put("repository", spec.repository());
         patch.put("baseRef", spec.baseRef());
@@ -709,6 +859,7 @@ public final class Runner {
             }
             ObjectNode patch = Json.mapper().createObjectNode();
             patch.put("phase", phase);
+            patch.putNull(DRAIN_REASON);
             patch.put("message", message);
             if (reuseCount != null) {
                 patch.put("reuseCount", reuseCount.intValue());
@@ -786,8 +937,9 @@ public final class Runner {
     }
 
     /**
-     * Graceful shutdown: stops the heartbeat and the informers, sets every held workspace to {@code draining}, then releases
-     * its lease. Safe to call more than once.
+     * Graceful shutdown: cancels and reports the runs in progress, stops the heartbeat and the informers, sets every held
+     * workspace to {@code draining}, unbinds the tasks that have not started on it, then releases its lease. Safe to call
+     * more than once.
      */
     public void shutdown() {
         ScheduledExecutorService scheduler;
@@ -816,7 +968,10 @@ public final class Runner {
         // A run in progress was canceled and reported by its reconcile thread, which the provisioning stop above waited
         // for.
         for (String workspace : List.copyOf(held)) {
-            drain(workspace);
+            // While the lease is live: the health operator takes a drained workspace with tasks and no lease as lost.
+            if (drain(workspace)) {
+                unbindQueued(workspace);
+            }
         }
         for (String workspace : List.copyOf(held)) {
             release(workspace);
@@ -830,16 +985,21 @@ public final class Runner {
         log.info("runner.stopped");
     }
 
-    /** Interrupts the provisioning, which kills its commands, and waits for it before the workspaces are drained. */
+    /**
+     * Interrupts the provisioning, which kills its commands, and waits for it and for the runs in progress before the
+     * workspaces are drained. A thread running a task is interrupted only when it does not end in time.
+     */
     private void stopProvisioning() {
         List<Thread> threads;
         synchronized (lifecycle) {
             threads = List.copyOf(provisioning);
+            threads.stream().filter(thread -> !runningTasks.contains(thread)).forEach(Thread::interrupt);
         }
-        threads.forEach(Thread::interrupt);
         try {
             for (Thread thread : threads) {
-                thread.join(Duration.ofSeconds(30));
+                if (!thread.join(Duration.ofSeconds(30))) {
+                    thread.interrupt();
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -981,25 +1141,84 @@ public final class Runner {
         }
     }
 
-    private void drain(String workspace) {
+    /**
+     * Offers again the tasks bound to a drained workspace that have not started: nothing runs them until the runner is
+     * back, and left bound they make the health operator mark the workspace broken. A failure is logged.
+     */
+    private void unbindQueued(String workspace) {
+        ListOptions options =
+                new ListOptions(config.plan(), TASK, true, null, TASK_WORKSPACE_FIELD + "=" + workspace, 0, null);
         try {
-            Resource current = find(WORKSPACE, workspace);
-            // A broken workspace takes no task anyway, and stays to be reprovisioned.
-            if (current != null && "broken".equals(phase(current))) {
-                return;
-            }
+            String token = null;
+            do {
+                ListPage page = api.list(token == null ? options : options.withContinue(token));
+                for (Resource task : page.items()) {
+                    Object status = task.additionalProperties().get("status");
+                    if (status == null || "backlog".equals(status) || "unstarted".equals(status)) {
+                        unbind(task, workspace);
+                    }
+                }
+                token = page.continueToken();
+            } while (token != null);
         } catch (ApiException e) {
-            log.warn("workspace.read.failed", "workspace", workspace, "status", e.status());
+            log.warn("task.unbind.failed", "workspace", workspace, "status", e.status(), "message", e.getMessage());
         }
+    }
+
+    private void unbind(Resource task, String workspace) {
         ObjectNode patch = Json.mapper().createObjectNode();
-        patch.put("phase", "draining");
+        patch.putNull(TASK_WORKSPACE_FIELD);
         try {
-            api.patch(config.plan(), WORKSPACE, workspace, patch, null);
-            log.info("workspace.draining", "workspace", workspace);
+            api.patch(task.plan(), TASK, task.id(), patch, task.version());
+            log.info("task.requeued", "task", task.id(), "workspace", workspace);
         } catch (ApiException e) {
-            log.error(
-                    "workspace.drain.failed", "workspace", workspace, "status", e.status(), "message", e.getMessage());
+            log.warn("task.unbind.failed", "task", task.id(), "status", e.status(), "message", e.getMessage());
         }
+    }
+
+    /** Sets the workspace {@code draining}; false when it is left as it is. */
+    private boolean drain(String workspace) {
+        for (int attempt = 1; ; attempt++) {
+            Long version = null;
+            try {
+                Resource current = find(WORKSPACE, workspace);
+                if (current != null) {
+                    // A broken workspace takes no task anyway, and stays to be reprovisioned. One already drained by
+                    // someone else is left for the pool to delete.
+                    if ("broken".equals(phase(current))
+                            || ("draining".equals(phase(current)) && !drainedByShutdown(current))) {
+                        return false;
+                    }
+                    version = current.version();
+                }
+            } catch (ApiException e) {
+                log.warn("workspace.read.failed", "workspace", workspace, "status", e.status());
+            }
+            ObjectNode patch = Json.mapper().createObjectNode();
+            patch.put("phase", "draining");
+            patch.put(DRAIN_REASON, RUNNER_SHUTDOWN);
+            try {
+                api.patch(config.plan(), WORKSPACE, workspace, patch, version);
+                log.info("workspace.draining", "workspace", workspace);
+                return true;
+            } catch (ApiException e) {
+                if (e.status() != 409 || attempt >= WorkspaceUsage.MAX_ATTEMPTS) {
+                    log.error(
+                            "workspace.drain.failed",
+                            "workspace",
+                            workspace,
+                            "status",
+                            e.status(),
+                            "message",
+                            e.getMessage());
+                    return false;
+                }
+            }
+        }
+    }
+
+    private static boolean drainedByShutdown(Resource workspace) {
+        return RUNNER_SHUTDOWN.equals(workspace.additionalProperties().get(DRAIN_REASON));
     }
 
     private void release(String workspace) {

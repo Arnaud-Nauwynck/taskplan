@@ -19,7 +19,8 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>Runs are admitted on an {@code idle} workspace, read-only runs also next to each other. A read-write run needs the
  * workspace alone and sets it {@code busy}; when it is released the workspace goes to {@code cleaning}. Read-only runs never
- * change the phase. The entries of a runner that died are removed by the workspace health operator, not here.
+ * change the phase. The entries of a runner that died are removed by the workspace health operator, or by the runner
+ * itself when it is restarted first.
  *
  * <p>Thread safe: it holds no state besides the API client.
  */

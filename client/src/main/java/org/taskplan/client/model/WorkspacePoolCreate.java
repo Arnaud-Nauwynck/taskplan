@@ -27,6 +27,7 @@ public record WorkspacePoolCreate(
         Integer max,
         Integer minIdle,
         String idleTimeout,
+        String shutdownGracePeriod,
         Integer maxReuses,
         String runTimeout,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {

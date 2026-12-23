@@ -91,6 +91,34 @@ class JiraClientTest {
     }
 
     @Test
+    void serverSearchPagesByStartAtUntilTotal() throws Exception {
+        Script script = new Script();
+        script.answer(
+                BASE + "/rest/api/2/search?jql=project%3DPROJ&fields=*all&startAt=0",
+                ok("{\"startAt\":0,\"total\":3,\"issues\":[{\"key\":\"PROJ-1\"},{\"key\":\"PROJ-2\"}]}"));
+        script.answer(
+                BASE + "/rest/api/2/search?jql=project%3DPROJ&fields=*all&startAt=2",
+                ok("{\"startAt\":2,\"total\":3,\"issues\":[{\"key\":\"PROJ-3\"}]}"));
+        JiraClient client = new JiraClient(BASE, JiraClient.Deployment.SERVER, script, script);
+
+        List<JsonNode> issues = client.search("project=PROJ");
+
+        assertThat(issues.stream().map(i -> i.get("key").asString())).containsExactly("PROJ-1", "PROJ-2", "PROJ-3");
+        assertThat(script.urls).hasSize(2);
+    }
+
+    @Test
+    void serverCommentsUseRestV2() throws Exception {
+        Script script = new Script();
+        script.answer(
+                BASE + "/rest/api/2/issue/PROJ-1/comment?startAt=0",
+                ok("{\"startAt\":0,\"total\":1,\"comments\":[{\"id\":\"1\",\"body\":\"h1. wiki\"}]}"));
+        JiraClient client = new JiraClient(BASE, JiraClient.Deployment.SERVER, script, script);
+
+        assertThat(client.comments("PROJ-1").get(0).get("body").asString()).isEqualTo("h1. wiki");
+    }
+
+    @Test
     void rateLimitIsRetriedAfterRetryAfter() throws Exception {
         Script script = new Script();
         script.answer(

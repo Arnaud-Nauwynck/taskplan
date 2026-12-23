@@ -75,10 +75,6 @@ app.kubernetes.io/component: server
 {{- if not (or $pg.existingSecret $pg.password) -}}
 {{- fail "storage.postgresql.existingSecret or storage.postgresql.password is required with the postgresql backend" -}}
 {{- end -}}
-{{- $s := .Values.secrets -}}
-{{- if and (not $s.existingSecret) (not (and $s.apiKeyPepper $s.tokenSigningKeys $s.bootstrapToken)) -}}
-{{- fail "postgresql replicas must share secrets: set secrets.existingSecret, or all of secrets.apiKeyPepper, secrets.tokenSigningKeys and secrets.bootstrapToken" -}}
-{{- end -}}
 {{- end -}}
 {{- if and .Values.oidc.issuerUri (not .Values.oidc.audience) -}}
 {{- fail "oidc.audience is required when oidc.issuerUri is set" -}}

@@ -113,6 +113,17 @@ interface Provisioner extends AutoCloseable {
      */
     default void remove(int slot) throws ProvisionException, InterruptedException {}
 
+    /**
+     * Ends the processes that a previous runner left running in the slot, to be called before this one uses it. Does
+     * nothing when another live runner has the slot.
+     *
+     * @return how many processes were found
+     * @throws IllegalStateException when some cannot be killed: the slot must then not be used
+     */
+    default int killLeftovers(int slot) throws InterruptedException {
+        return 0;
+    }
+
     /** Releases the slot directories for other runners. */
     @Override
     default void close() throws IOException {}

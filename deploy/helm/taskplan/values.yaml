@@ -52,8 +52,9 @@ storage:
     passwordKey: password
     password: ""
 
-# Server secrets. All replicas must use the same pepper and signing keys, so the three are required with postgresql.
-# With the file backend they are optional: the server generates what is missing and keeps it on its volume.
+# Server secrets, all optional: the server generates what is missing and keeps it on its volume (file backend) or in the
+# database, shared by all replicas (postgresql). Supply them to keep them out of the database and its dumps.
+# Adding or removing one after the first install replaces the value in use.
 secrets:
   # Existing Secret with the keys api-key-pepper, token-signing-keys.jwks and bootstrap-token. Preferred.
   existingSecret: ""

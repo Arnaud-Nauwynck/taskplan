@@ -1,6 +1,7 @@
 package org.taskplan.cli.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.taskplan.client.Json;
 import org.taskplan.client.api.ApiClient.ListOptions;
+import org.taskplan.client.api.ApiException;
 import org.taskplan.client.model.Resource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -268,6 +270,57 @@ class TaskRunsTest {
         assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "unstarted");
         assertThat(api.exists("lease", "t1")).isFalse();
         assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties()).containsEntry("phase", "cleaning");
+    }
+
+    /** The process dies as soon as the task is started. */
+    @Test
+    void aStartedTaskAlreadyHasItsPendingTaskrun() throws Exception {
+        api = new RunnerTest.FakeApi() {
+            @Override
+            public synchronized Resource patch(
+                    String plan, String type, String id, ObjectNode patch, Long expectedVersion) {
+                Resource patched = super.patch(plan, type, id, patch, expectedVersion);
+                if (type.equals("task")) {
+                    throw new IllegalStateException("killed");
+                }
+                return patched;
+            }
+        };
+        api.putWorkspacePhase(WORKSPACE, "idle");
+        createTask("t1", "unstarted", "echo hello");
+        Path dir = slot();
+
+        assertThatThrownBy(() -> taskRuns().runOne(WORKSPACE, dir, pool())).hasMessage("killed");
+
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "started");
+        assertThat(onlyTaskrun().additionalProperties())
+                .containsEntry("task", "t1")
+                .containsEntry("workspace", WORKSPACE)
+                .containsEntry("phase", "pending");
+    }
+
+    @Test
+    void aRefusedStartCancelsTheTaskrunAndReleasesTheClaim() throws Exception {
+        api = new RunnerTest.FakeApi() {
+            @Override
+            public synchronized Resource patch(
+                    String plan, String type, String id, ObjectNode patch, Long expectedVersion) {
+                if (type.equals("task")) {
+                    throw new ApiException(409, "version conflict", "");
+                }
+                return super.patch(plan, type, id, patch, expectedVersion);
+            }
+        };
+        api.putWorkspacePhase(WORKSPACE, "idle");
+        createTask("t1", "unstarted", "echo hello");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "unstarted");
+        assertThat(api.exists("lease", "t1")).isFalse();
+        Resource run = onlyTaskrun();
+        assertThat(run.additionalProperties()).containsEntry("phase", "canceled");
+        assertThat(run.finalizers()).isNull();
     }
 
     /** A runner task: unbound, with a command and a workspace selector. */

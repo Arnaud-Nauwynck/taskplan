@@ -72,9 +72,16 @@ has postgresql "type: RollingUpdate"
 has postgresql 'value: "jdbc:postgresql://db:5432/taskplan"'
 has postgresql "TASKPLAN_STORE_POSTGRES_PASSWORD"
 has postgresql "TASKPLAN_SECURITY_BOOTSTRAPTOKEN"
-has postgresql "optional: false"
 has postgresql "install-secrets"
 hasnot postgresql "kind: PersistentVolumeClaim"
+
+# Without secrets.* the replicas share generated ones through the database.
+# shellcheck disable=SC2086
+render postgresql-shared $pg --set secrets.existingSecret=
+has postgresql-shared "replicas: 2"
+hasnot postgresql-shared "kind: Secret"
+hasnot postgresql-shared "install-secrets"
+hasnot postgresql-shared "TASKPLAN_SECURITY_BOOTSTRAPTOKEN"
 
 render inline-secrets --set secrets.apiKeyPepper=00ff --set secrets.tokenSigningKeys=jwks --set secrets.bootstrapToken=tp_x
 has inline-secrets "kind: Secret"
@@ -113,7 +120,8 @@ rejects backend "storage.backend must be" --set storage.backend=sqlite
 rejects file-replicas "single replica" --set server.replicas=2
 rejects pg-url "storage.postgresql.url is required" --set storage.backend=postgresql
 # shellcheck disable=SC2086
-rejects pg-secrets "must share secrets" $pg --set secrets.existingSecret=
+rejects pg-password "storage.postgresql.existingSecret or storage.postgresql.password is required" $pg \
+    --set storage.postgresql.existingSecret=
 rejects oidc-audience "oidc.audience is required" --set oidc.issuerUri=https://issuer.example
 rejects monitor-token "serviceMonitor.tokenSecret.name is required" --set serviceMonitor.enabled=true
 # shellcheck disable=SC2086

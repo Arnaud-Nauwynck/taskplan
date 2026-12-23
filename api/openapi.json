@@ -12616,6 +12616,11 @@
               "broken"
             ]
           },
+          "drainReason" : {
+            "enum" : [
+              "runnerShutdown"
+            ]
+          },
           "usage" : {
             "type" : "object",
             "additionalProperties" : false,
@@ -12783,6 +12788,11 @@
               "broken"
             ]
           },
+          "drainReason" : {
+            "enum" : [
+              "runnerShutdown"
+            ]
+          },
           "usage" : {
             "type" : "object",
             "additionalProperties" : false,
@@ -12930,6 +12940,11 @@
               "broken"
             ]
           },
+          "drainReason" : {
+            "enum" : [
+              "runnerShutdown"
+            ]
+          },
           "usage" : {
             "type" : "object",
             "additionalProperties" : false,
@@ -13069,6 +13084,11 @@
               "cleaning",
               "draining",
               "broken"
+            ]
+          },
+          "drainReason" : {
+            "enum" : [
+              "runnerShutdown"
             ]
           },
           "usage" : {
@@ -13350,6 +13370,9 @@
           "idleTimeout" : {
             "$ref" : "#/components/schemas/WorkspacePool_Body/$defs/duration"
           },
+          "shutdownGracePeriod" : {
+            "$ref" : "#/components/schemas/WorkspacePool_Body/$defs/duration"
+          },
           "maxReuses" : {
             "type" : "integer",
             "minimum" : 1
@@ -13586,6 +13609,9 @@
           "idleTimeout" : {
             "$ref" : "#/components/schemas/WorkspacePool_Body/$defs/duration"
           },
+          "shutdownGracePeriod" : {
+            "$ref" : "#/components/schemas/WorkspacePool_Body/$defs/duration"
+          },
           "maxReuses" : {
             "type" : "integer",
             "minimum" : 1
@@ -13798,6 +13824,9 @@
           "idleTimeout" : {
             "$ref" : "#/components/schemas/WorkspacePool_Body/$defs/duration"
           },
+          "shutdownGracePeriod" : {
+            "$ref" : "#/components/schemas/WorkspacePool_Body/$defs/duration"
+          },
           "maxReuses" : {
             "type" : "integer",
             "minimum" : 1
@@ -14002,6 +14031,9 @@
             "minimum" : 0
           },
           "idleTimeout" : {
+            "$ref" : "#/components/schemas/WorkspacePool_Body/$defs/duration"
+          },
+          "shutdownGracePeriod" : {
             "$ref" : "#/components/schemas/WorkspacePool_Body/$defs/duration"
           },
           "maxReuses" : {

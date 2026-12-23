@@ -26,6 +26,7 @@ public record WorkspaceCreate(
         List<String> sparsePaths,
         List<Object> executors,
         Object phase,
+        Object drainReason,
         UsageObject usage,
         Instant lastHeartbeatTime,
         Integer reuseCount,

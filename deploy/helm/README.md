@@ -31,9 +31,12 @@ Set `server.image.repository` and `runner.image.repository` accordingly. The run
 | `token-signing-keys.jwks` | private RSA keys (JWKS) that sign scoped tokens |
 | `bootstrap-token` | token of the break-glass administrator `user:admin` |
 
-With the file backend all three are optional (the server generates them on its volume and prints the bootstrap token once
-in its log). With PostgreSQL the replicas must share them. To create them, let a throw-away local server generate the
-signing keys:
+All three are optional. The server generates what is missing and prints a generated bootstrap token once in its log. It
+keeps the values on its volume (file backend) or in the database, where all replicas share them (PostgreSQL). Supply
+them yourself to keep them out of the database and its dumps, or to know the bootstrap token in advance. Choose at the
+first install: adding or removing one later replaces the value in use.
+
+To create them, let a throw-away local server generate the signing keys:
 
 ```sh
 tmp=$(mktemp -d)
@@ -58,6 +61,13 @@ helm install taskplan deploy/helm/taskplan \
   --set storage.postgresql.username=taskplan \
   --set storage.postgresql.existingSecret=taskplan-db \
   --set secrets.existingSecret=taskplan-secrets
+```
+
+`secrets.existingSecret` may be left out (see [Secrets](#secrets)). The server then prints the bootstrap token in the log of
+one replica only:
+
+```sh
+kubectl logs -l app.kubernetes.io/component=server --tail=-1 | grep 'bootstrap admin token'
 ```
 
 `Idempotency-Key` records are kept in the database, so every replica recognises a retried create. One limit remains with
@@ -87,14 +97,15 @@ plan. Both need a running server, so install the server first, then:
 
 ```sh
 kubectl port-forward svc/taskplan-server 8080:8080 &
-API=http://localhost:8080/api/v1/plans
-post() { curl -sS -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' "$API/$1" -d "$2"; }
-post root/service-account '{"id":"runner"}'
-post root/role-binding '{"id":"runner","subjects":[{"kind":"service-account","name":"runner"}],"roleRef":"runner"}'
-post root/api-key '{"id":"runner-key","serviceAccount":"runner"}'   # "secret" is shown only in this response
+API=http://localhost:8080/api/v1
+ADMIN=tp_...   # the bootstrap token: bootstrap-token of your Secret, or the one printed in the server log
+post() { curl -sS --fail-with-body -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' "$API/$1" -d "$2"; }
+post plans/root/service-account '{"id":"runner"}'
+post plans/root/role-binding '{"id":"runner","subjects":[{"kind":"service-account","name":"runner"}],"roleRef":"runner"}'
+post plans/root/api-key '{"id":"runner-key","serviceAccount":"runner"}'   # "secret" is shown only in this response
 kubectl create secret generic taskplan-runner --from-literal=token='tp_...'
-post root/plan '{"id":"demo"}'
-post demo/workspace-pool '{"id":"java","min":1,"max":4,"template":{"repository":"https://example.com/repo.git","baseRef":"main"}}'
+post plans '{"id":"demo"}'
+post plans/demo/workspace-pool '{"id":"java","min":1,"max":4,"template":{"repository":"https://example.com/repo.git","baseRef":"main"}}'
 ```
 
 ```yaml
@@ -113,7 +124,13 @@ runner:
 helm upgrade taskplan deploy/helm/taskplan --reuse-values -f runners.yaml
 ```
 
-Pods are the runners' hosts (`--host` is the pod name), so a restarted pod takes its workspaces and warm checkouts back.
+Pods are the runners' hosts (`--host` is the pod name), so a restarted pod takes back its workspaces and warm checkouts.
+A runner drains its workspaces when it stops and marks them `drainReason: runnerShutdown`; the pool keeps them until the
+pod is back. Meanwhile they count toward the pool's `max`, and the pool does no rolling update or scale down. When no
+runner has taken them back within the pool's `shutdownGracePeriod` (default `PT1H`), for example after lowering replicas or
+slots, the pool deletes them. To skip the wait, delete them, or patch `drainReason` to null. The same applies to `broken`
+workspaces that no runner holds a lease on, after a crash for example. A workspace that a runner
+registered stays listed, no longer counted by the pool, until that runner returns and cleans it up.
 The claims are not deleted when a StatefulSet is scaled down or the release uninstalled. Git credentials go in through
 `extraVolumes`, `extraVolumeMounts` and `env`.
 
@@ -124,7 +141,11 @@ store the key in a Secret, then set `serviceMonitor.enabled=true` and `serviceMo
 
 ## Smoke test on kind
 
-For minikube, replace the two `kind` commands by `minikube start` and `minikube image load taskplan-server.tar`.
+For minikube, replace the `kind` commands by `minikube start`, `minikube image load taskplan-server.tar` and, at the end,
+`minikube delete`.
+
+kind with rootless Podman needs cgroup delegation, and fails with `requires setting systemd property "Delegate=yes"`
+without it: see [kind rootless](https://kind.sigs.k8s.io/docs/user/rootless/).
 
 ```sh
 make image CONTAINER_ENGINE=podman IMAGE=localhost/taskplan-server:smoke

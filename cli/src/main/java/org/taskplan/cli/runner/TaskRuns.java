@@ -43,7 +43,9 @@ import tools.jackson.databind.node.ObjectNode;
  * The life of the tasks bound to a workspace, run by the {@code shell} executor (PRD.md, Runner side, steps 2 to 4).
  *
  * <p>For the first claimable task of an idle workspace, in priority then age order: claim it (a lease with the task's id under
- * the runner's principal, the task moves to {@code started}); create its taskrun {@code pending}; admit the workspace
+ * the runner's principal, its taskrun is created {@code pending}, then the task moves to {@code started}; in this order, so
+ * that a task this runner started always has a run, by which {@link Runner} and the health operator find it when the runner
+ * dies); admit the workspace
  * read-write and set the taskrun {@code running}; run the task's {@code spec} with {@code bash -lc} in the slot directory,
  * under the run timeout and the run context ({@code TASKPLAN_*}). While it runs the task lease is renewed every TTL/3, and
  * the run is canceled when the task is set to {@code canceled}, when its taskrun is set to {@code canceled}, or when the
@@ -151,8 +153,9 @@ final class TaskRuns {
             return;
         }
         for (Resource task : candidates(workspace)) {
-            if (claim(task, workspace)) {
-                runClaimed(task, workspace, dir, pool);
+            Claim claim = claim(task, workspace);
+            if (claim != null) {
+                runClaimed(task, claim, workspace, dir, pool);
                 return;
             }
         }
@@ -179,8 +182,9 @@ final class TaskRuns {
         List<Resource> head = new ArrayList<>(candidates.subList(0, Math.min(CANDIDATES, candidates.size())));
         Collections.shuffle(head);
         for (Resource task : head) {
-            if (claim(task, workspace)) {
-                runClaimed(task, workspace, dir, pool);
+            Claim claim = claim(task, workspace);
+            if (claim != null) {
+                runClaimed(task, claim, workspace, dir, pool);
                 return;
             }
         }
@@ -254,13 +258,16 @@ final class TaskRuns {
         return workspace.labels() == null ? Map.of() : workspace.labels();
     }
 
+    /** A claimed task: its {@code pending} taskrun and the trace of that run. */
+    private record Claim(Resource run, TraceContext trace) {}
+
     /**
-     * Takes the task: its lease, with the workspace recorded on it, then its status {@code started}. The task must be unbound or
-     * bound to this workspace.
+     * Takes the task: its lease, with the workspace recorded on it, then its {@code pending} taskrun, then its status
+     * {@code started}. The task must be unbound or bound to this workspace.
      *
-     * @return false when another runner holds the task, it is no longer ready, it is bound elsewhere, or it changed since it was read
+     * @return null when another runner holds the task, it is no longer ready, it is bound elsewhere, or it changed since it was read
      */
-    private boolean claim(Resource task, String workspace) {
+    private Claim claim(Resource task, String workspace) {
         ObjectNode lease = Json.mapper().createObjectNode();
         lease.put("id", task.id());
         lease.put("resourceType", Runner.TASK);
@@ -271,10 +278,11 @@ final class TaskRuns {
         } catch (ApiException e) {
             if (e.status() == 409) {
                 log.info("task.claim.refused", "task", task.id(), "workspace", workspace, "message", e.getMessage());
-                return false;
+                return null;
             }
             throw e;
         }
+        Claim claim = null;
         try {
             // Read again: the listed task may be older than the lease just taken.
             Resource current = api.get(task.plan(), Runner.TASK, task.id());
@@ -282,57 +290,76 @@ final class TaskRuns {
             if (status != null && !UNSTARTED.equals(status)) {
                 releaseLease(task.plan(), task.id());
                 log.info("task.claim.refused", "task", task.id(), "workspace", workspace, "status", status);
-                return false;
+                return null;
             }
             String bound = text(current, WORKSPACE_FIELD);
             if (bound != null && !bound.isBlank() && !bound.equals(workspace)) {
                 releaseLease(task.plan(), task.id());
                 log.info("task.claim.refused", "task", task.id(), "workspace", workspace, "boundTo", bound);
-                return false;
+                return null;
             }
+            claim = createTaskrun(task, workspace);
             ObjectNode patch = Json.mapper().createObjectNode();
             patch.put(STATUS, STARTED);
             api.patch(task.plan(), Runner.TASK, task.id(), patch, current.version());
         } catch (ApiException e) {
+            if (claim != null) {
+                // Not an attempt: nothing ran.
+                cancelTaskrun(claim.run().id());
+            }
             releaseLease(task.plan(), task.id());
             if (e.status() == 409) {
                 log.info("task.claim.refused", "task", task.id(), "workspace", workspace, "message", e.getMessage());
-                return false;
+                return null;
             }
             throw e;
         }
         log.info("task.claimed", "task", task.id(), "workspace", workspace);
-        return true;
+        return claim;
     }
 
-    /** Makes the taskrun, admits the workspace, runs the command and reports; undoes the claim when it cannot. */
-    private void runClaimed(Resource task, String workspace, Path dir, JsonNode pool) throws InterruptedException {
-        String runId = null;
+    /** Creates the {@code pending} taskrun of a task that is being claimed. */
+    private Claim createTaskrun(Resource task, String workspace) {
+        ObjectNode body = Json.mapper().createObjectNode();
+        body.put("task", task.id());
+        body.put(WORKSPACE_FIELD, workspace);
+        body.put("executor", SHELL);
+        body.put("command", text(task, SPEC));
+        body.put("access", "readWrite");
+        body.put(PHASE, "pending");
+        // One trace per taskrun: its id is stored on the taskrun and handed to the executors as TRACEPARENT.
+        TraceContext trace = TraceContext.newRoot(exporter != null);
+        body.put("traceId", trace.traceId());
+        body.putArray("finalizers").add(CleanupFinalizer.NAME);
+        return new Claim(api.create(config.plan(), Runner.TASKRUN, body), trace);
+    }
+
+    /** Ends a taskrun that never ran; a failure is logged, so that the rest of the claim is still undone. */
+    private void cancelTaskrun(String runId) {
         try {
-            ObjectNode body = Json.mapper().createObjectNode();
-            body.put("task", task.id());
-            body.put(WORKSPACE_FIELD, workspace);
-            body.put("executor", SHELL);
-            body.put("command", text(task, SPEC));
-            body.put("access", "readWrite");
-            body.put(PHASE, "pending");
-            // One trace per taskrun: its id is stored on the taskrun and handed to the executors as TRACEPARENT.
-            TraceContext trace = TraceContext.newRoot(exporter != null);
-            body.put("traceId", trace.traceId());
-            body.putArray("finalizers").add(CleanupFinalizer.NAME);
-            Resource run = api.create(config.plan(), Runner.TASKRUN, body);
-            runId = run.id();
+            finishTaskrun(runId, CANCELED, "error", null, clock.instant());
+        } catch (ApiException e) {
+            log.error("taskrun.cancel.failed", "taskrun", runId, "status", e.status(), "message", e.getMessage());
+        }
+    }
+
+    /** Admits the workspace, runs the command and reports; undoes the claim when it cannot. */
+    private void runClaimed(Resource task, Claim claim, String workspace, Path dir, JsonNode pool)
+            throws InterruptedException {
+        Resource run = claim.run();
+        String runId = run.id();
+        try {
             Admission admission = new WorkspaceUsage(api, config.plan()).tryAdmit(workspace, runId, Access.READ_WRITE);
             if (admission != Admission.ADMITTED) {
                 // Not an attempt: the taskrun records that nothing ran, and the task is offered again.
                 log.info("task.deferred", "task", task.id(), "workspace", workspace, "admission", admission.name());
-                finishTaskrun(run.id(), CANCELED, "error", null, clock.instant());
+                finishTaskrun(runId, CANCELED, "error", null, clock.instant());
                 unclaim(task.plan(), task.id());
                 releaseLease(task.plan(), task.id());
                 return;
             }
             recordRun.accept(workspace, new RunRef(config.plan(), runId, task.id()));
-            execute(task, run, workspace, dir, pool, trace);
+            execute(task, run, workspace, dir, pool, claim.trace());
         } catch (ApiException e) {
             log.error(
                     "task.run.failed",
@@ -344,9 +371,7 @@ final class TaskRuns {
                     e.status(),
                     "message",
                     e.getMessage());
-            if (runId != null) {
-                releaseUsage(workspace, runId);
-            }
+            releaseUsage(workspace, runId);
             releaseLease(task.plan(), task.id());
             unclaim(task.plan(), task.id());
         }
@@ -393,11 +418,15 @@ final class TaskRuns {
         } catch (UncheckedIOException | java.io.IOException e) {
             supervision = new Supervision(null, false, false, false, false, false, messageOf(e));
         }
-        if (supervision.interrupted()) {
-            Thread.currentThread().interrupt();
+        try {
+            report(task, run, workspace, dir, base, supervision, start);
+            exportRunSpan(task, run, workspace, trace, start, supervision);
+        } finally {
+            // Restored last: an interrupted thread sends no request.
+            if (supervision.interrupted()) {
+                Thread.currentThread().interrupt();
+            }
         }
-        report(task, run, workspace, dir, base, supervision, start);
-        exportRunSpan(task, run, workspace, trace, start, supervision);
     }
 
     /**
@@ -495,7 +524,8 @@ final class TaskRuns {
         Result result = null;
         long beatNanos = config.heartbeatPeriod().toNanos();
         long publishNanos = PUBLISH_PERIOD.toNanos();
-        long wait = Math.max(1, Math.min(config.heartbeatPeriod().toMillis(), PUBLISH_PERIOD.toMillis()));
+        // Short, so that a shutdown, which does not interrupt this thread, is seen at once.
+        long wait = 200;
         long lastBeat = System.nanoTime();
         long lastPublish = lastBeat;
         while (result == null && error == null) {

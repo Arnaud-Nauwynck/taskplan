@@ -77,6 +77,7 @@
       "max": { "type": "integer", "minimum": 1 },
       "minIdle": { "type": "integer", "minimum": 0 },
       "idleTimeout": { "$ref": "#/$defs/duration" },
+      "shutdownGracePeriod": { "$ref": "#/$defs/duration" },
       "maxReuses": { "type": "integer", "minimum": 1 },
       "runTimeout": { "$ref": "#/$defs/duration" }
     },

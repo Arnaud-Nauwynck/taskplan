@@ -20,15 +20,29 @@ import tools.jackson.databind.node.ObjectNode;
  * The Jira REST calls of the issue importer: runs a JQL search over every page and fetches each issue's comments, waiting out
  * {@code 429} answers before a retry. The transport and the sleep are injected, so the tests need no network.
  *
- * <p>The endpoints (Jira Cloud REST v3): {@code GET /rest/api/3/search/jql} with {@code fields=*all}, paged by
- * {@code nextPageToken} until {@code isLast}; and {@code GET /rest/api/3/issue/{key}/comment}, paged by {@code startAt}.
- * Basic authentication with an email and an API token when a user is given, else a bearer token. These are Jira Cloud
- * endpoints: Jira Data Center and Server have no {@code search/jql} and are not supported.
+ * <p>The endpoints depend on the {@link Deployment}. Jira Cloud (REST v3): {@code GET /rest/api/3/search/jql} with
+ * {@code fields=*all}, paged by {@code nextPageToken} until {@code isLast}. Jira Data Center and Server (REST v2):
+ * {@code GET /rest/api/2/search} with {@code fields=*all}, paged by {@code startAt} until {@code total}. Both read comments
+ * from {@code GET /rest/api/{2|3}/issue/{key}/comment}, paged by {@code startAt}. Basic authentication with an email and an
+ * API token when a user is given, else a bearer token.
  */
 final class JiraClient {
 
     /** Items per page asked from every endpoint (Jira's maximum for search). */
     static final int PAGE_SIZE = 100;
+
+    /** Which Jira product is called: Cloud serves REST v3, Data Center and Server serve REST v2. */
+    enum Deployment {
+        CLOUD("/rest/api/3"),
+        SERVER("/rest/api/2");
+
+        /** The REST API path prefix of this deployment. */
+        final String apiPath;
+
+        Deployment(String apiPath) {
+            this.apiPath = apiPath;
+        }
+    }
 
     /** Retries after a rate-limit answer before the request fails. */
     static final int MAX_RATE_LIMIT_RETRIES = 3;
@@ -59,11 +73,17 @@ final class JiraClient {
     }
 
     private final String baseUrl;
+    private final Deployment deployment;
     private final Transport transport;
     private final Sleeper sleeper;
 
     JiraClient(String baseUrl, Transport transport, Sleeper sleeper) {
+        this(baseUrl, Deployment.CLOUD, transport, sleeper);
+    }
+
+    JiraClient(String baseUrl, Deployment deployment, Transport transport, Sleeper sleeper) {
         this.baseUrl = baseUrl;
+        this.deployment = deployment;
         this.transport = transport;
         this.sleeper = sleeper;
     }
@@ -72,7 +92,7 @@ final class JiraClient {
      * A client that calls {@code baseUrl} over HTTPS. {@code user} (null for none) with {@code token} gives basic
      * authentication; with no user the token is sent as a bearer token.
      */
-    static JiraClient http(String baseUrl, String user, String token) {
+    static JiraClient http(String baseUrl, Deployment deployment, String user, String token) {
         HttpClient http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(30))
                 .followRedirects(HttpClient.Redirect.NORMAL)
@@ -95,13 +115,14 @@ final class JiraClient {
                     response.headers().firstValue("Retry-After").orElse(null),
                     response.body());
         };
-        return new JiraClient(stripTrailingSlash(baseUrl), transport, Thread::sleep);
+        return new JiraClient(stripTrailingSlash(baseUrl), deployment, transport, Thread::sleep);
     }
 
-    /** The search URL for one page; {@code pageToken} is null for the first page. */
+    /** The Cloud search URL for one page; {@code pageToken} is null for the first page. */
     static String searchUrl(String baseUrl, String jql, String pageToken) {
         StringBuilder url = new StringBuilder(baseUrl)
-                .append("/rest/api/3/search/jql?jql=")
+                .append(Deployment.CLOUD.apiPath)
+                .append("/search/jql?jql=")
                 .append(encode(jql))
                 .append("&fields=*all&maxResults=")
                 .append(PAGE_SIZE);
@@ -111,14 +132,24 @@ final class JiraClient {
         return url.toString();
     }
 
+    /** The Data Center / Server search URL for one page starting at {@code startAt}. */
+    static String searchUrlServer(String baseUrl, String jql, int startAt) {
+        return baseUrl + Deployment.SERVER.apiPath + "/search?jql=" + encode(jql) + "&fields=*all&startAt=" + startAt
+                + "&maxResults=" + PAGE_SIZE;
+    }
+
     /** The comments URL for one page of an issue. */
-    static String commentsUrl(String baseUrl, String key, int startAt) {
-        return baseUrl + "/rest/api/3/issue/" + encode(key) + "/comment?startAt=" + startAt + "&maxResults="
+    static String commentsUrl(String baseUrl, Deployment deployment, String key, int startAt) {
+        return baseUrl + deployment.apiPath + "/issue/" + encode(key) + "/comment?startAt=" + startAt + "&maxResults="
                 + PAGE_SIZE;
     }
 
     /** Every issue matched by {@code jql}, across all pages. */
     List<JsonNode> search(String jql) throws IOException, InterruptedException {
+        return deployment == Deployment.SERVER ? searchServer(jql) : searchCloud(jql);
+    }
+
+    private List<JsonNode> searchCloud(String jql) throws IOException, InterruptedException {
         List<JsonNode> issues = new ArrayList<>();
         String next = null;
         do {
@@ -131,12 +162,30 @@ final class JiraClient {
         return issues;
     }
 
+    private List<JsonNode> searchServer(String jql) throws IOException, InterruptedException {
+        List<JsonNode> issues = new ArrayList<>();
+        int startAt = 0;
+        while (true) {
+            JsonNode page = json(searchUrlServer(baseUrl, jql, startAt));
+            JsonNode items = page.path("issues");
+            if (!items.isArray() || items.isEmpty()) {
+                break;
+            }
+            items.forEach(issues::add);
+            startAt += items.size();
+            if (startAt >= page.path("total").asInt(startAt)) {
+                break;
+            }
+        }
+        return issues;
+    }
+
     /** Every comment of one issue, across all pages. */
     List<JsonNode> comments(String key) throws IOException, InterruptedException {
         List<JsonNode> comments = new ArrayList<>();
         int startAt = 0;
         while (true) {
-            JsonNode page = json(commentsUrl(baseUrl, key, startAt));
+            JsonNode page = json(commentsUrl(baseUrl, deployment, key, startAt));
             JsonNode items = page.path("comments");
             if (!items.isArray() || items.isEmpty()) {
                 break;

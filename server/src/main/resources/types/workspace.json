@@ -42,6 +42,7 @@
         "items": { "enum": ["shell", "container", "prompt"] }
       },
       "phase": { "enum": ["provisioning", "idle", "busy", "cleaning", "draining", "broken"] },
+      "drainReason": { "enum": ["runnerShutdown"] },
       "usage": {
         "type": "object",
         "additionalProperties": false,

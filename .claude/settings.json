@@ -5,7 +5,11 @@
       "Bash(make helm-test)",
       "Bash(make image:*)",
       "Bash(make image-runner:*)",
-      "Bash(sh deploy/helm/test.sh)"
+      "Bash(sh deploy/helm/test.sh)",
+      "Bash(kind:*)",
+      "Bash(minikube:*)",
+      "Bash(kubectl:*)",
+      "Bash(podman:*)"
     ]
   },
   "hooks": {

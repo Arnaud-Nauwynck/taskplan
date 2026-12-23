@@ -55,6 +55,9 @@ final class WorkspaceProvisioner implements Provisioner {
     /** The longest one git command or setup command may run. */
     static final Duration STEP_TIMEOUT = Duration.ofHours(1);
 
+    /** How long a process left by a killed runner has to end before it is killed. */
+    private static final Duration KILL_GRACE = Duration.ofSeconds(10);
+
     /** How much of the output of a failed step goes into the message. */
     private static final int MESSAGE_TAIL = 1000;
 
@@ -107,6 +110,20 @@ final class WorkspaceProvisioner implements Provisioner {
         } catch (IOException | RuntimeException e) {
             return false;
         }
+    }
+
+    @Override
+    public int killLeftovers(int slot) throws InterruptedException {
+        try {
+            Files.createDirectories(root.resolve("slots"));
+            // The lock of a killed runner is free: while it is held, the processes in the slot are not leftovers.
+            claim(slot);
+        } catch (ProvisionException e) {
+            return 0;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return SlotProcesses.kill(slotPath(root, slot), KILL_GRACE);
     }
 
     @Override

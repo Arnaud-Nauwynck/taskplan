@@ -955,6 +955,7 @@ Preparing a workspace (clone, submodules, sparse checkout, dependency caches) is
 | `usage` | no | runner | Active runs: at most one read-write run id, any number of read-only run ids; writer set while `busy` |
 | `lastHeartbeatTime` | yes | runner | Mirrors the workspace lease |
 | `message` | no | runner | Why provisioning failed (`broken`) |
+| `drainReason` | no | runner | `runnerShutdown` when the runner drained the workspace on stopping; removed when it leaves `draining` |
 
 **Lifecycle and reuse**
 
@@ -976,6 +977,8 @@ Preparing a workspace (clone, submodules, sparse checkout, dependency caches) is
 - A scheduler operator binds a ready task to a matching workspace in phase idle, like `pod.spec.nodeName`; or, in a pool with `mode: pull`, a runner pulls work itself with `next --claim` filtered on its labels.
 - Workspace lease expires → operator marks it `broken` → its task leases are released → tasks become ready again elsewhere.
 - `draining`: no new bindings; running executions finish.
+- A runner that shuts down cancels and reports its runs, drains its workspaces with `drainReason: runnerShutdown` and unbinds the tasks that have not started on them. The pool keeps those workspaces, so that warm checkouts survive a restart; the restarted runner reactivates them. A runner that does not take its lease again within the pool's `shutdownGracePeriod` is taken as removed, and the pool deletes its free workspaces.
+- The same period applies to a `broken` workspace that no runner holds a lease on (a crashed or removed runner): the pool deletes it once free. A broken workspace whose runner holds its lease is kept, to be reprovisioned.
 
 Open points:
 
@@ -1038,6 +1041,7 @@ A workspace-pool is the factory for workspaces: it holds the template every work
 | `minIdle` | no | Warm workspaces kept ready for instant binding |
 | `idleTimeout` | no | Idle workspaces above `min` are deleted after this duration |
 | `maxReuses` | no | Forced reprovision after N tasks |
+| `shutdownGracePeriod` | no | ISO 8601 duration, default `PT1H`: how long a workspace drained by a runner shutdown, or broken without a runner lease, waits for its runner before the pool deletes it |
 | `runTimeout` | no | ISO 8601 duration, default `PT1H`: default run timeout for tasks bound to this pool when the task sets no `timeout` |
 
 **Pool operator**

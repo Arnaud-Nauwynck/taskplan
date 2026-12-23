@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InterruptedIOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -309,7 +311,23 @@ class RunnerTest {
 
         awaitPhase("idle");
         assertThat(provisioner.provisioned).hasValue(1);
+        assertThat(fieldOfSlot1("drainReason")).isNull();
         runner.shutdown();
+    }
+
+    @Test
+    void shutdownMarksItsDrainButNotOneSomeoneElseStarted() throws InterruptedException {
+        runner = runner(2, HOST);
+        runner.start();
+        awaitPhase("idle");
+        set("phase", "draining");
+
+        runner.shutdown();
+
+        assertThat(fieldOfSlot1("drainReason")).isNull();
+        assertThat(api.get(PLAN, "workspace", "host1/pool-a/slot-2").additionalProperties())
+                .containsEntry("phase", "draining")
+                .containsEntry("drainReason", "runnerShutdown");
     }
 
     @Test
@@ -325,6 +343,67 @@ class RunnerTest {
         assertThat(provisioner.current).isEmpty();
     }
 
+    @Test
+    void shutdownDuringARunReportsItBeforeDraining(@TempDir Path root) throws Exception {
+        Files.createDirectories(root.resolve("slots/1"));
+        api.create(
+                PLAN,
+                "task",
+                Json.mapper()
+                        .createObjectNode()
+                        .put("id", "task-1")
+                        .put("status", "unstarted")
+                        .put("spec", "touch running; sleep 60")
+                        .put("workspace", SLOT_1));
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        runner = new Runner(
+                api,
+                new Runner.Config(PLAN, POOL, 1, root, HOST, Map.of(), Duration.ofSeconds(90)),
+                new RunnerLog(new PrintStream(stderr, true, StandardCharsets.UTF_8), clock),
+                clock,
+                provisioner,
+                "http://127.0.0.1:1",
+                null);
+        runner.start();
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (!Files.exists(root.resolve("slots/1/running")) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(root.resolve("slots/1/running")).exists();
+
+        runner.shutdown();
+
+        assertThat(fieldOfSlot1("phase")).isEqualTo("draining");
+        assertThat(api.list(new ListOptions(PLAN, "taskrun", true, null, null, 0, null))
+                        .items())
+                .singleElement()
+                .satisfies(run -> assertThat(run.additionalProperties()).containsEntry("phase", "canceled"));
+        assertThat(api.get(PLAN, "task", "task-1").additionalProperties())
+                .containsEntry("status", "unstarted")
+                .doesNotContainKey("workspace");
+        assertThat(api.exists("lease", "task-1")).isFalse();
+    }
+
+    @Test
+    void shutdownUnbindsTheTasksThatHaveNotStarted() {
+        api.putTask("queued", SLOT_1);
+        api.create(
+                PLAN,
+                "task",
+                Json.mapper()
+                        .createObjectNode()
+                        .put("id", "done")
+                        .put("status", "completed")
+                        .put("workspace", SLOT_1));
+        runner = runner(1, HOST);
+        runner.start();
+
+        runner.shutdown();
+
+        assertThat(api.get(PLAN, "task", "queued").additionalProperties()).doesNotContainKey("workspace");
+        assertThat(api.get(PLAN, "task", "done").additionalProperties()).containsEntry("workspace", SLOT_1);
+    }
+
     static class FakeProvisioner implements Provisioner {
 
         final AtomicInteger provisioned = new AtomicInteger();
@@ -335,6 +414,15 @@ class RunnerTest {
 
         private static String key(String workspace, Spec spec) {
             return workspace + spec.repository() + spec.sparsePaths() + spec.submodules();
+        }
+
+        /** The slots whose leftovers were killed, each with the number of cleanings done by then. */
+        final List<String> killed = new CopyOnWriteArrayList<>();
+
+        @Override
+        public int killLeftovers(int slot) {
+            killed.add(slot + " after " + cleaned.get() + " cleanings");
+            return 0;
         }
 
         @Override
@@ -597,6 +685,103 @@ class RunnerTest {
         runner.shutdown();
     }
 
+    /** A run of a task claimed by a runner process that was killed: nothing was released. */
+    private void orphanedRun(String boundTo) {
+        api.create(
+                PLAN,
+                "task",
+                Json.mapper()
+                        .createObjectNode()
+                        .put("id", "2026-12-22:7")
+                        .put("status", "started")
+                        .put("workspace", boundTo));
+        api.create(
+                PLAN,
+                "lease",
+                Json.mapper()
+                        .createObjectNode()
+                        .put("id", "2026-12-22:7")
+                        .put("resourceType", "task")
+                        .put("workspace", SLOT_1));
+        createTaskrun("2026-12-22:8", "running");
+        ObjectNode patch = Json.mapper().createObjectNode().put("task", "2026-12-22:7");
+        api.patch(PLAN, "taskrun", "2026-12-22:8", patch, null);
+        set("usage", Map.of("readWrite", "2026-12-22:8"));
+        set("phase", "busy");
+    }
+
+    /** Restarts without a shutdown of the first runner, whose lease is still live. */
+    private void restartAfterAKill(String boundTo) throws InterruptedException {
+        idleRunner();
+        Runner killed = runner;
+        orphanedRun(boundTo);
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("idle");
+        runner.reconcile(SLOT_1); // waits for the first pass of the new runner to end
+        killed.shutdown();
+    }
+
+    @Test
+    void restartEndsTheRunLeftInABusyWorkspace() throws InterruptedException {
+        restartAfterAKill(SLOT_1);
+
+        // Once by each of the two runners, before the second one cleans.
+        assertThat(provisioner.killed).containsExactly("1 after 0 cleanings", "1 after 0 cleanings");
+        Resource run = api.get(PLAN, "taskrun", "2026-12-22:8");
+        assertThat(run.additionalProperties())
+                .containsEntry("phase", "failed")
+                .containsEntry("reason", "stuck")
+                .containsEntry("endTime", NOW.toString());
+        assertThat(run.finalizers()).isNull();
+        assertThat(api.get(PLAN, "task", "2026-12-22:7").additionalProperties())
+                .containsEntry("status", "unstarted")
+                .doesNotContainKey("workspace");
+        assertThat(api.exists("lease", "2026-12-22:7")).isFalse();
+        assertThat(provisioner.cleaned).hasValue(1);
+        assertThat(provisioner.branches).contains("taskplan/2026-12-22-7 taskplan/2026-12-22-7-run-2026-12-22-8");
+        assertThat(provisioner.provisioned).hasValue(1);
+    }
+
+    @Test
+    void restartRequeuesATaskWhoseRunWasNotAdmittedYet() throws InterruptedException {
+        idleRunner();
+        Runner killed = runner;
+        orphanedRun(SLOT_1);
+        api.patch(
+                PLAN,
+                "taskrun",
+                "2026-12-22:8",
+                Json.mapper().createObjectNode().put("phase", "pending"),
+                null);
+        set("usage", null);
+        set("phase", "idle");
+        runner = runner(1, HOST);
+        runner.start();
+        runner.reconcile(SLOT_1);
+        killed.shutdown();
+
+        assertThat(api.get(PLAN, "taskrun", "2026-12-22:8").additionalProperties())
+                .containsEntry("phase", "failed")
+                .containsEntry("reason", "stuck");
+        assertThat(api.get(PLAN, "task", "2026-12-22:7").additionalProperties())
+                .containsEntry("status", "unstarted")
+                .doesNotContainKey("workspace");
+        assertThat(api.exists("lease", "2026-12-22:7")).isFalse();
+    }
+
+    @Test
+    void restartLeavesATaskBoundElsewhereSince() throws InterruptedException {
+        restartAfterAKill("host1/pool-a/slot-9");
+
+        assertThat(api.get(PLAN, "task", "2026-12-22:7").additionalProperties())
+                .containsEntry("status", "started")
+                .containsEntry("workspace", "host1/pool-a/slot-9");
+        assertThat(api.exists("lease", "2026-12-22:7")).isTrue();
+        assertThat(api.get(PLAN, "taskrun", "2026-12-22:8").additionalProperties())
+                .containsEntry("phase", "failed");
+    }
+
     @Test
     void rejectsTooShortTtlAndTooManySlots() {
         assertThatThrownBy(() -> new Runner.Config(PLAN, POOL, 1, Path.of("/r"), HOST, Map.of(), Duration.ofSeconds(2)))
@@ -725,6 +910,7 @@ class RunnerTest {
 
         @Override
         public synchronized Resource get(String plan, String type, String id) {
+            refuseInterrupted();
             Resource found = store.get(key(type, id));
             if (found == null) {
                 throw new ApiException(404, "not found", "");
@@ -734,6 +920,7 @@ class RunnerTest {
 
         @Override
         public synchronized ListPage list(ListOptions options) {
+            refuseInterrupted();
             List<Resource> items = new ArrayList<>();
             String[] field = options.fieldSelector() == null
                     ? null
@@ -752,6 +939,7 @@ class RunnerTest {
 
         @Override
         public synchronized Resource create(String plan, String type, ObjectNode body) {
+            refuseInterrupted();
             // Types with day ids come without one.
             String id = body.has("id") ? body.get("id").asString() : "2026-12-22:" + (100 + version);
             if (store.containsKey(key(type, id))) {
@@ -772,6 +960,7 @@ class RunnerTest {
         @Override
         public synchronized Resource patch(
                 String plan, String type, String id, ObjectNode patch, Long expectedVersion) {
+            refuseInterrupted();
             Resource current = get(plan, type, id);
             if (expectedVersion != null && expectedVersion != current.version()) {
                 throw new ApiException(409, "version conflict", "");
@@ -809,6 +998,13 @@ class RunnerTest {
                     resource(type, id, current.additionalProperties(), current.labels(), current.finalizers(), NOW);
             store.put(key(type, id), deleting);
             return deleting;
+        }
+
+        /** As the HTTP client, which sends nothing from an interrupted thread. */
+        private static void refuseInterrupted() {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new UncheckedIOException(new InterruptedIOException("interrupted"));
+            }
         }
 
         @Override

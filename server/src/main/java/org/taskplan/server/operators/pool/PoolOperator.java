@@ -45,7 +45,13 @@ import tools.jackson.databind.node.ObjectNode;
  * <ul>
  *   <li>a workspace is <em>current</em> when its label {@link #TEMPLATE_LABEL} is the hash of the pool template and its
  *       {@code reuseCount} is below {@code maxReuses}; any other workspace of the pool is <em>stale</em>;
- *   <li>a {@code draining} workspace that is not in use and has no open task bound to it is deleted, with its lease;
+ *   <li>a {@code draining} workspace that is not in use and has no open task bound to it is deleted, with its lease, unless
+ *       its runner drained it when shutting down ({@code drainReason: runnerShutdown}): that one is kept, warm checkout
+ *       included, for the restarted runner to reactivate. When no runner has held a lease on it for
+ *       {@code shutdownGracePeriod} (default {@link #DEFAULT_SHUTDOWN_GRACE}), it is deleted too;
+ *   <li>a {@code broken} workspace that is not in use and has no open task bound to it is deleted, with its lease, once no
+ *       runner has held a lease on it for {@code shutdownGracePeriod}; while its runner holds one, it is left for that
+ *       runner to reprovision;
  *   <li>rolling update: while no workspace is unavailable (draining, provisioning or broken), one idle, free, stale one is
  *       set {@code draining}, so at most one workspace is unavailable at a time;
  *   <li>scale down: with no pending demand and no unavailable workspace, idle free workspaces that have been idle for
@@ -61,7 +67,8 @@ import tools.jackson.databind.node.ObjectNode;
  * id stays taken until it is gone.
  *
  * <p>A new workspace goes on a host that matches {@code hostSelector}. A host is advertised by the workspaces its runner
- * registered: its labels are the labels of those workspaces, and the selector key {@code host} matches its name. Hosts are
+ * registered (not counting those being deleted, drained by a runner shutdown, or broken without a runner lease): its
+ * labels are the labels of those workspaces, and the selector key {@code host} matches its name. Hosts are
  * chosen by the fewest workspaces of the pool, then by name. A new workspace takes the id {@code <host>/<pool>/slot-<n>}, the
  * id the runner of that host uses for its slots, and is labelled {@code pool=<id>} and {@link #TEMPLATE_LABEL}. It has no
  * lease yet: the runner of its host takes it, provisions it and sets it {@code idle}. Until then the workspace health
@@ -70,7 +77,8 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>A workspace without the {@link #TEMPLATE_LABEL} label (one registered by a runner before this operator) is adopted: the
  * label is set to the current template hash, and the pool is left alone for that cycle.
  *
- * <p>Idle times are kept in memory: after a restart, the idle workspaces count as idle from the first cycle that sees them.
+ * <p>Idle times and shutdown grace periods are kept in memory: after a restart, they count from the first cycle that sees the
+ * workspace.
  *
  * <p>Runs as the {@code system:pool} principal, and leads through the lease {@code operator.pool} when an election is given.
  */
@@ -85,6 +93,9 @@ public final class PoolOperator implements AutoCloseable {
     /** Workspace label: the hash of the pool template the workspace was provisioned from. */
     public static final String TEMPLATE_LABEL = "poolTemplate";
 
+    /** The {@code shutdownGracePeriod} of a pool that sets none. */
+    public static final Duration DEFAULT_SHUTDOWN_GRACE = Duration.ofHours(1);
+
     private static final Logger LOG = LoggerFactory.getLogger(PoolOperator.class);
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final int PAGE_SIZE = 500;
@@ -95,6 +106,8 @@ public final class PoolOperator implements AutoCloseable {
     private static final String READY_LABEL = "ready";
     private static final String HOST_KEY = "host";
     private static final String DRAINING = "draining";
+    private static final String DRAIN_REASON = "drainReason";
+    private static final String RUNNER_SHUTDOWN = "runnerShutdown";
     private static final String PROVISIONING = "provisioning";
     private static final String BROKEN = "broken";
     private static final String IDLE = "idle";
@@ -107,6 +120,8 @@ public final class PoolOperator implements AutoCloseable {
     private final ScheduledExecutorService executor;
     /** When each idle, free workspace was first seen idle; in memory only. */
     private final Map<Ref, Instant> idleSince = new HashMap<>();
+    /** When each free, shutdown-drained or broken workspace was first seen without a runner lease; in memory only. */
+    private final Map<Ref, Instant> abandonedSince = new HashMap<>();
 
     /**
      * @param api the client, running as {@code system:pool}
@@ -153,6 +168,7 @@ public final class PoolOperator implements AutoCloseable {
         List<Resource> pools = listAll(POOL_TYPE);
         if (pools.isEmpty()) {
             idleSince.clear();
+            abandonedSince.clear();
             return;
         }
         // workspaces first: a lease or a task taken after this list is then not seen, which only delays a decision
@@ -160,9 +176,10 @@ public final class PoolOperator implements AutoCloseable {
         List<Resource> tasks = listAll(TASK_TYPE);
         Map<String, Map<String, String>> hosts = hosts(workspaces);
         Set<Ref> idle = new HashSet<>();
+        Set<Ref> abandoned = new HashSet<>();
         for (Resource pool : pools) {
             try {
-                reconcilePool(pool, workspaces, tasks, hosts, now, idle);
+                reconcilePool(pool, workspaces, tasks, hosts, now, idle, abandoned);
             } catch (VersionConflictException conflict) {
                 LOG.debug("pool {} or one of its workspaces changed; retrying next cycle", pool.id());
             } catch (ApiException e) {
@@ -170,6 +187,7 @@ public final class PoolOperator implements AutoCloseable {
             }
         }
         idleSince.keySet().retainAll(idle);
+        abandonedSince.keySet().retainAll(abandoned);
     }
 
     private void reconcilePool(
@@ -178,7 +196,8 @@ public final class PoolOperator implements AutoCloseable {
             List<Resource> tasks,
             Map<String, Map<String, String>> hosts,
             Instant now,
-            Set<Ref> idle) {
+            Set<Ref> idle,
+            Set<Ref> abandoned) {
         Spec spec = Spec.of(pool);
         if (spec == null) {
             LOG.warn("pool {} has no valid min, max or idleTimeout; not reconciled", pool.id());
@@ -208,10 +227,10 @@ public final class PoolOperator implements AutoCloseable {
         Set<String> bound = boundWorkspaces(tasks, plan);
         int demand = demand(tasks, plan, pool.id());
 
-        // finished drains: the workspace has no run, no task and no lease left to keep
+        // finished drains, and workspaces whose runner is gone: no run, no task and no lease left to keep
         List<Resource> live = new ArrayList<>();
         for (Resource ws : mine) {
-            if (DRAINING.equals(phase(ws)) && isFree(ws, bound)) {
+            if (isRemovable(ws, spec, bound, now, abandoned)) {
                 delete(ws);
             } else {
                 live.add(ws);
@@ -278,6 +297,47 @@ public final class PoolOperator implements AutoCloseable {
         // a cycle that drains creates nothing: at most one workspace is unavailable at a time
         if (need > 0 && !drained) {
             create(pool, spec, mine, workspaces, hosts, need, now);
+        }
+    }
+
+    /**
+     * Whether a workspace is to be deleted now: free, and either drained (after a runner shutdown, only once its runner is
+     * taken as removed) or broken with its runner taken as removed.
+     */
+    private boolean isRemovable(Resource ws, Spec spec, Set<String> bound, Instant now, Set<Ref> abandoned) {
+        if (!isFree(ws, bound)) {
+            return false;
+        }
+        if (DRAINING.equals(phase(ws))) {
+            return !drainedByShutdown(ws) || isAbandoned(ws, spec, now, abandoned);
+        }
+        return BROKEN.equals(phase(ws)) && isAbandoned(ws, spec, now, abandoned);
+    }
+
+    /**
+     * Whether no runner has held a lease on a workspace for the grace period of its pool: its runner is
+     * taken as removed. Records in {@code abandoned} the workspaces whose period is running.
+     */
+    private boolean isAbandoned(Resource ws, Spec spec, Instant now, Set<Ref> abandoned) {
+        if (spec.shutdownGrace() == null) {
+            return false;
+        }
+        if (isLeased(ws)) {
+            // the runner is there: it reactivates or reprovisions the workspace
+            return false;
+        }
+        Ref ref = new Ref(ws.plan(), ws.id());
+        abandoned.add(ref);
+        Instant since = abandonedSince.computeIfAbsent(ref, r -> now);
+        return !now.isBefore(since.plus(spec.shutdownGrace()));
+    }
+
+    private boolean isLeased(Resource ws) {
+        try {
+            api.get(new ResourceKey(LEASE_TYPE, ws.plan(), ws.id()));
+            return true;
+        } catch (NotFoundException noLease) {
+            return false;
         }
     }
 
@@ -356,7 +416,9 @@ public final class PoolOperator implements AutoCloseable {
     }
 
     private void drain(Resource ws, String reason) {
-        api.patch(ResourceKey.of(ws), JSON.createObjectNode().put("phase", DRAINING), ws.version());
+        // a mark left from an earlier runner shutdown would keep the workspace from being deleted
+        ObjectNode patch = JSON.createObjectNode().put("phase", DRAINING).putNull(DRAIN_REASON);
+        api.patch(ResourceKey.of(ws), patch, ws.version());
         LOG.info("workspace {} draining: {}", ws.id(), reason);
     }
 
@@ -405,6 +467,10 @@ public final class PoolOperator implements AutoCloseable {
         return status == null || OPEN.contains(status);
     }
 
+    private static boolean drainedByShutdown(Resource ws) {
+        return RUNNER_SHUTDOWN.equals(text(ws.body(), DRAIN_REASON));
+    }
+
     /** A workspace is in use by a run, or bound by an open task: it must not be deleted. */
     private static boolean isFree(Resource ws, Set<String> bound) {
         return !inUse(ws) && !bound.contains(ws.id());
@@ -437,11 +503,14 @@ public final class PoolOperator implements AutoCloseable {
     }
 
     /** The labels of each host: those of its workspaces, keyed by name in the host map. */
-    private static Map<String, Map<String, String>> hosts(List<Resource> workspaces) {
+    private Map<String, Map<String, String>> hosts(List<Resource> workspaces) {
         Map<String, Map<String, String>> hosts = new TreeMap<>();
         for (Resource ws : workspaces) {
             String host = text(ws.body(), "host");
-            if (host != null) {
+            boolean gone = ws.isDeleting()
+                    || (DRAINING.equals(phase(ws)) && drainedByShutdown(ws))
+                    || (BROKEN.equals(phase(ws)) && !isLeased(ws));
+            if (host != null && !gone) {
                 hosts.computeIfAbsent(host, h -> new LinkedHashMap<>()).putAll(ws.labels());
             }
         }
@@ -525,6 +594,7 @@ public final class PoolOperator implements AutoCloseable {
      * @param minIdle the idle (or provisioning) workspaces kept ready
      * @param idleTimeout how long an idle workspace may stay above {@code minIdle}, or null for no scale down
      * @param maxReuses the reuse count that forces a reprovision, or null
+     * @param shutdownGrace how long a shutdown-drained or broken workspace waits for its runner, or null to wait forever
      * @param hostSelector the labels a host must have, as in {@code hostSelector}
      */
     record Spec(
@@ -535,6 +605,7 @@ public final class PoolOperator implements AutoCloseable {
             int minIdle,
             Duration idleTimeout,
             Integer maxReuses,
+            Duration shutdownGrace,
             Map<String, String> hostSelector) {
 
         /** The spec of the pool, or null when its min or max is not usable. */
@@ -545,15 +616,7 @@ public final class PoolOperator implements AutoCloseable {
             if (min < 0 || max < 1 || min > max || !body.path("template").isObject()) {
                 return null;
             }
-            Duration idleTimeout = null;
-            String idle = text(body, "idleTimeout");
-            if (idle != null) {
-                try {
-                    idleTimeout = Duration.parse(idle);
-                } catch (DateTimeParseException e) {
-                    LOG.warn("pool {} has an idleTimeout that is not a duration: {}", pool.id(), idle);
-                }
-            }
+            Duration idleTimeout = duration(pool, "idleTimeout", null);
             Integer maxReuses =
                     body.path("maxReuses").isInt() ? body.path("maxReuses").asInt() : null;
             Map<String, String> selector = new LinkedHashMap<>();
@@ -569,7 +632,22 @@ public final class PoolOperator implements AutoCloseable {
                     Math.max(0, body.path("minIdle").asInt(0)),
                     idleTimeout,
                     maxReuses,
+                    duration(pool, "shutdownGracePeriod", DEFAULT_SHUTDOWN_GRACE),
                     selector);
+        }
+
+        /** The duration in {@code field}: {@code absent} when the pool has none, null when it cannot be read. */
+        private static Duration duration(Resource pool, String field, Duration absent) {
+            String value = text(pool.body(), field);
+            if (value == null) {
+                return absent;
+            }
+            try {
+                return Duration.parse(value);
+            } catch (DateTimeParseException e) {
+                LOG.warn("pool {} field {} is not a duration: {}", pool.id(), field, value);
+                return null;
+            }
         }
     }
 }

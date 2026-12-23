@@ -4,10 +4,10 @@ Ingress: {{ ternary "https" "http" .Values.ingress.tls.enabled }}://{{ .Values.i
 {{- end }}
 
 Port-forward: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "taskplan.serverName" . }} 8080:{{ .Values.service.port }}
-{{- if not (include "taskplan.secretName" .) }}
+{{- if not (or .Values.secrets.existingSecret .Values.secrets.bootstrapToken) }}
 
 The bootstrap admin token was generated and printed once in the log of the first start:
-  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "taskplan.serverName" . }} | grep "bootstrap admin token"
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=server --tail=-1 | grep "bootstrap admin token"
 {{- end }}
 {{- if and (eq .Values.storage.backend "file") (not .Values.storage.persistence.enabled) }}
 

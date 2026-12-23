@@ -1461,6 +1461,7 @@ export interface Workspace {
   sparsePaths?: string[];
   executors: ("shell" | "container" | "prompt")[];
   phase: "provisioning" | "idle" | "busy" | "cleaning" | "draining" | "broken";
+  drainReason?: "runnerShutdown";
   usage?: {
     readWrite?: string | null;
     readOnly?: string[];
@@ -1491,6 +1492,7 @@ export interface WorkspaceCreate {
   sparsePaths?: string[];
   executors: ("shell" | "container" | "prompt")[];
   phase: "provisioning" | "idle" | "busy" | "cleaning" | "draining" | "broken";
+  drainReason?: "runnerShutdown";
   usage?: {
     readWrite?: string | null;
     readOnly?: string[];
@@ -1521,6 +1523,7 @@ export interface WorkspaceReplace {
   sparsePaths?: string[];
   executors: ("shell" | "container" | "prompt")[];
   phase: "provisioning" | "idle" | "busy" | "cleaning" | "draining" | "broken";
+  drainReason?: "runnerShutdown";
   usage?: {
     readWrite?: string | null;
     readOnly?: string[];
@@ -1600,6 +1603,7 @@ export interface WorkspacePool {
   max: number;
   minIdle?: number;
   idleTimeout?: string;
+  shutdownGracePeriod?: string;
   maxReuses?: number;
   runTimeout?: string;
   /** Body fields of the type. */
@@ -1645,6 +1649,7 @@ export interface WorkspacePoolCreate {
   max: number;
   minIdle?: number;
   idleTimeout?: string;
+  shutdownGracePeriod?: string;
   maxReuses?: number;
   runTimeout?: string;
   /** Body fields of the type. */
@@ -1690,6 +1695,7 @@ export interface WorkspacePoolReplace {
   max: number;
   minIdle?: number;
   idleTimeout?: string;
+  shutdownGracePeriod?: string;
   maxReuses?: number;
   runTimeout?: string;
   /** Body fields of the type. */

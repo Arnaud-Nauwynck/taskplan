@@ -128,7 +128,7 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName | quote }}
                   key: bootstrap-token
-                  optional: {{ not $pg }}
+                  optional: true
             {{- end }}
             {{- if .Values.oidc.issuerUri }}
             - name: TASKPLAN_OIDC_ISSUERURI

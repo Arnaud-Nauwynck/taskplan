@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -17,9 +19,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.taskplan.cli.runner.Provisioner.ProvisionException;
 import org.taskplan.cli.runner.Provisioner.Spec;
+import org.taskplan.cli.runner.ShellExecutor.RunContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -85,6 +91,65 @@ class WorkspaceProvisionerTest {
         assertThat(provisioner.mirrorPath(spec.repository())).isDirectory();
         assertThat(provisioner.isCurrent(1, "ws-1", spec)).isTrue();
         assertThat(provisioner.isCurrent(1, "ws-2", spec)).isFalse();
+    }
+
+    @Test
+    @Timeout(60)
+    @EnabledOnOs(OS.LINUX)
+    void killsWhatAKilledRunnerLeftInTheSlotAlsoInOtherSessions() throws Exception {
+        Path slot = Files.createDirectories(root.resolve("slots/1"));
+        Path sub = Files.createDirectories(slot.resolve("sub"));
+        Path other = Files.createDirectories(root.resolve("slots/10"));
+        ShellExecutor shell = new ShellExecutor();
+        RunContext context = new RunContext("t", "p", "u", null, "r");
+        // As the runs of a runner that is gone: nothing supervises them any more but this test.
+        ShellExecutor.Execution left = shell.start(
+                "setsid sleep 300 & echo $! > escaped; sleep 300",
+                slot,
+                context,
+                Duration.ofMinutes(5),
+                OutputStream.nullOutputStream());
+        ShellExecutor.Execution below =
+                shell.start("sleep 300", sub, context, Duration.ofMinutes(5), OutputStream.nullOutputStream());
+        ShellExecutor.Execution neighbour =
+                shell.start("sleep 300", other, context, Duration.ofMinutes(5), OutputStream.nullOutputStream());
+        Path escaped = slot.resolve("escaped");
+        while (!Files.exists(escaped) || !Files.readString(escaped).endsWith("\n")) {
+            Thread.sleep(20);
+        }
+        long pid = Long.parseLong(Files.readString(escaped).strip());
+
+        assertThat(provisioner.killLeftovers(1)).isGreaterThanOrEqualTo(3);
+
+        assertThat(left.await().exitCode()).isNotZero();
+        assertThat(below.await().exitCode()).isNotZero();
+        assertThat(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false))
+                .isFalse();
+        assertThat(provisioner.killLeftovers(1)).isZero();
+        // The neighbouring slot, whose number starts alike, was not touched.
+        assertThat(SlotProcesses.kill(other, Duration.ofSeconds(5))).isPositive();
+        neighbour.await();
+    }
+
+    @Test
+    @Timeout(60)
+    @EnabledOnOs(OS.LINUX)
+    void killsNothingInASlotThatAnotherRunnerHas() throws Exception {
+        provisioner.killLeftovers(1); // takes the slot
+        Path slot = Files.createDirectories(root.resolve("slots/1"));
+        ShellExecutor.Execution running = new ShellExecutor()
+                .start(
+                        "sleep 1",
+                        slot,
+                        new RunContext("t", "p", "u", null, "r"),
+                        Duration.ofMinutes(5),
+                        OutputStream.nullOutputStream());
+
+        try (WorkspaceProvisioner second = new WorkspaceProvisioner(root, GIT_ENV)) {
+            assertThat(second.killLeftovers(1)).isZero();
+        }
+
+        assertThat(running.await().exitCode()).isZero();
     }
 
     @Test

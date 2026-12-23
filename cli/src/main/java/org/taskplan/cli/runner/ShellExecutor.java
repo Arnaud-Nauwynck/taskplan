@@ -27,7 +27,9 @@ import org.taskplan.cli.trace.TraceContext;
  * <p>The process group is killed ({@code SIGTERM}, then {@code SIGKILL} after the grace period) on timeout and on
  * {@link Execution#cancel}. When the shell itself has exited, whatever it left running in the group is killed too, so
  * nothing outlives the run in the slot. A process that moves to another session ({@code setsid}) escapes; the
- * {@code container} executor is the answer to that. POSIX only: needs {@code setsid} or, failing that, {@code perl}.
+ * {@code container} executor is the answer to that. What a killed runner leaves running is ended by the next one, which
+ * finds it by {@code TASKPLAN_SLOT}, the directory the command started in ({@link SlotProcesses}). POSIX only: needs
+ * {@code setsid} or, failing that, {@code perl}.
  *
  * <p>Because the command runs in its own session, signals sent to the runner's terminal do not reach it: the owner of an
  * {@link Execution} must cancel it when the runner stops.
@@ -197,6 +199,7 @@ public final class ShellExecutor {
         ProcessBuilder builder =
                 new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(errorSink == null);
         env.accept(builder.environment());
+        builder.environment().put(SlotProcesses.ENV, SlotProcesses.mark(dir));
         Process process;
         try {
             process = builder.start();

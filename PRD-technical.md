@@ -209,7 +209,7 @@ Invocation: `taskplan runner --pool taskplan-backend --slots 4 --root /var/lib/t
 | Provision a slot | `git worktree add --detach --no-checkout <path> origin/<baseRef>`, `git sparse-checkout set --cone <sparsePaths>`, `git checkout --detach origin/<baseRef>`, then for each submodule inside the cone `git submodule init` and `update --force --reference <submodule mirror>`, then `setupCommands` |
 | Clean a slot | `git fetch --prune` on the shared repository, `git reset --hard`, `git checkout --detach origin/<baseRef>`, submodule update as above, `git reset --hard` in submodules, then `git clean -ffdx` excluding `cachePaths`, also in submodules (clean comes last) |
 | Keep work before cleaning | Push `taskplan/<task-id>` branch (or store the diff as an artifact) |
-| `shell` executor | `bash -lc` in the slot, own process group, timeout, kill group on cancel; env `TASKPLAN_TASK`, `TASKPLAN_PLAN`, `TASKPLAN_URL`, scoped token |
+| `shell` executor | `bash -lc` in the slot, own process group, timeout, kill group on cancel; env `TASKPLAN_TASK`, `TASKPLAN_PLAN`, `TASKPLAN_URL`, scoped token; `TASKPLAN_SLOT` marks its processes, so that a restarted runner kills those a killed one left (Linux `/proc`) |
 | `prompt` executor | Non-interactive agent CLI (e.g. `claude -p` with JSON output); prompt = `preprompt` + task `spec` + output of `contextCommands`, each wrapped in `<task-data>` delimiters (PRD.md, Prompt composition); capture transcript, tokens, cost into the taskrun |
 | `container` executor | Docker/Podman, slot bind-mounted (`:ro` for `readOnly` runs), network policy per pool |
 | Logs and output | Chunked upload to the API (artifact resource; blob files on the server's disk in v1, object storage later); live tail via the taskrun |

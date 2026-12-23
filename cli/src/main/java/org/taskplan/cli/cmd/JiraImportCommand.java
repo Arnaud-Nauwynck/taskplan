@@ -25,7 +25,8 @@ import tools.jackson.databind.node.ObjectNode;
  * relations (PRD.md, Migration and import, Jira column).
  *
  * <p>The credentials are {@code TASKPLAN_JIRA_USER} (an account email) with {@code TASKPLAN_JIRA_TOKEN} (an API token) for
- * basic authentication, or {@code TASKPLAN_JIRA_TOKEN} alone as a bearer token. Only Jira Cloud is supported.{@code --input} reads bundles
+ * basic authentication, or {@code TASKPLAN_JIRA_TOKEN} alone as a bearer token. {@code --deployment} picks Jira Cloud (REST v3,
+ * the default) or Jira Data Center / Server (REST v2). {@code --input} reads bundles
  * recorded earlier, with no network; {@code --save-bundles} writes the bundles fetched in this run, so the run can be
  * replayed. A re-run creates nothing twice (the native import's idempotency); a failed request stops the run and is reported.
  */
@@ -70,6 +71,12 @@ public class JiraImportCommand implements Callable<Integer> {
             paramLabel = "<file>",
             description = "Also write the bundles fetched in this run, as a recording for --input.")
     String saveBundles;
+
+    @Option(
+            names = "--deployment",
+            paramLabel = "<cloud|server>",
+            description = "Jira product to call: cloud (REST v3, default) or server (Data Center / Server, REST v2).")
+    String deploymentName = "cloud";
 
     @Option(names = "--dry-run", description = "Map and validate the issues, and report them, without writing.")
     boolean dryRun;
@@ -150,12 +157,22 @@ public class JiraImportCommand implements Callable<Integer> {
 
     /** Runs the search and fetches each issue's comments. */
     private List<JsonNode> fetch(Credentials credentials) throws IOException, InterruptedException {
-        JiraClient client = JiraClient.http(url, credentials.user(), credentials.token());
+        JiraClient client = JiraClient.http(url, deployment(deploymentName), credentials.user(), credentials.token());
         List<JsonNode> bundles = new ArrayList<>();
         for (JsonNode issue : client.search(jql)) {
             bundles.add(client.bundle(issue));
         }
         return bundles;
+    }
+
+    /** The deployment named by {@code --deployment}, matched case-insensitively; anything else is an error. */
+    static JiraClient.Deployment deployment(String name) {
+        for (JiraClient.Deployment deployment : JiraClient.Deployment.values()) {
+            if (deployment.name().equalsIgnoreCase(name.strip())) {
+                return deployment;
+            }
+        }
+        throw new IllegalArgumentException("unknown --deployment " + name + " (use cloud or server)");
     }
 
     /** The credentials of the environment: the token is required, the user is optional. */

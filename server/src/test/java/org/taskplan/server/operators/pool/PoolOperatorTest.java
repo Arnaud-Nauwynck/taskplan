@@ -353,6 +353,135 @@ class PoolOperatorTest {
         assertThat(ids("p")).containsExactly("h1/p/slot-1");
     }
 
+    @Test
+    void aWorkspaceDrainedByARunnerShutdownIsKept() {
+        host("h1", Map.of());
+        pool("p", 1, 4, 0, null, null, Map.of(), "r1");
+        String hash = PoolOperator.templateHash(template("r1"));
+        workspace("h1/p/slot-1", "draining", hash, 0, null);
+        workspace("h1/p/slot-2", "draining", hash, 0, null);
+        markShutdownDrain("h1/p/slot-1");
+
+        operator.runCycle();
+        operator.runCycle();
+
+        assertThat(ids("p")).containsExactly("h1/p/slot-1");
+        assertThat(phase("h1/p/slot-1")).isEqualTo("draining");
+    }
+
+    @Test
+    void aDrainByThePoolDropsAnEarlierShutdownMark() {
+        host("h1", Map.of());
+        pool("p", 0, 4, 0, "PT10M", null, Map.of(), "r1");
+        workspace("h1/p/slot-1", "idle", PoolOperator.templateHash(template("r1")), 0, null);
+        markShutdownDrain("h1/p/slot-1");
+
+        operator.runCycle();
+        clock.now = T0.plus(Duration.ofMinutes(11));
+        operator.runCycle();
+        operator.runCycle();
+
+        assertThat(ids("p")).isEmpty();
+    }
+
+    @Test
+    void aShutdownDrainedWorkspaceIsDeletedWhenNoRunnerReturnsWithinTheGracePeriod() {
+        host("h1", Map.of());
+        pool("p", 0, 4, 0, null, null, Map.of(), "r1");
+        shutdownDrained("h1/p/slot-1");
+
+        operator.runCycle();
+        clock.now = T0.plus(PoolOperator.DEFAULT_SHUTDOWN_GRACE).minusSeconds(1);
+        operator.runCycle();
+        assertThat(ids("p")).containsExactly("h1/p/slot-1");
+
+        clock.now = T0.plus(PoolOperator.DEFAULT_SHUTDOWN_GRACE);
+        operator.runCycle();
+        assertThat(ids("p")).isEmpty();
+    }
+
+    @Test
+    void theShutdownGracePeriodOfThePoolAppliesAndRestartsWhenTheRunnerTakesItsLease() {
+        host("h1", Map.of());
+        pool("p", 0, 4, 0, null, null, Map.of(), "r1");
+        ObjectNode grace = JSON.createObjectNode().put("shutdownGracePeriod", "PT10M");
+        api.patch(new ResourceKey("workspace-pool", PLAN, "p"), grace, null);
+        shutdownDrained("h1/p/slot-1");
+
+        operator.runCycle();
+        api.put("lease", "h1/p/slot-1", Map.of(), JSON.createObjectNode().put("resourceType", "workspace"));
+        clock.now = T0.plus(Duration.ofMinutes(11));
+        operator.runCycle();
+        assertThat(ids("p")).containsExactly("h1/p/slot-1");
+
+        api.delete(new ResourceKey("lease", PLAN, "h1/p/slot-1"), null);
+        operator.runCycle();
+        clock.now = clock.now.plus(Duration.ofMinutes(9));
+        operator.runCycle();
+        assertThat(ids("p")).containsExactly("h1/p/slot-1");
+
+        clock.now = clock.now.plus(Duration.ofMinutes(1));
+        operator.runCycle();
+        assertThat(ids("p")).isEmpty();
+    }
+
+    @Test
+    void theReplacementOfAnAbandonedWorkspaceDoesNotGoToItsHost() {
+        host("h2", Map.of());
+        pool("p", 1, 1, 0, null, null, Map.of(), "r1");
+        shutdownDrained("h1/p/slot-1");
+
+        operator.runCycle();
+        clock.now = T0.plus(PoolOperator.DEFAULT_SHUTDOWN_GRACE);
+        operator.runCycle();
+
+        assertThat(ids("p")).containsExactly("h2/p/slot-1");
+    }
+
+    @Test
+    void aBrokenWorkspaceIsDeletedWhenNoRunnerReturnsWithinTheGracePeriod() {
+        host("h2", Map.of());
+        pool("p", 1, 1, 0, null, null, Map.of(), "r1");
+        workspace("h1/p/slot-1", "broken", PoolOperator.templateHash(template("r1")), 0, null);
+
+        operator.runCycle();
+        clock.now = T0.plus(PoolOperator.DEFAULT_SHUTDOWN_GRACE).minusSeconds(1);
+        operator.runCycle();
+        assertThat(ids("p")).containsExactly("h1/p/slot-1");
+
+        clock.now = T0.plus(PoolOperator.DEFAULT_SHUTDOWN_GRACE);
+        operator.runCycle();
+        assertThat(ids("p")).containsExactly("h2/p/slot-1");
+    }
+
+    @Test
+    void aBrokenWorkspaceIsKeptWhileItsRunnerHoldsItsLeaseOrATaskIsBoundToIt() {
+        host("h1", Map.of());
+        pool("p", 0, 4, 0, null, null, Map.of(), "r1");
+        String hash = PoolOperator.templateHash(template("r1"));
+        workspace("h1/p/slot-1", "broken", hash, 0, null);
+        workspace("h1/p/slot-2", "broken", hash, 0, null);
+        api.put("lease", "h1/p/slot-1", Map.of(), JSON.createObjectNode().put("resourceType", "workspace"));
+        ObjectNode task = JSON.createObjectNode().put("status", "started").put("workspace", "h1/p/slot-2");
+        api.put("task", "t1", Map.of(), task);
+
+        operator.runCycle();
+        clock.now = T0.plus(PoolOperator.DEFAULT_SHUTDOWN_GRACE.multipliedBy(2));
+        operator.runCycle();
+
+        assertThat(ids("p")).containsExactly("h1/p/slot-1", "h1/p/slot-2");
+    }
+
+    private void shutdownDrained(String id) {
+        workspace(id, "draining", PoolOperator.templateHash(template("r1")), 0, null);
+        markShutdownDrain(id);
+    }
+
+    private void markShutdownDrain(String id) {
+        ObjectNode patch = JSON.createObjectNode().put("drainReason", "runnerShutdown");
+        api.patch(new ResourceKey("workspace", PLAN, id), patch, null);
+    }
+
     /** Marks a workspace as deleted while its finalizer is still on it. */
     private void deleting(String id) {
         Resource ws = api.store.get("workspace/root/" + id);
