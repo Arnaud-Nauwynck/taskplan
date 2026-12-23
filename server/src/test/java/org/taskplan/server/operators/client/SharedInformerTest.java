@@ -100,7 +100,8 @@ class SharedInformerTest {
 
     private final HttpClient http = HttpClient.newHttpClient();
 
-    private InProcessApiClient client;
+    /** The client under test: in-process here, HTTP in {@link HttpSharedInformerTest}. */
+    protected ApiClient client;
 
     @BeforeEach
     void setUp() throws IOException, InterruptedException {
@@ -110,7 +111,12 @@ class SharedInformerTest {
                 "POST",
                 "/api/v1/plans/root/type",
                 "{\"id\":\"" + TYPE + "\",\"idStrategy\":\"name\",\"scope\":\"plan\"}");
-        client = operator(OPERATOR);
+        client = operatorClient(OPERATOR);
+    }
+
+    /** The operator's client for {@code principal}; the HTTP variant overrides it. */
+    protected ApiClient operatorClient(Principal principal) {
+        return operator(principal);
     }
 
     private InProcessApiClient operator(Principal principal) {

@@ -106,6 +106,8 @@ public final class BuiltinRoles {
                 rules(
                         rule(new String[] {"task"}, new String[] {"get", "list", "watch", "patch"}),
                         rule(new String[] {"taskrun", "workspace", "lease"}, concat(READ, WRITE)),
+                        // the work it keeps from a workspace before cleaning it; artifacts are never changed
+                        rule(new String[] {"artifact"}, new String[] {"get", "list", "watch", "create"}),
                         // a runner takes its workspace template from its pool
                         rule(new String[] {"workspace-pool"}, READ)));
         // The pool modes are read from the pools; binding and the scheduling labels are a patch of tasks; the leader

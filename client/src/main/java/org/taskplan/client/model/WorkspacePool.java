@@ -50,6 +50,7 @@ public record WorkspacePool(
             List<String> sparsePaths,
             List<String> setupCommands,
             List<String> cachePaths,
+            String pushRemote,
             Map<String, String> labels,
             List<Object> executors,
             @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {

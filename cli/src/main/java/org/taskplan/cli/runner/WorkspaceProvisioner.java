@@ -24,8 +24,10 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import org.taskplan.client.Json;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -37,7 +39,9 @@ import tools.jackson.databind.node.ObjectNode;
  * &lt;root&gt;/mirrors/&lt;hash of the URL&gt;/   one bare partial repository per repository URL, shared by the slots
  * &lt;root&gt;/slots/&lt;n&gt;/                  the worktree of slot n
  * &lt;root&gt;/slots/&lt;n&gt;.json              what it was provisioned from, written only on success
- * &lt;root&gt;/logs/slot-&lt;n&gt;.log           the output of the last provisioning
+ * &lt;root&gt;/slots/&lt;n&gt;.base              the commit it was last provisioned or cleaned at
+ * &lt;root&gt;/logs/slot-&lt;n&gt;.log           the output of the last provisioning, then of the cleanings
+ * &lt;root&gt;/kept/slot-&lt;n&gt;-*.diff        work that was neither pushed nor stored on the server
  * </pre>
  *
  * <p>Writers of a shared repository (fetch, its config, its worktrees) hold a lock on {@code mirrors/<hash>.lock}, against
@@ -83,6 +87,10 @@ final class WorkspaceProvisioner implements Provisioner {
         return root.resolve("logs").resolve("slot-" + slot + ".log");
     }
 
+    private Path basePath(int slot) {
+        return root.resolve("slots").resolve(slot + ".base");
+    }
+
     private Path markerPath(int slot) {
         return root.resolve("slots").resolve(slot + ".json");
     }
@@ -110,6 +118,7 @@ final class WorkspaceProvisioner implements Provisioner {
             claim(slot);
             try (OutputStream log = Files.newOutputStream(logPath(slot))) {
                 Files.deleteIfExists(markerPath(slot));
+                Files.deleteIfExists(basePath(slot));
                 Path dir = slotPath(root, slot);
                 remove(dir);
                 Path mirror = mirrorPath(spec.repository());
@@ -119,10 +128,12 @@ final class WorkspaceProvisioner implements Provisioner {
                 });
                 checkout(mirror, dir, spec, log);
                 submodules(mirror, dir, spec.submodules(), log);
+                String base = head(log, dir);
                 int n = 0;
                 for (String command : spec.setupCommands()) {
                     run(log, "setup command " + ++n + " `" + command + "`", dir, null, List.of("bash", "-lc", command));
                 }
+                Files.writeString(basePath(slot), base);
                 Files.writeString(markerPath(slot), Json.write(marker(workspace, spec), false));
             }
         } catch (IOException | UncheckedIOException e) {
@@ -131,6 +142,260 @@ final class WorkspaceProvisioner implements Provisioner {
                 throw new InterruptedException();
             }
             throw new ProvisionException("provisioning failed: " + e, e);
+        }
+    }
+
+    @Override
+    public Optional<Work> keep(int slot, Spec spec, String branch, String fallbackBranch)
+            throws ProvisionException, InterruptedException {
+        try {
+            if (!Files.isRegularFile(basePath(slot))) {
+                return Optional.empty();
+            }
+            claim(slot);
+            try (OutputStream log = appendLog(slot)) {
+                return keep(slot, spec, branch, fallbackBranch, log);
+            }
+        } catch (IOException | UncheckedIOException e) {
+            if (Thread.interrupted()) {
+                throw new InterruptedException();
+            }
+            throw new ProvisionException("keeping the work failed: " + e, e);
+        }
+    }
+
+    private Optional<Work> keep(int slot, Spec spec, String branch, String fallbackBranch, OutputStream log)
+            throws IOException, ProvisionException, InterruptedException {
+        Path dir = slotPath(root, slot);
+        verify(dir);
+        String base = Files.readString(basePath(slot)).strip();
+        Path excludes = Files.createTempFile(root.resolve("slots"), "exclude-", ".tmp");
+        try {
+            Files.write(excludes, spec.cachePaths());
+            String commit = snapshot(log, dir, excludes);
+            // Changed files, or commits that the base does not have.
+            boolean changed = !commit.equals(head(log, dir))
+                    || !query(log, dir, "rev-list", "-n", "1", commit, "^" + base, "--")
+                            .isBlank();
+            List<SubmoduleWork> submodules = new ArrayList<>();
+            submoduleWork(log, dir, base, "", excludes, submodules);
+            if (!changed && submodules.isEmpty()) {
+                return Optional.empty();
+            }
+            String pushed = null;
+            if (changed && branch != null && spec.pushRemote() != null) {
+                if (push(log, dir, spec.pushRemote(), commit, branch)) {
+                    pushed = branch;
+                } else if (push(log, dir, spec.pushRemote(), commit, fallbackBranch)) {
+                    pushed = fallbackBranch;
+                }
+            }
+            Path diff = null;
+            // A submodule's commits are in no branch of the superproject: they are always in the diff.
+            if ((changed && pushed == null) || !submodules.isEmpty()) {
+                Files.createDirectories(root.resolve("kept"));
+                diff = Files.createTempFile(root.resolve("kept"), "slot-" + slot + "-", ".diff");
+                try (OutputStream out = Files.newOutputStream(diff)) {
+                    if (changed && pushed == null) {
+                        diff(log, out, dir, base, commit, "");
+                    }
+                    for (SubmoduleWork work : submodules) {
+                        diff(log, out, work.dir(), work.base(), work.commit(), work.path() + "/");
+                    }
+                }
+                // Commits that cancel out leave no difference.
+                if (Files.size(diff) == 0) {
+                    Files.delete(diff);
+                    diff = null;
+                }
+            }
+            return pushed == null && diff == null ? Optional.empty() : Optional.of(new Work(pushed, diff));
+        } finally {
+            Files.deleteIfExists(excludes);
+        }
+    }
+
+    @Override
+    public void clean(int slot, Spec spec) throws ProvisionException, InterruptedException {
+        try {
+            claim(slot);
+            try (OutputStream log = appendLog(slot)) {
+                Path dir = slotPath(root, slot);
+                Path mirror = mirrorPath(spec.repository());
+                verify(dir);
+                removeStaleLocks(log, dir);
+                // Until the reset is over the tree is neither the old base nor the new one: nothing to keep from it.
+                Files.deleteIfExists(basePath(slot));
+                String[] commit = new String[1];
+                locked(mirror, () -> {
+                    git(log, mirror, "fetch", "--prune", "--no-recurse-submodules", "origin");
+                    commit[0] = resolve(mirror, spec.baseRef(), log);
+                });
+                git(log, dir, "reset", "-q", "--hard");
+                if (spec.sparsePaths().isEmpty()) {
+                    // A task may have narrowed the cone.
+                    git(log, dir, "sparse-checkout", "disable");
+                } else {
+                    sparseCheckout(log, dir, spec.sparsePaths());
+                }
+                git(log, dir, "checkout", "-q", "--force", "--detach", commit[0]);
+                submodules(mirror, dir, spec.submodules(), log);
+                git(log, dir, "submodule", "--quiet", "foreach", "--recursive", "git reset -q --hard");
+                // Clean last: a directory dropped by the new base is untracked only after the checkout.
+                List<String> args = new ArrayList<>(List.of("clean", "-ffdxq"));
+                for (String path : spec.cachePaths()) {
+                    args.add("-e");
+                    args.add(path);
+                }
+                git(log, dir, args.toArray(String[]::new));
+                for (String path : submodulePaths(log, dir)) {
+                    git(log, dir.resolve(path), args.toArray(String[]::new));
+                }
+                Files.writeString(basePath(slot), commit[0]);
+            }
+        } catch (IOException | UncheckedIOException e) {
+            if (Thread.interrupted()) {
+                throw new InterruptedException();
+            }
+            throw new ProvisionException("cleaning failed: " + e, e);
+        }
+    }
+
+    private OutputStream appendLog(int slot) throws IOException {
+        Files.createDirectories(root.resolve("logs"));
+        return Files.newOutputStream(logPath(slot), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
+
+    /**
+     * Fails unless the slot is still a worktree of a shared repository of this root. Without its {@code .git} link, git
+     * would work on whatever repository contains the root.
+     */
+    private void verify(Path dir) throws IOException, ProvisionException {
+        Path link = dir.resolve(".git");
+        if (Files.isRegularFile(link, LinkOption.NOFOLLOW_LINKS)) {
+            String content = Files.readString(link).strip();
+            if (content.startsWith("gitdir: ")) {
+                Path admin = dir.resolve(content.substring("gitdir: ".length()));
+                if (Files.isDirectory(admin)
+                        && admin.toRealPath().startsWith(root.resolve("mirrors").toRealPath())) {
+                    return;
+                }
+            }
+        }
+        throw new ProvisionException("the slot " + dir + " is no longer a worktree of its shared repository");
+    }
+
+    /** A killed git command leaves its lock behind; no run is active any more. */
+    private void removeStaleLocks(OutputStream log, Path dir)
+            throws IOException, ProvisionException, InterruptedException {
+        Path gitDir = gitDir(log, dir);
+        Files.deleteIfExists(gitDir.resolve("index.lock"));
+        Files.deleteIfExists(gitDir.resolve("HEAD.lock"));
+        for (String path : submodulePaths(log, dir)) {
+            Files.deleteIfExists(gitDir(log, dir.resolve(path)).resolve("index.lock"));
+        }
+    }
+
+    private Path gitDir(OutputStream log, Path dir) throws ProvisionException, InterruptedException {
+        return Path.of(query(log, dir, "rev-parse", "--absolute-git-dir").strip());
+    }
+
+    private String head(OutputStream log, Path dir) throws ProvisionException, InterruptedException {
+        return query(log, dir, "rev-parse", "--verify", "HEAD").strip();
+    }
+
+    /** The initialised submodules, nested ones included. */
+    private List<String> submodulePaths(OutputStream log, Path dir) throws ProvisionException, InterruptedException {
+        return query(log, dir, "submodule", "--quiet", "foreach", "--recursive", "echo \"$displaypath\"")
+                .lines()
+                .toList();
+    }
+
+    /**
+     * A commit of the tree as it is, on top of HEAD; HEAD itself when nothing is modified or new. It is built in a copy of
+     * the index, which keeps the sparse checkout bits.
+     */
+    private String snapshot(OutputStream log, Path dir, Path excludes)
+            throws IOException, ProvisionException, InterruptedException {
+        Path gitDir = gitDir(log, dir);
+        Path index = gitDir.resolve("taskplan-index");
+        Files.copy(gitDir.resolve("index"), index, StandardCopyOption.REPLACE_EXISTING);
+        Consumer<Map<String, String>> env = variables -> {
+            variables.put("GIT_INDEX_FILE", index.toString());
+            variables.put("GIT_AUTHOR_NAME", "taskplan runner");
+            variables.put("GIT_AUTHOR_EMAIL", "runner@taskplan.invalid");
+            variables.put("GIT_COMMITTER_NAME", "taskplan runner");
+            variables.put("GIT_COMMITTER_EMAIL", "runner@taskplan.invalid");
+        };
+        try {
+            List<String> add = gitCommand("-c", "core.excludesFile=" + excludes, "add", "--sparse", "-A");
+            run(log, "git add", dir, null, add, env);
+            String tree = query(log, dir, env, "write-tree").strip();
+            String head = head(log, dir);
+            if (tree.equals(query(log, dir, "rev-parse", head + "^{tree}").strip())) {
+                return head;
+            }
+            return query(log, dir, env, "commit-tree", tree, "-p", head, "-m", "Uncommitted work of a task run")
+                    .strip();
+        } finally {
+            Files.deleteIfExists(index);
+        }
+    }
+
+    /** A changed submodule. */
+    private record SubmoduleWork(String path, Path dir, String base, String commit) {}
+
+    /** Adds the submodules of {@code dir}, and theirs, that differ from what {@code base} records for them. */
+    private void submoduleWork(
+            OutputStream log, Path dir, String base, String prefix, Path excludes, List<SubmoduleWork> out)
+            throws IOException, ProvisionException, InterruptedException {
+        List<String> paths = query(log, dir, "submodule", "--quiet", "foreach", "echo \"$sm_path\"")
+                .lines()
+                .toList();
+        for (String path : paths) {
+            Path sub = dir.resolve(path);
+            String recorded;
+            try {
+                recorded = query(log, dir, "rev-parse", "--verify", base + ":" + path)
+                        .strip();
+            } catch (ProvisionException e) {
+                // Added by the task: everything in it is new.
+                recorded = query(log, sub, "hash-object", "-t", "tree", "/dev/null")
+                        .strip();
+            }
+            String commit = snapshot(log, sub, excludes);
+            if (!commit.equals(recorded)) {
+                out.add(new SubmoduleWork(prefix + path, sub, recorded, commit));
+            }
+            submoduleWork(log, sub, recorded, prefix + path + "/", excludes, out);
+        }
+    }
+
+    private void diff(OutputStream log, OutputStream out, Path dir, String from, String to, String prefix)
+            throws ProvisionException, InterruptedException {
+        List<String> command = gitCommand(
+                "diff",
+                "--binary",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--submodule=short",
+                "--src-prefix=a/" + prefix,
+                "--dst-prefix=b/" + prefix,
+                from,
+                to,
+                "--");
+        run(log, "git diff", dir, out, command);
+    }
+
+    /** False when the remote cannot be reached or refuses, as for a branch that already holds other work. */
+    private boolean push(OutputStream log, Path dir, String remote, String commit, String branch)
+            throws InterruptedException {
+        try {
+            git(log, dir, "push", "--no-verify", "--", remote, commit + ":refs/heads/" + branch);
+            return true;
+        } catch (ProvisionException e) {
+            return false;
         }
     }
 
@@ -226,16 +491,21 @@ final class WorkspaceProvisioner implements Provisioner {
             git(log, mirror, "worktree", "add", "--detach", "--no-checkout", dir.toString(), commit[0]);
         });
         if (!spec.sparsePaths().isEmpty()) {
-            List<String> args = new ArrayList<>(List.of("sparse-checkout", "set", "--cone"));
-            for (String path : spec.sparsePaths()) {
-                if (path.startsWith("-")) {
-                    throw new ProvisionException("invalid sparse path " + path);
-                }
-                args.add(path);
-            }
-            git(log, dir, args.toArray(String[]::new));
+            sparseCheckout(log, dir, spec.sparsePaths());
         }
         git(log, dir, "checkout", "--detach", commit[0]);
+    }
+
+    private void sparseCheckout(OutputStream log, Path dir, List<String> paths)
+            throws ProvisionException, InterruptedException {
+        List<String> args = new ArrayList<>(List.of("sparse-checkout", "set", "--cone"));
+        for (String path : paths) {
+            if (path.startsWith("-")) {
+                throw new ProvisionException("invalid sparse path " + path);
+            }
+            args.add(path);
+        }
+        git(log, dir, args.toArray(String[]::new));
     }
 
     /** The commit of a branch of the remote, else of a tag or commit id. */
@@ -367,8 +637,13 @@ final class WorkspaceProvisioner implements Provisioner {
 
     /** The standard output of a git command; its stderr goes to the log. */
     private String query(OutputStream log, Path dir, String... args) throws ProvisionException, InterruptedException {
+        return query(log, dir, variables -> {}, args);
+    }
+
+    private String query(OutputStream log, Path dir, Consumer<Map<String, String>> env, String... args)
+            throws ProvisionException, InterruptedException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        run(log, "git " + args[0], dir, out, gitCommand(args));
+        run(log, "git " + args[0], dir, out, gitCommand(args), env);
         return out.toString(StandardCharsets.UTF_8);
     }
 
@@ -385,13 +660,27 @@ final class WorkspaceProvisioner implements Provisioner {
      */
     private void run(OutputStream log, String step, Path dir, OutputStream out, List<String> argv)
             throws ProvisionException, InterruptedException {
+        run(log, step, dir, out, argv, variables -> {});
+    }
+
+    private void run(
+            OutputStream log,
+            String step,
+            Path dir,
+            OutputStream out,
+            List<String> argv,
+            Consumer<Map<String, String>> extraEnvironment)
+            throws ProvisionException, InterruptedException {
         ByteArrayOutputStream errors = new ByteArrayOutputStream();
         try {
             log.write(("$ " + String.join(" ", argv) + "\n").getBytes(StandardCharsets.UTF_8));
             ShellExecutor.Execution execution = shell.start(
                     argv,
                     dir,
-                    this::prepare,
+                    env -> {
+                        prepare(env);
+                        extraEnvironment.accept(env);
+                    },
                     new byte[0],
                     STEP_TIMEOUT,
                     out == null ? log : out,

@@ -1026,6 +1026,7 @@ A workspace-pool is the factory for workspaces: it holds the template every work
 | `template.sparsePaths` | no | Monorepo subset |
 | `template.setupCommands` | no | Run once after clone (dependency fetch, build warm-up) |
 | `template.cachePaths` | no | Ignored paths kept across cleanups (`.m2`, `node_modules`, build output) |
+| `template.pushRemote` | no | Git URL or remote name where the runner pushes a task's work as `taskplan/<task-id>` before cleaning (`:` of the id written `-`); without it the work is stored as a diff artifact |
 | `template.labels` / `executors` | no | Copied to each workspace |
 | `hostSelector` | no | Labels of hosts allowed to run workspaces of this pool |
 | `mode` | no | `push` (default): the scheduler binds ready tasks to this pool's workspaces. `pull`: runners claim work with `next --claim` and the scheduler skips the pool |

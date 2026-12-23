@@ -12,6 +12,10 @@ import type {
   ApiKeyCreate,
   ApiKeyList,
   ApiKeyReplace,
+  Artifact,
+  ArtifactCreate,
+  ArtifactList,
+  ArtifactReplace,
   Comment,
   CommentCreate,
   CommentList,
@@ -244,6 +248,41 @@ export class ApiService {
   /** Delete a api-key; returns its last state. */
   deleteApiKey(id: string, options: { ifMatch?: string } = {}): Observable<ApiKey> {
     return this.http.request<ApiKey>('DELETE', `${this.base}/plans/root/api-key/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
+  }
+
+  /** List or watch the resources of type artifact. */
+  listArtifacts(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sort?: string; limit?: number; continue?: string } = {}): Observable<ArtifactList> {
+    return this.http.request<ArtifactList>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/artifact`, { params: queryParams({ inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sort: options.sort, limit: options.limit, continue: options.continue }) });
+  }
+
+  /** URL for an EventSource: list or watch the resources of type artifact. */
+  listArtifactsWatchUrl(plan: string, options: { inherit?: boolean; labelSelector?: string; fieldSelector?: string; sinceVersion?: number; timeoutSeconds?: number } = {}): string {
+    return withQuery(`${this.base}/plans/${encodeURIComponent(plan)}/artifact`, { watch: true, inherit: options.inherit, labelSelector: options.labelSelector, fieldSelector: options.fieldSelector, sinceVersion: options.sinceVersion, timeoutSeconds: options.timeoutSeconds });
+  }
+
+  /** Create a artifact. */
+  createArtifact(plan: string, body: ArtifactCreate, options: { idempotencyKey?: string } = {}): Observable<Artifact> {
+    return this.http.request<Artifact>('POST', `${this.base}/plans/${encodeURIComponent(plan)}/artifact`, { body, headers: headerValues({ "Idempotency-Key": options.idempotencyKey }) });
+  }
+
+  /** Get a artifact of the plan or one of its ancestors. */
+  getArtifact(plan: string, id: string): Observable<Artifact> {
+    return this.http.request<Artifact>('GET', `${this.base}/plans/${encodeURIComponent(plan)}/artifact/${encodeURIComponent(id)}`);
+  }
+
+  /** Replace a artifact. */
+  replaceArtifact(plan: string, id: string, body: ArtifactReplace, options: { ifMatch?: string } = {}): Observable<Artifact> {
+    return this.http.request<Artifact>('PUT', `${this.base}/plans/${encodeURIComponent(plan)}/artifact/${encodeURIComponent(id)}`, { body, headers: headerValues({ "If-Match": options.ifMatch }) });
+  }
+
+  /** Change some fields of a artifact. */
+  patchArtifact(plan: string, id: string, body: MergePatch, options: { ifMatch?: string } = {}): Observable<Artifact> {
+    return this.http.request<Artifact>('PATCH', `${this.base}/plans/${encodeURIComponent(plan)}/artifact/${encodeURIComponent(id)}`, { body, headers: headerValues({ "If-Match": options.ifMatch, 'Content-Type': 'application/merge-patch+json' }) });
+  }
+
+  /** Delete a artifact; returns its last state. */
+  deleteArtifact(plan: string, id: string, options: { ifMatch?: string } = {}): Observable<Artifact> {
+    return this.http.request<Artifact>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}/artifact/${encodeURIComponent(id)}`, { headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** List or watch the resources of type comment. */

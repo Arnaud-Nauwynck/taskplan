@@ -1,14 +1,22 @@
 package org.taskplan.cli.runner;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -19,6 +27,7 @@ import org.taskplan.client.Json;
 import org.taskplan.client.api.ApiClient;
 import org.taskplan.client.api.ApiClient.ListOptions;
 import org.taskplan.client.api.ApiException;
+import org.taskplan.client.api.ListPage;
 import org.taskplan.client.informer.SharedInformer;
 import org.taskplan.client.model.Resource;
 import tools.jackson.databind.JsonNode;
@@ -35,7 +44,8 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>for each slot {@code <host>/<pool>/slot-<n>}: register the {@code workspace} (or adopt the one already there on this
  *       host) and take its {@code lease} (named after the workspace, {@code resourceType: workspace});
  *   <li>heartbeat every TTL/3: renew each lease and mirror {@code lastHeartbeatTime} on its workspace;
- *   <li>provision each slot and keep it provisioned ({@link #reconcile}): at start, then every TTL/3;
+ *   <li>provision each slot and keep it provisioned ({@link #reconcile}): at start, then every TTL/3; a workspace left
+ *       {@code cleaning} by a read-write run has its work kept (branch or {@code artifact}) and its slot reset;
  *   <li>run one informer per slot on the tasks bound to that workspace ({@code fieldSelector=workspace=<id>}). The
  *       informer only logs bindings: running the bound tasks (with {@link ShellExecutor} or {@link PromptExecutor}) is taskplan-98b.12.
  * </ol>
@@ -60,6 +70,15 @@ public final class Runner {
 
     /** The resource type of a workspace pool. */
     static final String WORKSPACE_POOL = "workspace-pool";
+
+    /** The resource type of a task run. */
+    static final String TASKRUN = "taskrun";
+
+    /** The resource type of an artifact. */
+    static final String ARTIFACT = "artifact";
+
+    /** The most content the server takes inline in an artifact ({@code taskplan.artifact.maxInline}). */
+    static final int MAX_INLINE_ARTIFACT = 256 * 1024;
 
     /** The field of a task naming its bound workspace. */
     static final String TASK_WORKSPACE_FIELD = "workspace";
@@ -111,6 +130,9 @@ public final class Runner {
     /** The workspaces seen once: a draining one is reactivated only when the runner starts. */
     private final Set<String> reconciled = ConcurrentHashMap.newKeySet();
 
+    /** The last read-write run of each workspace, as told by {@link #recordRun}. */
+    private final Map<String, RunRef> lastRuns = new ConcurrentHashMap<>();
+
     private final List<Thread> provisioning = new ArrayList<>(); // guarded by lifecycle
     private final List<String> workspaces = new ArrayList<>();
     private final Set<String> held = ConcurrentHashMap.newKeySet();
@@ -118,6 +140,15 @@ public final class Runner {
     private ScheduledExecutorService heartbeats; // guarded by lifecycle
     private boolean started; // guarded by lifecycle
     private boolean stopped; // guarded by lifecycle
+
+    /**
+     * A task run that used a workspace.
+     *
+     * @param plan the plan of the taskrun
+     * @param id the taskrun id
+     * @param task the task id, or null for a run without a task
+     */
+    record RunRef(String plan, String id, String task) {}
 
     public Runner(ApiClient api, Config config, RunnerLog log, Clock clock) {
         this(api, config, log, clock, new WorkspaceProvisioner(config.root()));
@@ -251,11 +282,21 @@ public final class Runner {
     }
 
     /**
+     * Tells which read-write run uses a workspace, to be called before its usage is released: the work found when cleaning
+     * is filed under it. Without this (after a restart) it is looked up among the taskruns visible from the runner's plan,
+     * which do not include those of sub-plans.
+     */
+    void recordRun(String workspace, RunRef run) {
+        lastRuns.put(workspace, run);
+    }
+
+    /**
      * Brings one held workspace to {@code idle}, provisioning its slot when needed: a new or {@code broken} workspace, a
-     * change of the pool's repository, sparse paths or submodules, or {@code maxReuses} reached. A workspace in use
-     * ({@code busy}, {@code cleaning}, or with a run in {@code usage}) is left alone, as is one drained while the runner
-     * runs. A failed provisioning leaves it {@code broken} with a {@code message}; it is tried again when the pool changes or
-     * the runner restarts.
+     * change of the pool's repository, sparse paths or submodules, or {@code maxReuses} reached. A {@code cleaning}
+     * workspace is cleaned: the work of its run is kept, the slot reset and {@code reuseCount} incremented. One found
+     * {@code draining} at start is cleaned too, without counting a reuse. A workspace in use ({@code busy}, or with a run
+     * in {@code usage}) is left alone, as is one drained while the runner runs. A failed provisioning or cleaning leaves it
+     * {@code broken} with a {@code message}; it is tried again when the pool changes or the runner restarts.
      */
     void reconcile(String workspace) throws InterruptedException {
         synchronized (slotLocks.computeIfAbsent(workspace, id -> new Object())) {
@@ -267,7 +308,8 @@ public final class Runner {
             }
             boolean first = reconciled.add(workspace);
             String phase = phase(current);
-            if (!List.of("provisioning", "idle", "broken", "draining").contains(phase)
+            if (!List.of("provisioning", "idle", "cleaning", "broken", "draining")
+                            .contains(phase)
                     || (phase.equals("draining") && !first)
                     || inUse(current)) {
                 return;
@@ -281,14 +323,178 @@ public final class Runner {
                 if (spec.equals(failed.get(workspace))) {
                     return;
                 }
-            } else if (!worn && provisioner.isCurrent(slot, workspace, spec)) {
-                if (!phase.equals("idle")) {
-                    setPhase(current, "idle");
+            } else if (provisioner.isCurrent(slot, workspace, spec)) {
+                if (phase.equals("cleaning")) {
+                    clean(current, slot, spec, pool);
+                    return;
                 }
-                return;
+                if (!worn) {
+                    if (phase.equals("draining")) {
+                        // The shutdown may have come before or during a cleaning.
+                        reset(current, slot, spec, null);
+                    } else if (!phase.equals("idle")) {
+                        setPhase(current, "idle");
+                    }
+                    return;
+                }
             }
             provision(current, slot, spec);
         }
+    }
+
+    /** Cleans after a run; a workspace that reached {@code maxReuses} is reprovisioned instead. */
+    private void clean(Resource current, int slot, Provisioner.Spec spec, JsonNode pool) throws InterruptedException {
+        Object reuses = current.additionalProperties().get("reuseCount");
+        int count = (reuses instanceof Number number ? number.intValue() : 0) + 1;
+        if (pool.has("maxReuses") && count >= pool.get("maxReuses").asInt()) {
+            // Straight to provisioning, which keeps the work too, so that no run is admitted in between.
+            provision(current, slot, spec);
+            return;
+        }
+        reset(current, slot, spec, count);
+    }
+
+    /**
+     * Keeps the work of the slot and resets it, then sets the workspace {@code idle}; {@code broken} when the tree cannot
+     * be restored.
+     *
+     * @param reuseCount the new {@code reuseCount}, or null to leave it
+     */
+    private void reset(Resource current, int slot, Provisioner.Spec spec, Integer reuseCount)
+            throws InterruptedException {
+        String workspace = current.id();
+        String from = phase(current);
+        try {
+            keepWork(workspace, slot, spec);
+            provisioner.clean(slot, spec);
+        } catch (Provisioner.ProvisionException e) {
+            // Not reprovisioned at once: that would delete whatever could not be kept.
+            failed.put(workspace, spec);
+            log.error("workspace.broken", "workspace", workspace, "message", e.getMessage());
+            finish(workspace, from, "broken", e.getMessage(), null);
+            return;
+        }
+        lastRuns.remove(workspace);
+        finish(workspace, from, "idle", null, reuseCount);
+        log.info("workspace.cleaned", "workspace", workspace);
+    }
+
+    /**
+     * Saves the changes found in a slot: a branch {@code taskplan/<task-id>} when the pool has a push remote, else a diff
+     * {@code artifact} of the run. A diff that the server does not take stays in a file under the runner's root.
+     */
+    private void keepWork(String workspace, int slot, Provisioner.Spec spec)
+            throws Provisioner.ProvisionException, InterruptedException {
+        RunRef run = lastRuns.containsKey(workspace) ? lastRuns.get(workspace) : findLastRun(workspace);
+        String branch = null;
+        String fallback = null;
+        if (run != null && run.task() != null) {
+            // git forbids ':' in a branch name.
+            branch = "taskplan/" + run.task().replace(':', '-');
+            fallback = branch + "-run-" + run.id().replace(':', '-');
+        }
+        Optional<Provisioner.Work> kept = provisioner.keep(slot, spec, branch, fallback);
+        if (kept.isEmpty()) {
+            return;
+        }
+        Provisioner.Work work = kept.get();
+        if (work.branch() != null) {
+            log.info("work.pushed", "workspace", workspace, "branch", work.branch());
+            addOutputRef(run, "branch", work.branch());
+        }
+        if (work.diff() != null) {
+            storeDiff(workspace, run, work.diff());
+        }
+    }
+
+    private void storeDiff(String workspace, RunRef run, Path diff) {
+        try {
+            if (run == null || Files.size(diff) > MAX_INLINE_ARTIFACT) {
+                log.warn("work.kept.locally", "workspace", workspace, "file", diff.toString());
+                return;
+            }
+            byte[] content = Files.readAllBytes(diff);
+            ObjectNode body = Json.mapper().createObjectNode();
+            body.put("taskrun", run.id());
+            if (run.task() != null) {
+                body.put("task", run.task());
+            }
+            body.put("kind", "diff");
+            body.put("contentType", "text/x-diff");
+            try {
+                body.put(
+                        "content",
+                        StandardCharsets.UTF_8
+                                .newDecoder()
+                                .decode(ByteBuffer.wrap(content))
+                                .toString());
+            } catch (CharacterCodingException notText) {
+                body.put("content", Base64.getEncoder().encodeToString(content));
+                body.put("contentEncoding", "base64");
+            }
+            body.putArray("ownerReferences").addObject().put("type", TASKRUN).put("id", run.id());
+            String artifact = api.create(run.plan(), ARTIFACT, body).id();
+            Files.delete(diff);
+            log.info("work.stored", "workspace", workspace, "artifact", artifact);
+            addOutputRef(run, "artifact", artifact);
+            setOutputRef(run, artifact);
+        } catch (IOException | ApiException e) {
+            log.warn("work.kept.locally", "workspace", workspace, "file", diff.toString(), "message", e.getMessage());
+        }
+    }
+
+    /** Lists the kept work on the task, for its dependants and reviewers. */
+    private void addOutputRef(RunRef run, String kind, String ref) {
+        if (run == null || run.task() == null) {
+            return;
+        }
+        try {
+            Resource task = api.get(run.plan(), TASK, run.task());
+            Object refs = task.additionalProperties().get("outputRefs");
+            ArrayNode updated = refs == null
+                    ? Json.mapper().createArrayNode()
+                    : (ArrayNode) Json.mapper().<JsonNode>valueToTree(refs);
+            updated.addObject().put("kind", kind).put("ref", ref);
+            ObjectNode patch = Json.mapper().createObjectNode();
+            patch.set("outputRefs", updated);
+            // The task may be in an ancestor of the run's plan: it is written in its own.
+            api.patch(task.plan(), TASK, task.id(), patch, task.version());
+        } catch (ApiException e) {
+            log.warn("outputRef.failed", "task", run.task(), "ref", ref, "message", e.getMessage());
+        }
+    }
+
+    private void setOutputRef(RunRef run, String artifact) {
+        try {
+            Resource taskrun = api.get(run.plan(), TASKRUN, run.id());
+            if (taskrun.additionalProperties().get("outputRef") == null) {
+                ObjectNode patch = Json.mapper().createObjectNode();
+                patch.put("outputRef", artifact);
+                api.patch(taskrun.plan(), TASKRUN, run.id(), patch, taskrun.version());
+            }
+        } catch (ApiException e) {
+            log.warn("outputRef.failed", "taskrun", run.id(), "ref", artifact, "message", e.getMessage());
+        }
+    }
+
+    /** The latest read-write run of the workspace visible from the runner's plan, or null. */
+    private RunRef findLastRun(String workspace) {
+        ListOptions options = new ListOptions(config.plan(), TASKRUN, true, null, "workspace=" + workspace, 0, null);
+        List<Resource> runs = new ArrayList<>();
+        String token = null;
+        do {
+            ListPage page = api.list(token == null ? options : options.withContinue(token));
+            runs.addAll(page.items());
+            token = page.continueToken();
+        } while (token != null);
+        Comparator<Resource> byAge =
+                Comparator.comparing(Resource::createdTime, Comparator.nullsFirst(Comparator.naturalOrder()));
+        return runs.stream()
+                .filter(run -> "readWrite".equals(run.additionalProperties().get("access")))
+                .max(byAge.thenComparing(Resource::version))
+                .map(run -> new RunRef(run.plan(), run.id(), (String)
+                        run.additionalProperties().get("task")))
+                .orElse(null);
     }
 
     private void provision(Resource current, int slot, Provisioner.Spec spec) throws InterruptedException {
@@ -321,28 +527,38 @@ public final class Runner {
         }
         log.info("workspace.provisioning", "workspace", workspace, "slot", slot);
         try {
+            // Whatever the slot holds is about to be deleted.
+            keepWork(workspace, slot, spec);
+        } catch (Provisioner.ProvisionException e) {
+            log.warn("work.lost", "workspace", workspace, "message", e.getMessage());
+        }
+        lastRuns.remove(workspace);
+        try {
             provisioner.provision(slot, workspace, spec);
         } catch (Provisioner.ProvisionException e) {
             failed.put(workspace, spec);
             log.error("workspace.broken", "workspace", workspace, "message", e.getMessage());
-            finishProvisioning(workspace, "broken", e.getMessage());
+            finish(workspace, "provisioning", "broken", e.getMessage(), null);
             return;
         }
         failed.remove(workspace);
-        finishProvisioning(workspace, "idle", null);
+        finish(workspace, "provisioning", "idle", null, null);
         log.info("workspace.provisioned", "workspace", workspace);
     }
 
-    /** Sets the outcome, unless someone else moved the workspace out of {@code provisioning} in the meantime. */
-    private void finishProvisioning(String workspace, String phase, String message) {
+    /** Sets the outcome, unless someone else moved the workspace out of {@code from} in the meantime. */
+    private void finish(String workspace, String from, String phase, String message, Integer reuseCount) {
         for (int attempt = 0; attempt < WorkspaceUsage.MAX_ATTEMPTS; attempt++) {
             Resource current = find(WORKSPACE, workspace);
-            if (current == null || !"provisioning".equals(phase(current))) {
+            if (current == null || !from.equals(phase(current))) {
                 return;
             }
             ObjectNode patch = Json.mapper().createObjectNode();
             patch.put("phase", phase);
             patch.put("message", message);
+            if (reuseCount != null) {
+                patch.put("reuseCount", reuseCount.intValue());
+            }
             try {
                 api.patch(config.plan(), WORKSPACE, workspace, patch, current.version());
                 return;
@@ -497,7 +713,9 @@ public final class Runner {
                 requiredText(template, "baseRef"),
                 template.get("submodules"),
                 strings(template, "sparsePaths"),
-                strings(template, "setupCommands"));
+                strings(template, "setupCommands"),
+                strings(template, "cachePaths"),
+                Json.text(template.get("pushRemote")));
     }
 
     private static List<String> strings(JsonNode template, String field) {

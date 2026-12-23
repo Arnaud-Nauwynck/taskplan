@@ -1,8 +1,10 @@
 package org.taskplan.cli.runner;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -15,21 +17,44 @@ interface Provisioner extends AutoCloseable {
      * What a slot is provisioned from, taken from the pool template.
      *
      * @param submodules {@code "all"}, an array of submodule paths or names, or null for none
+     * @param cachePaths ignored paths that {@link Provisioner#clean} keeps, as {@code git clean -e} patterns
+     * @param pushRemote where {@link Provisioner#keep} pushes the branch of a task's work, or null to push nothing
      */
     record Spec(
             String repository,
             String baseRef,
             JsonNode submodules,
             List<String> sparsePaths,
-            List<String> setupCommands) {
+            List<String> setupCommands,
+            List<String> cachePaths,
+            String pushRemote) {
 
         public Spec {
             Objects.requireNonNull(repository, "repository");
             Objects.requireNonNull(baseRef, "baseRef");
             sparsePaths = List.copyOf(sparsePaths);
             setupCommands = List.copyOf(setupCommands);
+            cachePaths = List.copyOf(cachePaths);
+        }
+
+        /** A spec with nothing to keep across cleanings and no push remote. */
+        Spec(
+                String repository,
+                String baseRef,
+                JsonNode submodules,
+                List<String> sparsePaths,
+                List<String> setupCommands) {
+            this(repository, baseRef, submodules, sparsePaths, setupCommands, List.of(), null);
         }
     }
+
+    /**
+     * The work that was saved from a slot.
+     *
+     * @param branch the branch pushed to {@link Spec#pushRemote}, or null when none was
+     * @param diff a file outside the slot with what no pushed branch holds, or null; the caller may delete it once stored
+     */
+    record Work(String branch, Path diff) {}
 
     /** A step failed. The message says which one and ends with the last lines of its output. */
     final class ProvisionException extends Exception {
@@ -57,6 +82,29 @@ interface Provisioner extends AutoCloseable {
      * @throws InterruptedException when interrupted; the running command is then killed
      */
     void provision(int slot, String workspace, Spec spec) throws ProvisionException, InterruptedException;
+
+    /**
+     * Saves the changes of the slot against what it was last provisioned or cleaned at: commits, modified and new files,
+     * submodules included; ignored files and {@link Spec#cachePaths} are not changes. They are pushed as {@code branch},
+     * or as {@code fallbackBranch} when the remote refuses that one; what cannot be pushed is written to a diff file. The
+     * slot is left as it is.
+     *
+     * @param branch the branch to push, or null when the work belongs to no task
+     * @return empty when there is nothing to keep, also for a slot that was never fully provisioned
+     * @throws ProvisionException when the changes cannot be read: the slot must then not be cleaned
+     */
+    default Optional<Work> keep(int slot, Spec spec, String branch, String fallbackBranch)
+            throws ProvisionException, InterruptedException {
+        return Optional.empty();
+    }
+
+    /**
+     * Resets a provisioned slot to the current {@code baseRef} for its next task: tracked changes and untracked and
+     * ignored files are removed, except {@link Spec#cachePaths}. Setup commands are not run again.
+     *
+     * @throws ProvisionException when the tree cannot be restored
+     */
+    default void clean(int slot, Spec spec) throws ProvisionException, InterruptedException {}
 
     /** Releases the slot directories for other runners. */
     @Override

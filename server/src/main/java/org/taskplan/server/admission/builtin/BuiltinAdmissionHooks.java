@@ -86,6 +86,17 @@ public final class BuiltinAdmissionHooks {
                 "update",
                 "patch",
                 "delete");
+        // artifacts: the server computes size and digest, and they never change
+        createIfMissing(
+                store,
+                ArtifactContentHook.NAME,
+                ArtifactContentHook.NAME,
+                now,
+                ArtifactContentHook.ARTIFACT_TYPE,
+                "mutating",
+                "create",
+                "update",
+                "patch");
         // views: the stored query parses and names only fields its target type can filter or sort on
         createIfMissing(store, ViewQueryHook.NAME, now, ViewQueryHook.VIEW_TYPE);
         // leases: the server stamps holder and expiry, then only the holder (or an admin) renews or releases them

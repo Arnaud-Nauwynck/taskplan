@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -170,5 +171,129 @@ class WorkspaceProvisionerTest {
                     .hasMessageContaining("another runner");
         }
         assertThat(provisioner.isCurrent(1, "ws-1", spec)).isTrue();
+    }
+
+    private static Spec kept(String pushRemote) {
+        Spec spec = spec(List.of("services/api", "libs"), ALL);
+        return new Spec(
+                spec.repository(),
+                spec.baseRef(),
+                spec.submodules(),
+                spec.sparsePaths(),
+                spec.setupCommands(),
+                List.of("node_modules"),
+                pushRemote);
+    }
+
+    private static String git(Path dir, String... args) throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>(List.of("git", "-c", "user.name=t", "-c", "user.email=t@t"));
+        command.addAll(List.of(args));
+        ProcessBuilder builder =
+                new ProcessBuilder(command).directory(dir.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT);
+        builder.environment().putAll(GIT_ENV);
+        Process process = builder.start();
+        String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertThat(process.waitFor()).isZero();
+        return out;
+    }
+
+    /** A modified, an untracked, an ignored and a cached file. */
+    private Path dirty(Spec spec) throws Exception {
+        provisioner.provision(1, "ws-1", spec);
+        Path slot = root.resolve("slots/1");
+        Files.writeString(slot.resolve(".gitignore"), "node_modules/\n*.log\nchanged\n");
+        Files.writeString(slot.resolve("services/api/untracked.txt"), "new work\n");
+        Files.writeString(slot.resolve("build.log"), "ignored\n");
+        Files.createDirectories(slot.resolve("node_modules/dep"));
+        Files.writeString(slot.resolve("node_modules/dep/index.js"), "cached\n");
+        return slot;
+    }
+
+    @Test
+    void cleaningADirtySlotKeepsOnlyTheCache() throws Exception {
+        Spec spec = kept(null);
+        Path slot = dirty(spec);
+        Files.writeString(slot.resolve("libs/common/left-in-submodule"), "sub work\n");
+        String base = git(slot, "rev-parse", "HEAD");
+
+        Provisioner.Work work =
+                provisioner.keep(1, spec, "taskplan/t", "taskplan/t-run").orElseThrow();
+        assertThat(work.branch()).isNull();
+        assertThat(work.diff())
+                .content()
+                .contains("+changed", "services/api/untracked.txt", "b/libs/common/left-in-submodule")
+                .doesNotContain("node_modules/dep", "build.log", "deleted file");
+        // Keeping leaves the slot as it is.
+        assertThat(git(slot, "status", "--porcelain")).contains(".gitignore", "untracked.txt");
+
+        provisioner.clean(1, spec);
+
+        assertThat(git(slot, "status", "--porcelain")).isEmpty();
+        assertThat(git(slot, "rev-parse", "HEAD")).isEqualTo(base);
+        assertThat(slot.resolve("services/api/untracked.txt")).doesNotExist();
+        assertThat(slot.resolve("build.log")).doesNotExist();
+        assertThat(slot.resolve("libs/common/left-in-submodule")).doesNotExist();
+        assertThat(slot.resolve("node_modules/dep/index.js")).hasContent("cached");
+        assertThat(slot.resolve("services/web")).doesNotExist();
+        assertThat(provisioner.isCurrent(1, "ws-1", spec)).isTrue();
+        assertThat(provisioner.keep(1, spec, "taskplan/t", "taskplan/t-run")).isEmpty();
+    }
+
+    @Test
+    void workIsPushedAsABranchOfThePushRemote(@TempDir Path remotes) throws Exception {
+        Path remote = remotes.resolve("push.git");
+        git(remotes, "clone", "-q", "--bare", fixture.resolve("mono.git").toString(), remote.toString());
+        Spec spec = kept(remote.toUri().toString());
+        Path slot = dirty(spec);
+        git(slot, "add", ".gitignore");
+        git(slot, "commit", "-q", "-m", "committed by the task");
+
+        Provisioner.Work work =
+                provisioner.keep(1, spec, "taskplan/t", "taskplan/t-run").orElseThrow();
+
+        assertThat(work).isEqualTo(new Provisioner.Work("taskplan/t", null));
+        assertThat(git(remote, "show", "taskplan/t:services/api/untracked.txt")).isEqualTo("new work\n");
+        assertThat(git(remote, "log", "--format=%s", "taskplan/t")).contains("committed by the task");
+
+        // A second run of the task does not overwrite the branch of the first one.
+        provisioner.clean(1, spec);
+        assertThat(slot.resolve(".gitignore")).content().doesNotContain("changed");
+        Files.writeString(slot.resolve("services/api/second.txt"), "again\n");
+
+        assertThat(provisioner.keep(1, spec, "taskplan/t", "taskplan/t-run"))
+                .contains(new Provisioner.Work("taskplan/t-run", null));
+        assertThat(git(remote, "show", "taskplan/t-run:services/api/second.txt"))
+                .isEqualTo("again\n");
+    }
+
+    @Test
+    void unreachablePushRemoteLeavesADiff() throws Exception {
+        Spec spec = kept(root.resolve("no-such.git").toUri().toString());
+        dirty(spec);
+
+        Provisioner.Work work =
+                provisioner.keep(1, spec, "taskplan/t", "taskplan/t-run").orElseThrow();
+
+        assertThat(work.branch()).isNull();
+        assertThat(work.diff()).content().contains("services/api/untracked.txt");
+    }
+
+    @Test
+    void corruptedTreeCannotBeKeptNorCleaned() throws Exception {
+        Spec spec = kept(null);
+        Path slot = dirty(spec);
+        Path index =
+                Path.of(git(slot, "rev-parse", "--absolute-git-dir").strip()).resolve("index");
+        Files.writeString(index, "not an index");
+
+        assertThatThrownBy(() -> provisioner.keep(1, spec, null, null)).isInstanceOf(ProvisionException.class);
+        assertThatThrownBy(() -> provisioner.clean(1, spec)).isInstanceOf(ProvisionException.class);
+
+        // Without its link, git would work on a repository around the slot.
+        Files.delete(slot.resolve(".git"));
+        assertThatThrownBy(() -> provisioner.clean(1, spec))
+                .isInstanceOf(ProvisionException.class)
+                .hasMessageContaining("no longer a worktree");
+        assertThat(slot.resolve("services/api/untracked.txt")).exists();
     }
 }

@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Configuration;
 import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionHookRegistry;
 import org.taskplan.server.admission.CelExpressions;
+import org.taskplan.server.admission.builtin.ArtifactContentHook;
 import org.taskplan.server.admission.builtin.BindingOwnerHook;
 import org.taskplan.server.admission.builtin.BuiltinAdmissionHooks;
 import org.taskplan.server.admission.builtin.CloseReasonHook;
@@ -385,6 +386,11 @@ class TaskplanConfiguration {
     @Bean
     AdmissionHook bindingOwnerHook(ResourceStore store, Authorizer authorizer) {
         return new BindingOwnerHook(store, authorizer);
+    }
+
+    @Bean
+    AdmissionHook artifactContentHook() {
+        return new ArtifactContentHook();
     }
 
     @Bean

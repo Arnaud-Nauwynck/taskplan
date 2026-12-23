@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -16,12 +17,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.taskplan.client.Json;
 import org.taskplan.client.api.ApiClient;
 import org.taskplan.client.api.ApiClient.ApiWatch;
@@ -351,6 +355,114 @@ class RunnerTest {
             }
             current.put(slot, key(workspace, spec));
         }
+
+        final AtomicInteger cleaned = new AtomicInteger();
+        final List<String> branches = new CopyOnWriteArrayList<>();
+        volatile String cleanFailure;
+        volatile Work work;
+
+        @Override
+        public Optional<Work> keep(int slot, Spec spec, String branch, String fallbackBranch) {
+            branches.add(branch + " " + fallbackBranch);
+            return Optional.ofNullable(work);
+        }
+
+        @Override
+        public void clean(int slot, Spec spec) throws ProvisionException {
+            if (cleanFailure != null) {
+                throw new ProvisionException(cleanFailure);
+            }
+            cleaned.incrementAndGet();
+        }
+    }
+
+    /** A read-write run of task 2026-12-22:7 that just released the workspace. */
+    private void finishedRun() {
+        api.create(
+                PLAN,
+                "task",
+                Json.mapper().createObjectNode().put("id", "2026-12-22:7").put("status", "completed"));
+        api.create(
+                PLAN,
+                "taskrun",
+                Json.mapper()
+                        .createObjectNode()
+                        .put("id", "2026-12-22:8")
+                        .put("workspace", SLOT_1)
+                        .put("task", "2026-12-22:7")
+                        .put("access", "readWrite"));
+        set("phase", "cleaning");
+    }
+
+    @Test
+    void cleaningKeepsTheDiffAsAnArtifactAndCountsAReuse(@TempDir Path dir) throws Exception {
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("idle");
+        Path diff = Files.writeString(dir.resolve("work.diff"), "diff --git a/x b/x\n");
+        provisioner.work = new Provisioner.Work(null, diff);
+        finishedRun();
+        provisioner.branches.clear(); // the first provisioning looked too
+
+        runner.reconcile(SLOT_1);
+
+        assertThat(fieldOfSlot1("phase")).isEqualTo("idle");
+        assertThat(fieldOfSlot1("reuseCount")).isEqualTo(1);
+        assertThat(provisioner.cleaned).hasValue(1);
+        assertThat(provisioner.branches)
+                .containsExactly("taskplan/2026-12-22-7 taskplan/2026-12-22-7-run-2026-12-22-8");
+        Resource artifact = api.list(ListOptions.of(PLAN, "artifact")).items().getFirst();
+        assertThat(artifact.additionalProperties())
+                .containsEntry("taskrun", "2026-12-22:8")
+                .containsEntry("task", "2026-12-22:7")
+                .containsEntry("kind", "diff")
+                .containsEntry("content", "diff --git a/x b/x\n");
+        assertThat(api.get(PLAN, "taskrun", "2026-12-22:8").additionalProperties())
+                .containsEntry("outputRef", artifact.id());
+        Object refs =
+                api.get(PLAN, "task", "2026-12-22:7").additionalProperties().get("outputRefs");
+        assertThat(Json.write(Json.mapper().valueToTree(refs), false))
+                .contains("\"kind\":\"artifact\"", "\"ref\":\"" + artifact.id() + "\"");
+        assertThat(diff).doesNotExist();
+        runner.shutdown();
+    }
+
+    @Test
+    void failedCleaningIsBrokenAndNotReprovisionedAtOnce() throws InterruptedException {
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("idle");
+        provisioner.cleanFailure = "git reset failed (exit code 128)";
+        finishedRun();
+
+        runner.reconcile(SLOT_1);
+        runner.reconcile(SLOT_1);
+
+        assertThat(fieldOfSlot1("phase")).isEqualTo("broken");
+        assertThat(fieldOfSlot1("message")).isEqualTo("git reset failed (exit code 128)");
+        assertThat(provisioner.provisioned).hasValue(1);
+        runner.shutdown();
+    }
+
+    @Test
+    void lastReuseReprovisionsInsteadOfCleaning() throws InterruptedException {
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("idle");
+        api.setPoolField(POOL, "maxReuses", 2);
+        set("reuseCount", 1);
+        finishedRun();
+        provisioner.branches.clear();
+
+        runner.reconcile(SLOT_1);
+
+        assertThat(fieldOfSlot1("phase")).isEqualTo("idle");
+        assertThat(fieldOfSlot1("reuseCount")).isEqualTo(0);
+        assertThat(provisioner.provisioned).hasValue(2);
+        // The work was looked for before the slot was deleted.
+        assertThat(provisioner.branches).hasSize(1);
+        assertThat(provisioner.cleaned).hasValue(0);
+        runner.shutdown();
     }
 
     @Test
@@ -501,7 +613,8 @@ class RunnerTest {
 
         @Override
         public synchronized Resource create(String plan, String type, ObjectNode body) {
-            String id = body.get("id").asString();
+            // Types with day ids come without one.
+            String id = body.has("id") ? body.get("id").asString() : "2026-12-22:" + (100 + version);
             if (store.containsKey(key(type, id))) {
                 throw new ApiException(409, "exists", "");
             }

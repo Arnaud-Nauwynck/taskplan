@@ -300,6 +300,88 @@ export interface ApiKeyChange {
 /** One event of a watch. Ignore events of an unknown kind. */
 export type ApiKeyEvent = ApiKeyChange | Bookmark | WatchError;
 
+/** A resource of type artifact. */
+export interface Artifact {
+  type: "artifact";
+  /** Dotted path of the owning plan. */
+  plan: string;
+  id: string;
+  /** Revision of the last write. */
+  version: number;
+  createdTime: string;
+  updatedTime: string;
+  createdBy: string;
+  updatedBy: string;
+  labels?: Record<string, string>;
+  /** From this time on the resource is absent. */
+  expireTime?: string;
+  taskrun?: string;
+  task?: string;
+  kind: "log" | "transcript" | "diff" | "file";
+  contentType: string;
+  contentEncoding?: "base64";
+  content: string;
+  size?: number;
+  sha256?: string;
+  /** Body fields of the type. */
+  [field: string]: unknown;
+}
+
+/** Input to create it. Artifact_Body has the full rules of the body. */
+export interface ArtifactCreate {
+  labels?: Record<string, string>;
+  /** From this time on the resource is absent. */
+  expireTime?: string;
+  taskrun?: string;
+  task?: string;
+  kind: "log" | "transcript" | "diff" | "file";
+  contentType: string;
+  contentEncoding?: "base64";
+  content: string;
+  size?: number;
+  sha256?: string;
+  /** Body fields of the type. */
+  [field: string]: unknown;
+}
+
+/** The whole new state; fields left out are removed. Artifact_Body has the full rules of the body. */
+export interface ArtifactReplace {
+  /** The version to replace, when If-Match is not sent. */
+  version?: number;
+  labels?: Record<string, string>;
+  /** From this time on the resource is absent. */
+  expireTime?: string;
+  taskrun?: string;
+  task?: string;
+  kind: "log" | "transcript" | "diff" | "file";
+  contentType: string;
+  contentEncoding?: "base64";
+  content: string;
+  size?: number;
+  sha256?: string;
+  /** Body fields of the type. */
+  [field: string]: unknown;
+}
+
+export interface ArtifactList {
+  items: Artifact[];
+  /** Revision of the list: watch from it to follow later changes. */
+  version: number;
+  /** Token of the next page, null on the last one. */
+  continue: string | null;
+}
+
+export interface ArtifactChange {
+  event: "ADDED" | "MODIFIED" | "DELETED";
+  /** Revision of the change: resume from it. */
+  version: number;
+  /** State after the change; the last state for DELETED. */
+  object: Artifact;
+}
+
+/** One event of a watch. Ignore events of an unknown kind. */
+export type ArtifactEvent = ArtifactChange | Bookmark | WatchError;
+
 /** A resource of type comment. */
 export interface Comment {
   type: "comment";
@@ -1260,6 +1342,7 @@ export interface WorkspacePool {
     sparsePaths?: string[];
     setupCommands?: string[];
     cachePaths?: string[];
+    pushRemote?: string;
     labels?: Record<string, string>;
     executors?: ("shell" | "container" | "prompt")[];
   };
@@ -1300,6 +1383,7 @@ export interface WorkspacePoolCreate {
     sparsePaths?: string[];
     setupCommands?: string[];
     cachePaths?: string[];
+    pushRemote?: string;
     labels?: Record<string, string>;
     executors?: ("shell" | "container" | "prompt")[];
   };
@@ -1340,6 +1424,7 @@ export interface WorkspacePoolReplace {
     sparsePaths?: string[];
     setupCommands?: string[];
     cachePaths?: string[];
+    pushRemote?: string;
     labels?: Record<string, string>;
     executors?: ("shell" | "container" | "prompt")[];
   };

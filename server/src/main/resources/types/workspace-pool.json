@@ -35,6 +35,7 @@
           },
           "setupCommands": { "type": "array", "items": { "type": "string", "minLength": 1 } },
           "cachePaths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "pushRemote": { "type": "string", "minLength": 1, "pattern": "^(?!-)" },
           "labels": { "type": "object", "additionalProperties": { "type": "string" } },
           "executors": {
             "type": "array",

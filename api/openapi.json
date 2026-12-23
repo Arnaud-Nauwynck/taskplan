@@ -1433,6 +1433,368 @@
         }
       }
     },
+    "/plans/{plan}/artifact" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Plan"
+        }
+      ],
+      "post" : {
+        "operationId" : "createArtifact",
+        "summary" : "Create a artifact",
+        "tags" : [
+          "artifact"
+        ],
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Artifact_Create"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "The created resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "Location" : {
+                "description" : "Path of the resource.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "get" : {
+        "operationId" : "listArtifacts",
+        "summary" : "List or watch the resources of type artifact",
+        "tags" : [
+          "artifact"
+        ],
+        "description" : "Returns one page. With watch=true it is an event stream instead: sinceVersion and timeoutSeconds apply, and sort, limit and continue are ignored. To follow a list, watch from the version it returned.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/Inherit"
+          },
+          {
+            "$ref" : "#/components/parameters/LabelSelector"
+          },
+          {
+            "name" : "fieldSelector",
+            "in" : "query",
+            "description" : "Comma-separated requirements on fields, e.g. id=x. Fields: createdBy, createdTime, expireTime, id, kind, plan, task, taskrun, type, updatedBy, updatedTime, version.",
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "sort",
+            "in" : "query",
+            "description" : "Comma-separated fields, - for descending; createdTime by default. Fields: createdBy, createdTime, expireTime, id, kind, plan, task, taskrun, type, updatedBy, updatedTime, version.",
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "$ref" : "#/components/parameters/Limit"
+          },
+          {
+            "$ref" : "#/components/parameters/Continue"
+          },
+          {
+            "$ref" : "#/components/parameters/Watch"
+          },
+          {
+            "$ref" : "#/components/parameters/SinceVersion"
+          },
+          {
+            "$ref" : "#/components/parameters/TimeoutSeconds"
+          },
+          {
+            "$ref" : "#/components/parameters/LastEventId"
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "One page, or the event stream when watch=true",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact_List"
+                }
+              },
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact_Event",
+                  "description" : "One line of the stream."
+                }
+              },
+              "text/event-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "description" : "Frames with id (the revision), event (the kind) and data (a Artifact_Event)."
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "410" : {
+            "$ref" : "#/components/responses/Gone"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/plans/{plan}/artifact/{id}" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Plan"
+        },
+        {
+          "$ref" : "#/components/parameters/Id"
+        }
+      ],
+      "get" : {
+        "operationId" : "getArtifact",
+        "summary" : "Get a artifact of the plan or one of its ancestors",
+        "tags" : [
+          "artifact"
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "put" : {
+        "operationId" : "replaceArtifact",
+        "summary" : "Replace a artifact",
+        "tags" : [
+          "artifact"
+        ],
+        "description" : "Needs the expected version, in If-Match or in the version member; both must agree if sent.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Artifact_Replace"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "patch" : {
+        "operationId" : "patchArtifact",
+        "summary" : "Change some fields of a artifact",
+        "tags" : [
+          "artifact"
+        ],
+        "description" : "JSON merge-patch (RFC 7396): null removes a field, arrays are replaced whole. Without If-Match it applies to the latest version. The result must be a valid Artifact.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/merge-patch+json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Api_MergePatch"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "delete" : {
+        "operationId" : "deleteArtifact",
+        "summary" : "Delete a artifact; returns its last state",
+        "tags" : [
+          "artifact"
+        ],
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/plans/{plan}/comment" : {
       "parameters" : [
         {
@@ -6884,6 +7246,352 @@
           }
         ]
       },
+      "Artifact_Body" : {
+        "type" : "object",
+        "required" : [
+          "kind",
+          "contentType",
+          "content"
+        ],
+        "anyOf" : [
+          {
+            "required" : [
+              "taskrun"
+            ]
+          },
+          {
+            "required" : [
+              "task"
+            ]
+          }
+        ],
+        "properties" : {
+          "taskrun" : {
+            "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
+          },
+          "task" : {
+            "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
+          },
+          "kind" : {
+            "enum" : [
+              "log",
+              "transcript",
+              "diff",
+              "file"
+            ]
+          },
+          "contentType" : {
+            "type" : "string",
+            "minLength" : 1,
+            "maxLength" : 256
+          },
+          "contentEncoding" : {
+            "enum" : [
+              "base64"
+            ]
+          },
+          "content" : {
+            "type" : "string"
+          },
+          "size" : {
+            "type" : "integer",
+            "minimum" : 0
+          },
+          "sha256" : {
+            "type" : "string",
+            "pattern" : "^[0-9a-f]{64}$"
+          }
+        },
+        "$defs" : {
+          "dayId" : {
+            "type" : "string",
+            "pattern" : "^\\d{4}-\\d{2}-\\d{2}:\\d+$"
+          }
+        }
+      },
+      "Artifact" : {
+        "type" : "object",
+        "description" : "A resource of type artifact.",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "const" : "artifact"
+          },
+          "plan" : {
+            "type" : "string",
+            "description" : "Dotted path of the owning plan."
+          },
+          "id" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the last write."
+          },
+          "createdTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdBy" : {
+            "type" : "string"
+          },
+          "updatedBy" : {
+            "type" : "string"
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          },
+          "taskrun" : {
+            "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
+          },
+          "task" : {
+            "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
+          },
+          "kind" : {
+            "enum" : [
+              "log",
+              "transcript",
+              "diff",
+              "file"
+            ]
+          },
+          "contentType" : {
+            "type" : "string",
+            "minLength" : 1,
+            "maxLength" : 256
+          },
+          "contentEncoding" : {
+            "enum" : [
+              "base64"
+            ]
+          },
+          "content" : {
+            "type" : "string"
+          },
+          "size" : {
+            "type" : "integer",
+            "minimum" : 0
+          },
+          "sha256" : {
+            "type" : "string",
+            "pattern" : "^[0-9a-f]{64}$"
+          }
+        },
+        "required" : [
+          "type",
+          "plan",
+          "id",
+          "version",
+          "createdTime",
+          "updatedTime",
+          "createdBy",
+          "updatedBy",
+          "kind",
+          "contentType",
+          "content"
+        ]
+      },
+      "Artifact_Create" : {
+        "type" : "object",
+        "description" : "Input to create it. Artifact_Body has the full rules of the body.",
+        "properties" : {
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          },
+          "taskrun" : {
+            "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
+          },
+          "task" : {
+            "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
+          },
+          "kind" : {
+            "enum" : [
+              "log",
+              "transcript",
+              "diff",
+              "file"
+            ]
+          },
+          "contentType" : {
+            "type" : "string",
+            "minLength" : 1,
+            "maxLength" : 256
+          },
+          "contentEncoding" : {
+            "enum" : [
+              "base64"
+            ]
+          },
+          "content" : {
+            "type" : "string"
+          },
+          "size" : {
+            "type" : "integer",
+            "minimum" : 0
+          },
+          "sha256" : {
+            "type" : "string",
+            "pattern" : "^[0-9a-f]{64}$"
+          }
+        },
+        "required" : [
+          "kind",
+          "contentType",
+          "content"
+        ]
+      },
+      "Artifact_Replace" : {
+        "type" : "object",
+        "description" : "The whole new state; fields left out are removed. Artifact_Body has the full rules of the body.",
+        "properties" : {
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "The version to replace, when If-Match is not sent."
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          },
+          "taskrun" : {
+            "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
+          },
+          "task" : {
+            "$ref" : "#/components/schemas/Artifact_Body/$defs/dayId"
+          },
+          "kind" : {
+            "enum" : [
+              "log",
+              "transcript",
+              "diff",
+              "file"
+            ]
+          },
+          "contentType" : {
+            "type" : "string",
+            "minLength" : 1,
+            "maxLength" : 256
+          },
+          "contentEncoding" : {
+            "enum" : [
+              "base64"
+            ]
+          },
+          "content" : {
+            "type" : "string"
+          },
+          "size" : {
+            "type" : "integer",
+            "minimum" : 0
+          },
+          "sha256" : {
+            "type" : "string",
+            "pattern" : "^[0-9a-f]{64}$"
+          }
+        },
+        "required" : [
+          "kind",
+          "contentType",
+          "content"
+        ]
+      },
+      "Artifact_List" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Artifact"
+            }
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the list: watch from it to follow later changes."
+          },
+          "continue" : {
+            "type" : [
+              "string",
+              "null"
+            ],
+            "description" : "Token of the next page, null on the last one."
+          }
+        },
+        "required" : [
+          "items",
+          "version",
+          "continue"
+        ]
+      },
+      "Artifact_Change" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string",
+            "enum" : [
+              "ADDED",
+              "MODIFIED",
+              "DELETED"
+            ]
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Revision of the change: resume from it."
+          },
+          "object" : {
+            "$ref" : "#/components/schemas/Artifact",
+            "description" : "State after the change; the last state for DELETED."
+          }
+        },
+        "required" : [
+          "event",
+          "version",
+          "object"
+        ]
+      },
+      "Artifact_Event" : {
+        "description" : "One event of a watch. Ignore events of an unknown kind.",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/Artifact_Change"
+          },
+          {
+            "$ref" : "#/components/schemas/Api_Bookmark"
+          },
+          {
+            "$ref" : "#/components/schemas/Api_WatchError"
+          }
+        ]
+      },
       "Comment_Body" : {
         "type" : "object",
         "required" : [
@@ -11149,6 +11857,11 @@
                   "minLength" : 1
                 }
               },
+              "pushRemote" : {
+                "type" : "string",
+                "minLength" : 1,
+                "pattern" : "^(?!-)"
+              },
               "labels" : {
                 "type" : "object",
                 "additionalProperties" : {
@@ -11361,6 +12074,11 @@
                   "minLength" : 1
                 }
               },
+              "pushRemote" : {
+                "type" : "string",
+                "minLength" : 1,
+                "pattern" : "^(?!-)"
+              },
               "labels" : {
                 "type" : "object",
                 "additionalProperties" : {
@@ -11554,6 +12272,11 @@
                   "minLength" : 1
                 }
               },
+              "pushRemote" : {
+                "type" : "string",
+                "minLength" : 1,
+                "pattern" : "^(?!-)"
+              },
               "labels" : {
                 "type" : "object",
                 "additionalProperties" : {
@@ -11740,6 +12463,11 @@
                   "type" : "string",
                   "minLength" : 1
                 }
+              },
+              "pushRemote" : {
+                "type" : "string",
+                "minLength" : 1,
+                "pattern" : "^(?!-)"
               },
               "labels" : {
                 "type" : "object",
