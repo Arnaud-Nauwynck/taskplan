@@ -27,6 +27,7 @@ import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
+import org.taskplan.server.core.SecretFields;
 import org.taskplan.server.operators.client.ApiClient;
 import org.taskplan.server.operators.client.ApiClient.ApiWatch;
 import org.taskplan.server.operators.client.ApiClient.ListOptions;
@@ -356,7 +357,7 @@ public final class WebhookDispatcher implements AutoCloseable {
         key.put("type", event.key().type());
         key.put("plan", event.key().plan());
         key.put("id", event.key().id());
-        node.set("object", ResourceCodec.toNode(WebhookSubscriptions.redact(event.object())));
+        node.set("object", ResourceCodec.toNode(SecretFields.redact(event.object())));
         if (event.previousLabels() != null) {
             ObjectNode labels = node.putObject("previousLabels");
             event.previousLabels().forEach((name, value) -> labels.put(name, value));

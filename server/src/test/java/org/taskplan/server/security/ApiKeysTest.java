@@ -48,29 +48,6 @@ class ApiKeysTest {
     }
 
     @Test
-    void redactRemovesTheHashFromACopyOnly() {
-        ObjectNode body = JsonNodeFactory.instance.objectNode();
-        body.put("serviceAccount", "ci");
-        body.put("prefix", "tp_abcdefgh");
-        body.put("secretHash", "deadbeef");
-        Resource stored = key(body);
-
-        Resource shown = ApiKeys.redact(stored);
-
-        assertThat(shown.body().has("secretHash")).isFalse();
-        assertThat(shown.body().get("prefix").stringValue()).isEqualTo("tp_abcdefgh");
-        assertThat(stored.body().has("secretHash")).isTrue();
-    }
-
-    @Test
-    void redactLeavesOtherTypesUntouched() {
-        ObjectNode body = JsonNodeFactory.instance.objectNode();
-        body.put("secretHash", "not-a-key");
-        Resource other = new Resource("task", "root", "t1", 1, NOW, NOW, "u", "u", Map.of(), null, body);
-        assertThat(ApiKeys.redact(other)).isSameAs(other);
-    }
-
-    @Test
     void patchMayNotSetServerFields() {
         ObjectNode patch = JsonNodeFactory.instance.objectNode();
         patch.put("lastUsedTime", "2026-12-22T10:00:00Z");

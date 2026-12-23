@@ -58,6 +58,17 @@ class CelExpressionsTest {
     }
 
     @Test
+    void secretFieldsAreHidden() {
+        CelExpressions cel = new CelExpressions(CelExpressions.DEFAULT_COST_LIMIT);
+        ObjectNode stored = (ObjectNode) JSON.readTree("{\"url\":\"u\",\"secret\":\"s3cret\"}");
+        AdmissionRequest replace = new AdmissionRequest(
+                "uid", Verb.REPLACE, "webhook-subscription", "p", "s", "alice", stored, stored, false);
+
+        assertThat(cel.evaluate("!has(object.secret) && object.secretSet && !has(oldObject.secret)", replace))
+                .isTrue();
+    }
+
+    @Test
     void deleteHasNoObjectAndCreateHasNoOldObject() {
         CelExpressions cel = new CelExpressions(CelExpressions.DEFAULT_COST_LIMIT);
 

@@ -32,8 +32,8 @@ import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.SecretFields;
 import org.taskplan.server.core.TypeCatalog;
-import org.taskplan.server.operators.webhook.WebhookSubscriptions;
 import org.taskplan.server.security.ApiKeys;
 import org.taskplan.server.security.Authorizer;
 import tools.jackson.databind.node.ObjectNode;
@@ -279,7 +279,7 @@ public class ResourceController {
 
     static ResponseEntity<String> pageResponse(ListResult page) {
         String items = page.items().stream()
-                .map(resource -> WebhookSubscriptions.redact(ApiKeys.redact(resource)))
+                .map(SecretFields::redact)
                 .map(ResourceCodec::toJson)
                 .collect(Collectors.joining(","));
         String next = page.continueToken() == null ? "null" : "\"" + page.continueToken() + "\"";
@@ -334,7 +334,7 @@ public class ResourceController {
         if (location != null) {
             response.location(location);
         }
-        Resource shown = WebhookSubscriptions.redact(ApiKeys.redact(resource));
+        Resource shown = SecretFields.redact(resource);
         if (secret == null) {
             return response.body(ResourceCodec.toJson(shown));
         }

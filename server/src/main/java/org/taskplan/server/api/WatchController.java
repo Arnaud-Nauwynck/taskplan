@@ -34,9 +34,7 @@ import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.Selectors;
 import org.taskplan.server.core.TypeCatalog;
 import org.taskplan.server.core.TypeDefinition;
-import org.taskplan.server.operators.webhook.WebhookSubscriptions;
 import org.taskplan.server.ratelimit.WatchBudget;
-import org.taskplan.server.security.ApiKeys;
 import org.taskplan.server.security.Authorizer;
 import org.taskplan.server.security.Principal;
 import org.taskplan.server.security.Principals;
@@ -273,8 +271,7 @@ public class WatchController {
             List<Event> events = new ArrayList<>();
             for (ListResult list : lists) {
                 for (Resource item : list.items()) {
-                    Resource shown = WebhookSubscriptions.redact(ApiKeys.redact(item));
-                    Event added = new Event(EventType.ADDED, ResourceKey.of(shown), shown.version(), shown);
+                    Event added = new Event(EventType.ADDED, ResourceKey.of(item), item.version(), item);
                     Event delivered = filter.deliver(added);
                     if (delivered != null) {
                         events.add(delivered);

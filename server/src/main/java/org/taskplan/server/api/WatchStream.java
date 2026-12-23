@@ -14,6 +14,7 @@ import org.taskplan.server.core.ApiExceptions.GoneException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.Event;
 import org.taskplan.server.core.ResourceCodec;
+import org.taskplan.server.core.SecretFields;
 import org.taskplan.server.watch.WatchHub;
 import org.taskplan.server.watch.WatchItem;
 import org.taskplan.server.watch.WatchSubscription;
@@ -148,7 +149,7 @@ final class WatchStream {
 
     private static String change(Format format, Event event) {
         String json = "{\"event\":\"" + event.type() + "\",\"version\":" + event.version() + ",\"object\":"
-                + ResourceCodec.toJson(event.object()) + "}";
+                + ResourceCodec.toJson(SecretFields.redact(event.object())) + "}";
         return frame(format, event.type().name(), event.version(), json);
     }
 

@@ -18,6 +18,7 @@ import java.util.function.LongSupplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
+import org.taskplan.server.core.SecretFields;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -104,7 +105,7 @@ final class WebhookClient {
         return decode(reply.body(), request.uid());
     }
 
-    /** The request body of the webhook contract. */
+    /** The request body of the webhook contract; secret fields are left out ({@link SecretFields}). */
     static ObjectNode requestBody(AdmissionRequest request) {
         ObjectNode body = JSON.createObjectNode();
         body.put("uid", request.uid());
@@ -116,12 +117,12 @@ final class WebhookClient {
         if (request.object() == null) {
             body.putNull("object");
         } else {
-            body.set("object", request.object());
+            body.set("object", SecretFields.redact(request.type(), request.object()));
         }
         if (request.oldObject() == null) {
             body.putNull("oldObject");
         } else {
-            body.set("oldObject", request.oldObject());
+            body.set("oldObject", SecretFields.redact(request.type(), request.oldObject()));
         }
         body.put("dryRun", request.dryRun());
         return body;

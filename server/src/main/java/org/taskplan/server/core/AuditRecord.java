@@ -21,7 +21,8 @@ import tools.jackson.databind.node.ObjectNode;
  * @param id resource id
  * @param patch the change: an RFC 6902 JSON Patch from the old document to the new one (see {@link JsonDiff}); for a
  *     create, one {@code add} at the root carrying the new document; for a delete, one {@code remove} at the root
- *     carrying the removed document in {@code value}
+ *     carrying the removed document in {@code value}. Secret values are taken out when the record is built, which covers
+ *     new records and older ones read back from storage (see {@link SecretFields})
  * @param requestId correlation id of the request, or null when the write was not made by a request
  * @param impersonatedBy the authenticated principal when the write was made with {@code Taskplan-As}, in which case
  *     {@code actor} is the impersonated one; else null
@@ -53,7 +54,9 @@ public record AuditRecord(
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     public AuditRecord {
-        patch = patch == null ? JSON.createArrayNode() : patch.deepCopy();
+        patch = patch == null
+                ? JSON.createArrayNode()
+                : SecretFields.redactPatch(type, patch).deepCopy();
     }
 
     /** The record as JSON, the shape served by the audit endpoint. */

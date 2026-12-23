@@ -168,21 +168,6 @@ class WebhookDispatcherTest {
         assertThat(WebhookDispatcher.backoff(20)).isEqualTo(Duration.ofHours(1));
     }
 
-    @Test
-    void secret_is_hidden_in_the_response_form() {
-        ObjectNode body = JSON.createObjectNode();
-        body.put("url", "http://example.invalid/hook");
-        body.put("secret", SECRET);
-        Resource stored = new Resource(
-                WebhookSubscriptions.TYPE, TypeCatalog.ROOT_PLAN, "s", 3, START, START, "u", "u", Map.of(), null, body);
-
-        Resource shown = WebhookSubscriptions.redact(stored);
-
-        assertThat(shown.body().has("secret")).isFalse();
-        assertThat(shown.body().path("secretSet").asBoolean()).isTrue();
-        assertThat(stored.body().path("secret").asString()).isEqualTo(SECRET);
-    }
-
     private void subscribe(List<String> types) {
         ObjectNode body = JSON.createObjectNode();
         body.put("url", receiver.url());

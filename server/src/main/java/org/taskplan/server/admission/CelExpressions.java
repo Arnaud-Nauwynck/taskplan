@@ -19,6 +19,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ErrorCode;
+import org.taskplan.server.core.SecretFields;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -83,8 +84,8 @@ public final class CelExpressions {
     public boolean evaluate(String expression, AdmissionRequest request) {
         CelRuntime.Program program = program(expression);
         Map<String, Object> activation = new HashMap<>();
-        activation.put("object", toCel(request.object()));
-        activation.put("oldObject", toCel(request.oldObject()));
+        activation.put("object", toCel(SecretFields.redact(request.type(), request.object())));
+        activation.put("oldObject", toCel(SecretFields.redact(request.type(), request.oldObject())));
         activation.put("request", requestVariable(request));
         long[] steps = {0};
         Object result;

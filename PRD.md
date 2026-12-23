@@ -1765,7 +1765,7 @@ User notifications (email, chat, in-app) are out of scope v1. Notifications are 
 | Field | Notes |
 | --- | --- |
 | `url` | `https` endpoint to POST to |
-| `secret` | Write-only: the server stores it to compute the HMAC; get and list return only `secretSet: true`. Rotated by replacing the subscription |
+| `secret` | Write-only: the server stores it to compute the HMAC; get, list, watch events, audit records, admission webhooks and CEL rules show only `secretSet: true`. Rotated by replacing the subscription |
 | `types` | Resource types to deliver, e.g. `[task, comment, lease, taskrun]` |
 | `plan` | Plan to watch, including its sub-plans (plan inheritance) |
 | `events` | Any of `ADDED`, `MODIFIED`, `DELETED` (default all) |

@@ -16,10 +16,11 @@ import org.taskplan.server.core.Plans;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
+import org.taskplan.server.core.SecretFields;
 import org.taskplan.server.core.Selectors;
 import org.taskplan.server.core.TypeCatalog;
 import org.taskplan.server.core.TypeDefinition;
-import org.taskplan.server.security.ApiKeys;
+import org.taskplan.server.operators.webhook.WebhookSubscriptions;
 import org.taskplan.server.security.Authorizer;
 import org.taskplan.server.security.Principal;
 import org.taskplan.server.security.Principals;
@@ -147,8 +148,11 @@ public final class InProcessApiClient implements ApiClient {
                     List.of(),
                     options.limit(),
                     options.continueToken()));
-            // the same redaction as the REST list
-            List<Resource> items = page.items().stream().map(ApiKeys::redact).toList();
+            // The same redaction as the REST list, but for subscriptions: this list never leaves the server, and the
+            // webhook dispatcher reads the secret from it to sign its deliveries.
+            List<Resource> items = WebhookSubscriptions.TYPE.equals(options.type())
+                    ? page.items()
+                    : page.items().stream().map(SecretFields::redact).toList();
             return new ListResult(items, page.revision(), page.continueToken());
         });
     }

@@ -5,7 +5,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The {@code webhook-subscription} type (PRD.md, D13): the secret is write-only. The stored body keeps the plain secret, which
- * the dispatcher needs to sign each delivery; every response and watch event shows {@code secretSet} instead.
+ * the dispatcher needs to sign each delivery; everything shown to a client has {@code secretSet} instead
+ * ({@link org.taskplan.server.core.SecretFields}).
  */
 public final class WebhookSubscriptions {
 
@@ -19,32 +20,6 @@ public final class WebhookSubscriptions {
     public static final String SECRET_SET_FIELD = "secretSet";
 
     private WebhookSubscriptions() {}
-
-    /**
-     * The response form of a resource: a subscription without its {@code secret}, with {@code secretSet}; anything else
-     * unchanged. Use it on every response and watch event that carries a stored resource.
-     */
-    public static Resource redact(Resource resource) {
-        if (!TYPE.equals(resource.type())) {
-            return resource;
-        }
-        ObjectNode body = resource.body().deepCopy();
-        boolean secretSet = body.hasNonNull(SECRET_FIELD);
-        body.remove(SECRET_FIELD);
-        body.put(SECRET_SET_FIELD, secretSet);
-        return new Resource(
-                resource.type(),
-                resource.plan(),
-                resource.id(),
-                resource.version(),
-                resource.createdTime(),
-                resource.updatedTime(),
-                resource.createdBy(),
-                resource.updatedBy(),
-                resource.labels(),
-                resource.expireTime(),
-                body);
-    }
 
     /**
      * Keeps the stored secret when a replace does not carry one, so a replace without the secret does not clear it (the

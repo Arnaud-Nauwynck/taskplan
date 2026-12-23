@@ -223,30 +223,6 @@ public final class ApiKeys {
     }
 
     /**
-     * The response form of a resource: an api-key without its {@code secretHash}, anything else unchanged. Use it on every
-     * response that carries a stored resource.
-     */
-    public static Resource redact(Resource resource) {
-        if (!TYPE.equals(resource.type()) || !resource.body().has(SECRET_HASH_FIELD)) {
-            return resource;
-        }
-        ObjectNode body = resource.body().deepCopy();
-        body.remove(SECRET_HASH_FIELD);
-        return new Resource(
-                resource.type(),
-                resource.plan(),
-                resource.id(),
-                resource.version(),
-                resource.createdTime(),
-                resource.updatedTime(),
-                resource.createdBy(),
-                resource.updatedBy(),
-                resource.labels(),
-                resource.expireTime(),
-                body);
-    }
-
-    /**
      * The principal of a presented API key, or empty when the token is no live key: unknown, wrong, expired, revoked by
      * deleting the key, or belonging to a deleted service account. A successful match records the key's last use
      * asynchronously.
