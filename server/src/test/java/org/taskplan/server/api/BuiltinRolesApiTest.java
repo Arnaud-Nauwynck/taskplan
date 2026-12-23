@@ -131,14 +131,15 @@ class BuiltinRolesApiTest extends HttpApiTest {
                 .isEqualTo(201);
         String path = TASKS + "/" + taskId;
 
-        for (String patch : new String[] {
-            "{\"labels\":{\"review\":null}}", "{\"labels\":{\"review\":\"no\"}}", "{\"labels\":null}"
-        }) {
+        for (String patch :
+                new String[] {"{\"labels\":{\"review\":null}}", "{\"labels\":{\"review\":\"no\"}}", "{\"labels\":null}"
+                }) {
             HttpResponse<String> response = call("PATCH", path, secret, PATCH_TYPE, patch);
             assertThat(response.statusCode()).as(patch + " " + response.body()).isEqualTo(422);
         }
         // the agent role has no update verb: grant it, so that PUT reaches the admission hooks
-        String replacer = "{\"id\":\"builtin-test-replacer\",\"rules\":[{\"types\":[\"task\"],\"verbs\":[\"update\"]}]}";
+        String replacer =
+                "{\"id\":\"builtin-test-replacer\",\"rules\":[{\"types\":[\"task\"],\"verbs\":[\"update\"]}]}";
         assertThat(admin("POST", ROLES, JSON_TYPE, replacer).statusCode()).isEqualTo(201);
         String binding = "{\"id\":\"builtin-test-replacer\",\"subjects\":[{\"kind\":\"service-account\","
                 + "\"name\":\"builtin-review\"}],\"roleRef\":\"builtin-test-replacer\"}";

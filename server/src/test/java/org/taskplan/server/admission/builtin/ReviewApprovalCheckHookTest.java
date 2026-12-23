@@ -131,8 +131,7 @@ class ReviewApprovalCheckHookTest {
                             .as("%s %s %s", review, verb, json)
                             .isFalse();
                     assertThat(response.code()).isEqualTo(422);
-                    assertThat(reviewAs(PLANNER, request(verb, task(json), old))
-                                    .allowed())
+                    assertThat(reviewAs(PLANNER, request(verb, task(json), old)).allowed())
                             .isTrue();
                     assertThat(reviewAs(ADMIN, request(verb, task(json), old)).allowed())
                             .isTrue();
