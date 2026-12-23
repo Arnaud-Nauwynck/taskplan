@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "taskplan",
+  "project_id": "ea74b165-cb16-48f4-b822-afc19f1a4400"
+}
