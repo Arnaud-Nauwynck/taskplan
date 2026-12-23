@@ -87,7 +87,8 @@ class RunnerIT {
         server = LocalServer.launch(
                 LocalServer.serverCommand(LocalServer.javaExecutable(System.getenv()), jar, port, dataDir),
                 LocalServer.logFile(dataDir),
-                Map.of(LocalServer.TOKEN_ENV, adminToken));
+                // All tests share one runner principal: the admission burst must not depend on what ran before it.
+                Map.of(LocalServer.TOKEN_ENV, adminToken, "TASKPLAN_RATELIMIT_ENABLED", "false"));
         try (HttpClient http = HttpClient.newHttpClient()) {
             LocalServer.awaitHealthy(http, serverUrl, server, LocalServer.logFile(dataDir), Duration.ofSeconds(120));
         }
@@ -101,11 +102,30 @@ class RunnerIT {
                 "role-binding",
                 "{\"id\":\"runner-1\",\"subjects\":[{\"kind\":\"service-account\",\"name\":\"runner-1\"}],"
                         + "\"roleRef\":\"runner\"}");
+        buildFixture();
+        createPool(POOL, "");
+    }
+
+    /** The repositories of the git spike, small. */
+    private static void buildFixture() throws IOException, InterruptedException {
+        ProcessBuilder builder = new ProcessBuilder(
+                        "bash",
+                        "src/test/gitspike/fixture.sh",
+                        tempDir.resolve("remote").toString())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.INHERIT);
+        builder.environment().put("FILES", "3");
+        builder.environment().put("COMMITS", "2");
+        assertThat(builder.start().waitFor()).isZero();
+    }
+
+    private static void createPool(String pool, String templateFields) {
         create(
                 PLAN,
                 "workspace-pool",
-                "{\"id\":\"" + POOL + "\",\"min\":0,\"max\":2,"
-                        + "\"template\":{\"repository\":\"https://example.org/repo.git\",\"baseRef\":\"main\"}}");
+                "{\"id\":\"" + pool + "\",\"min\":0,\"max\":2,\"template\":{\"repository\":\""
+                        + tempDir.resolve("remote/mono.git").toUri() + "\",\"baseRef\":\"main\"" + templateFields
+                        + "}}");
     }
 
     @AfterAll
@@ -139,8 +159,8 @@ class RunnerIT {
         for (String workspace : WORKSPACES) {
             assertThat(field("lease", workspace, "holder")).isEqualTo("service-account:runner-1");
             assertThat(field("workspace", workspace, "host")).isEqualTo(HOST);
-            assertThat(field("workspace", workspace, "phase")).isEqualTo("provisioning");
         }
+        awaitIdle(firstLog, WORKSPACES);
 
         // Heartbeats keep the leases alive well past their TTL.
         Instant firstBeat = Instant.parse(field("workspace", WORKSPACES.get(0), "lastHeartbeatTime"));
@@ -170,6 +190,7 @@ class RunnerIT {
         runner = startRunner(secondLog);
         await("start after restart", secondLog, () -> read(secondLog).contains("\"runner.started\""));
         assertThat(read(secondLog)).contains("\"workspace.adopted\"");
+        awaitIdle(secondLog, WORKSPACES);
         runner.destroy();
         assertThat(runner.waitFor(30, TimeUnit.SECONDS)).isTrue();
         assertThat(read(secondLog)).contains("\"runner.stopped\"");
@@ -178,6 +199,50 @@ class RunnerIT {
             assertThat(find("lease", workspace)).as("lease of %s", workspace).isNull();
         }
         assertThat(tempDir.resolve("runner.stdout")).isEmptyFile();
+    }
+
+    @Test
+    void provisionsFailsOnASetupCommandAndReprovisionsOnAConfigurationChange() throws Exception {
+        String pool = "pool-p";
+        String workspace = HOST + "/" + pool + "/slot-1";
+        createPool(pool, ",\"sparsePaths\":[\"services/api\"]");
+        Path log = tempDir.resolve("runner-p.log");
+        Path root = tempDir.resolve("root-p");
+        Path slot = root.resolve("slots/1");
+
+        runner = startRunner(log, pool, 1, root);
+        await("provisioning to idle", log, () -> read(log).contains("\"workspace.provisioned\""));
+        awaitIdle(log, List.of(workspace));
+        assertThat(field("workspace", workspace, "path")).isEqualTo(slot.toString());
+        assertThat(slot.resolve("services/api/src")).isDirectory();
+        assertThat(slot.resolve("services/web")).doesNotExist();
+
+        patchTemplate(pool, "{\"sparsePaths\":[\"services/web\"],\"setupCommands\":[\"echo no-deps; exit 3\"]}");
+        await("broken", log, () -> "broken".equals(field("workspace", workspace, "phase")));
+        assertThat(field("workspace", workspace, "message"))
+                .contains("setup command 1")
+                .contains("exit code 3")
+                .contains("no-deps");
+
+        patchTemplate(pool, "{\"setupCommands\":[\"touch ready\"]}");
+        awaitIdle(log, List.of(workspace));
+        assertThat(slot.resolve("ready")).exists();
+        assertThat(slot.resolve("services/web/src")).isDirectory();
+        assertThat(slot.resolve("services/api")).doesNotExist();
+        assertThat(field("workspace", workspace, "message")).isEqualTo("null");
+
+        runner.destroy();
+        assertThat(runner.waitFor(30, TimeUnit.SECONDS)).isTrue();
+    }
+
+    private static void patchTemplate(String pool, String fields) {
+        ObjectNode patch = Json.mapper().createObjectNode();
+        patch.set("template", Json.mapper().readTree(fields));
+        admin.patch(PLAN, "workspace-pool", pool, patch, null);
+    }
+
+    private static void awaitIdle(Path log, List<String> workspaces) throws InterruptedException {
+        await("idle", log, () -> workspaces.stream().allMatch(w -> "idle".equals(field("workspace", w, "phase"))));
     }
 
     /** Admissions against the real optimistic concurrency and the workspace-usage hook, under the runner role. */
@@ -263,6 +328,10 @@ class RunnerIT {
     }
 
     private static Process startRunner(Path stderr) throws IOException {
+        return startRunner(stderr, POOL, 2, tempDir.resolve("root"));
+    }
+
+    private static Process startRunner(Path stderr, String pool, int slots, Path root) throws IOException {
         List<String> command = new ArrayList<>();
         String binary = System.getProperty(CliGoldenIT.CLI_BINARY_PROPERTY);
         if (binary != null && !binary.isBlank()) {
@@ -275,8 +344,8 @@ class RunnerIT {
                     .toString());
         }
         command.addAll(List.of("--server", serverUrl, "--token", runnerToken, "--plan", PLAN));
-        command.addAll(List.of("runner", "--pool", POOL, "--slots", "2", "--host", HOST));
-        command.addAll(List.of("--root", tempDir.resolve("root").toString(), "--ttl", TTL.toSeconds() + "s"));
+        command.addAll(List.of("runner", "--pool", pool, "--slots", Integer.toString(slots), "--host", HOST));
+        command.addAll(List.of("--root", root.toString(), "--ttl", TTL.toSeconds() + "s"));
         ProcessBuilder builder = new ProcessBuilder(command)
                 .redirectOutput(tempDir.resolve("runner.stdout").toFile())
                 .redirectError(stderr.toFile());

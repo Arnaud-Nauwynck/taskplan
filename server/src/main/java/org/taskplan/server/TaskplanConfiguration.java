@@ -22,6 +22,7 @@ import org.taskplan.server.admission.builtin.LeaseReadyCheckHook;
 import org.taskplan.server.admission.builtin.LeaseStampHook;
 import org.taskplan.server.admission.builtin.PrivilegedFieldsHook;
 import org.taskplan.server.admission.builtin.ReferenceVisibilityHook;
+import org.taskplan.server.admission.builtin.ReviewApprovalCheckHook;
 import org.taskplan.server.admission.builtin.TaskHolderCheckHook;
 import org.taskplan.server.admission.builtin.TaskOutputRequiredHook;
 import org.taskplan.server.admission.builtin.ViewQueryHook;
@@ -41,6 +42,7 @@ import org.taskplan.server.operators.client.ApiClient;
 import org.taskplan.server.operators.client.InProcessApiClient;
 import org.taskplan.server.operators.dag.DagValidatorOperator;
 import org.taskplan.server.operators.gc.GarbageCollector;
+import org.taskplan.server.operators.health.WorkspaceHealthOperator;
 import org.taskplan.server.operators.ready.DagIndex;
 import org.taskplan.server.operators.ready.ReadyLabelOperator;
 import org.taskplan.server.operators.reconcile.LeaderElection;
@@ -238,6 +240,33 @@ class TaskplanConfiguration {
     }
 
     /**
+     * The built-in workspace health operator (PRD.md, Scheduling): marks the workspaces of lost runners, or with repeated
+     * failures, broken and requeues their tasks. Runs as the {@code system:workspace-health} principal, leads through the
+     * lease {@code operator.workspace-health}, and runs a cycle every five seconds. Stopped with the context.
+     */
+    @Bean
+    WorkspaceHealthOperator workspaceHealthOperator(
+            ResourceController controller,
+            WatchHub hub,
+            Authorizer authorizer,
+            TypeCatalog types,
+            Plans plans,
+            Clock clock) {
+        ApiClient api = new InProcessApiClient(
+                controller, hub, authorizer, types, plans, Principal.system(BuiltinRoles.WORKSPACE_HEALTH_OPERATOR));
+        LeaderElection election = new LeaderElection(
+                api,
+                TypeCatalog.ROOT_PLAN,
+                WorkspaceHealthOperator.NAME,
+                UUID.randomUUID().toString(),
+                Duration.ofSeconds(30),
+                clock);
+        WorkspaceHealthOperator health = new WorkspaceHealthOperator(api, clock, election, Duration.ofSeconds(5));
+        health.start();
+        return health;
+    }
+
+    /**
      * The built-in webhook dispatcher (PRD.md, D13): delivers the changes of the active {@code webhook-subscription} resources
      * to their URLs, at least once and in order, from a cursor kept in each subscription. Runs as the {@code system:webhook}
      * principal, leads through the lease {@code operator.webhook}, and runs a cycle every second. Stopped with the context.
@@ -314,6 +343,11 @@ class TaskplanConfiguration {
     @Bean
     AdmissionHook privilegedFieldsHook(Authorizer authorizer) {
         return new PrivilegedFieldsHook(authorizer);
+    }
+
+    @Bean
+    AdmissionHook reviewApprovalCheckHook(Authorizer authorizer) {
+        return new ReviewApprovalCheckHook(authorizer);
     }
 
     @Bean

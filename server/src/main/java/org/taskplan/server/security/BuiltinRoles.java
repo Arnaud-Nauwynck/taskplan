@@ -43,6 +43,9 @@ public final class BuiltinRoles {
     public static final String SCHEDULER = "scheduler";
     public static final String VIEWER = "viewer";
 
+    /** Id of the binding that gives the scheduler's system principal {@code system:scheduler} its role. */
+    public static final String SCHEDULER_BINDING = "scheduler-binding";
+
     /** Role of the built-in garbage collector's system principal (PRD.md, Garbage collection). */
     public static final String GARBAGE_COLLECTOR = "garbage-collector";
 
@@ -73,6 +76,12 @@ public final class BuiltinRoles {
     /** Id of the binding that gives the webhook dispatcher's system principal its role. */
     public static final String WEBHOOK_OPERATOR_BINDING = "webhook-binding";
 
+    /** Role of the built-in workspace health operator's system principal {@code system:workspace-health}. */
+    public static final String WORKSPACE_HEALTH_OPERATOR = "workspace-health";
+
+    /** Id of the binding that gives the workspace health operator's system principal its role. */
+    public static final String WORKSPACE_HEALTH_OPERATOR_BINDING = "workspace-health-binding";
+
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private static final String[] READ = {"get", "list", "watch"};
@@ -99,11 +108,15 @@ public final class BuiltinRoles {
                         rule(new String[] {"taskrun", "workspace", "lease"}, concat(READ, WRITE)),
                         // a runner takes its workspace template from its pool
                         rule(new String[] {"workspace-pool"}, READ)));
+        // The pool modes are read from the pools; binding and the scheduling labels are a patch of tasks; the leader
+        // lease of the operator is a lease.
         ROLE_RULES.put(
                 SCHEDULER,
                 rules(
-                        rule(new String[] {"task", "workspace", "taskrun"}, READ),
-                        rule(new String[] {"task"}, new String[] {"bind", "patch"})));
+                        rule(new String[] {"task", "workspace", "workspace-pool", "taskrun"}, READ),
+                        rule(new String[] {"task"}, new String[] {"bind", "patch"}),
+                        rule(new String[] {"lease"}, new String[] {"get", "list", "watch", "create", "patch", "delete"
+                        })));
         ROLE_RULES.put(VIEWER, rules(rule(new String[] {"*"}, READ)));
         // Dependents of any type are patched (orphans) and deleted (background propagation); no create.
         ROLE_RULES.put(
@@ -134,6 +147,15 @@ public final class BuiltinRoles {
                         rule(new String[] {"webhook-subscription"}, new String[] {"patch"}),
                         rule(new String[] {"lease"}, new String[] {"get", "list", "watch", "create", "patch", "delete"
                         })));
+        // A broken workspace is patched with its taskruns and tasks; unbinding a task needs bind, and its claim is
+        // deleted.
+        ROLE_RULES.put(
+                WORKSPACE_HEALTH_OPERATOR,
+                rules(
+                        rule(new String[] {"workspace", "taskrun"}, new String[] {"get", "list", "watch", "patch"}),
+                        rule(new String[] {"task"}, new String[] {"get", "list", "watch", "patch", "bind"}),
+                        rule(new String[] {"lease"}, new String[] {"get", "list", "watch", "create", "patch", "delete"
+                        })));
     }
 
     private BuiltinRoles() {}
@@ -161,6 +183,17 @@ public final class BuiltinRoles {
         binding.put("roleRef", ADMIN);
         if (createIfMissing(store, PermissionTable.ROLE_BINDING_TYPE, BOOTSTRAP_ADMIN_BINDING, binding, now)) {
             created.add(BOOTSTRAP_ADMIN_BINDING);
+        }
+        ObjectNode schedulerBinding = JSON.createObjectNode();
+        schedulerBinding.set(
+                "subjects",
+                JSON.createArrayNode()
+                        .add(JSON.createObjectNode()
+                                .put("kind", Principal.PrincipalKind.SYSTEM.prefix())
+                                .put("name", SCHEDULER)));
+        schedulerBinding.put("roleRef", SCHEDULER);
+        if (createIfMissing(store, PermissionTable.ROLE_BINDING_TYPE, SCHEDULER_BINDING, schedulerBinding, now)) {
+            created.add(SCHEDULER_BINDING);
         }
         ObjectNode gcBinding = JSON.createObjectNode();
         gcBinding.set(
@@ -205,6 +238,18 @@ public final class BuiltinRoles {
         webhookBinding.put("roleRef", WEBHOOK_OPERATOR);
         if (createIfMissing(store, PermissionTable.ROLE_BINDING_TYPE, WEBHOOK_OPERATOR_BINDING, webhookBinding, now)) {
             created.add(WEBHOOK_OPERATOR_BINDING);
+        }
+        ObjectNode healthBinding = JSON.createObjectNode();
+        healthBinding.set(
+                "subjects",
+                JSON.createArrayNode()
+                        .add(JSON.createObjectNode()
+                                .put("kind", Principal.PrincipalKind.SYSTEM.prefix())
+                                .put("name", WORKSPACE_HEALTH_OPERATOR)));
+        healthBinding.put("roleRef", WORKSPACE_HEALTH_OPERATOR);
+        if (createIfMissing(
+                store, PermissionTable.ROLE_BINDING_TYPE, WORKSPACE_HEALTH_OPERATOR_BINDING, healthBinding, now)) {
+            created.add(WORKSPACE_HEALTH_OPERATOR_BINDING);
         }
         return created;
     }

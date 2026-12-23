@@ -80,11 +80,14 @@ class BuiltinRolesTest {
                         BuiltinRoles.READY_OPERATOR,
                         BuiltinRoles.DAG_OPERATOR,
                         BuiltinRoles.WEBHOOK_OPERATOR,
+                        BuiltinRoles.WORKSPACE_HEALTH_OPERATOR,
                         BuiltinRoles.BOOTSTRAP_ADMIN_BINDING,
+                        BuiltinRoles.SCHEDULER_BINDING,
                         BuiltinRoles.GARBAGE_COLLECTOR_BINDING,
                         BuiltinRoles.READY_OPERATOR_BINDING,
                         BuiltinRoles.DAG_OPERATOR_BINDING,
-                        BuiltinRoles.WEBHOOK_OPERATOR_BINDING);
+                        BuiltinRoles.WEBHOOK_OPERATOR_BINDING,
+                        BuiltinRoles.WORKSPACE_HEALTH_OPERATOR_BINDING);
         for (String role : List.of(
                 "admin", "planner", "agent", "runner", "scheduler", "viewer", "garbage-collector", "ready-operator")) {
             Resource stored = store.get(new ResourceKey(PermissionTable.ROLE_TYPE, TypeCatalog.ROOT_PLAN, role))
@@ -187,6 +190,12 @@ class BuiltinRolesTest {
         assertThat(table.allows(scheduler, "task", Verb.PATCH.wire())).isTrue();
         assertThat(table.allows(scheduler, "taskrun", Verb.LIST.wire())).isTrue();
         assertThat(table.allows(scheduler, "workspace", Verb.CREATE.wire())).isFalse();
+        assertThat(table.allows(scheduler, "workspace-pool", Verb.LIST.wire())).isTrue();
+        assertThat(table.allows(scheduler, "workspace-pool", Verb.PATCH.wire())).isFalse();
+        assertThat(table.allows(scheduler, "lease", Verb.CREATE.wire())).isTrue();
+        // the in-process operator is bound to the role
+        assertThat(table.allows(Principal.system(BuiltinRoles.SCHEDULER), "task", Verb.BIND.wire()))
+                .isTrue();
     }
 
     @Test

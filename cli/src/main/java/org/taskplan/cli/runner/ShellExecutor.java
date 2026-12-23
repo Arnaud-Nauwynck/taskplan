@@ -17,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 
 /**
  * The {@code shell} executor (PRD-technical.md, Runner): {@code bash -lc <command>} in the slot directory, in its own
@@ -96,8 +97,19 @@ public final class ShellExecutor {
      * @param truncated whether output past the cap was dropped
      * @param tail the last bytes of the output as text, capped or not (for {@code outputSummary})
      * @param outputError why the sink failed, or null; the sink then got only part of the output
+     * @param bytes how many bytes the command wrote to the sink's stream, the dropped ones included
+     * @param errorBytes the same for stderr when it has its own sink, else 0
+     * @param errorTruncated whether stderr past the cap was dropped, when it has its own sink
      */
-    public record Result(int exitCode, Outcome outcome, boolean truncated, String tail, String outputError) {}
+    public record Result(
+            int exitCode,
+            Outcome outcome,
+            boolean truncated,
+            String tail,
+            String outputError,
+            long bytes,
+            long errorBytes,
+            boolean errorTruncated) {}
 
     private final long maxOutput;
     private final Duration grace;
@@ -148,19 +160,52 @@ public final class ShellExecutor {
         Objects.requireNonNull(context, "context");
         Objects.requireNonNull(timeout, "timeout");
         Objects.requireNonNull(sink, "sink");
-        List<String> argv = new ArrayList<>(newSession());
-        argv.addAll(List.of("bash", "-lc", command));
+        return start(
+                List.of("bash", "-lc", command),
+                dir,
+                env -> environment(env, context),
+                new byte[0],
+                timeout,
+                sink,
+                null);
+    }
+
+    /**
+     * Starts {@code argv} without a shell, under the same process group, timeout and output cap rules.
+     *
+     * @param env edits the environment inherited from the runner
+     * @param stdin the bytes written to the standard input of the command
+     * @param errorSink the sink of stderr, capped on its own, or null to merge stderr into {@code sink}
+     */
+    Execution start(
+            List<String> argv,
+            Path dir,
+            Consumer<Map<String, String>> env,
+            byte[] stdin,
+            Duration timeout,
+            OutputStream sink,
+            OutputStream errorSink) {
+        List<String> command = new ArrayList<>(newSession());
+        command.addAll(argv);
         ProcessBuilder builder =
-                new ProcessBuilder(argv).directory(dir.toFile()).redirectErrorStream(true);
-        environment(builder.environment(), context);
+                new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(errorSink == null);
+        env.accept(builder.environment());
         Process process;
         try {
             process = builder.start();
-            process.getOutputStream().close();
         } catch (IOException e) {
             throw new UncheckedIOException("cannot start the command in " + dir, e);
         }
-        Execution execution = new Execution(process, new Capture(sink, maxOutput));
+        // From its own thread: a command that does not read its input must not block the caller.
+        Thread.ofVirtual().name("run-input").start(() -> {
+            try (OutputStream in = process.getOutputStream()) {
+                in.write(stdin);
+            } catch (IOException e) {
+                // The command ended, or closed its input, without reading all of it.
+            }
+        });
+        Capture errors = errorSink == null ? null : new Capture(errorSink, maxOutput);
+        Execution execution = new Execution(process, new Capture(sink, maxOutput), errors);
         execution.supervise(timeout);
         return execution;
     }
@@ -210,12 +255,14 @@ public final class ShellExecutor {
 
         private final Process process;
         private final Capture capture;
+        private final Capture errors;
         private final CompletableFuture<Result> result = new CompletableFuture<>();
         private final CompletableFuture<Void> cancelRequest = new CompletableFuture<>();
 
-        private Execution(Process process, Capture capture) {
+        private Execution(Process process, Capture capture, Capture errors) {
             this.process = process;
             this.capture = capture;
+            this.errors = errors;
         }
 
         /** Kills the process group. Returns at once; {@link #await} reports the end. Safe from any thread. */
@@ -241,9 +288,12 @@ public final class ShellExecutor {
 
         private void supervise(Duration timeout) {
             Thread pump = Thread.ofVirtual().name("run-output").start(() -> capture.drain(process.getInputStream()));
+            Thread errorPump = errors == null
+                    ? null
+                    : Thread.ofVirtual().name("run-errors").start(() -> errors.drain(process.getErrorStream()));
             Thread.ofVirtual().name("run-supervisor").start(() -> {
                 try {
-                    result.complete(end(timeout, pump));
+                    result.complete(end(timeout, pump, errorPump));
                 } catch (InterruptedException | ExecutionException | RuntimeException e) {
                     process.destroyForcibly();
                     result.completeExceptionally(e);
@@ -251,7 +301,8 @@ public final class ShellExecutor {
             });
         }
 
-        private Result end(Duration timeout, Thread pump) throws InterruptedException, ExecutionException {
+        private Result end(Duration timeout, Thread pump, Thread errorPump)
+                throws InterruptedException, ExecutionException {
             long group = process.pid();
             Outcome outcome = Outcome.EXITED;
             try {
@@ -274,7 +325,23 @@ public final class ShellExecutor {
             int exitCode = process.waitFor();
             // A process that escaped the group may hold the output open: stop listening to it.
             pump.join(DRAIN);
-            return capture.close(exitCode, outcome);
+            Result failures = null;
+            if (errors != null) {
+                errorPump.join(DRAIN);
+                failures = errors.close(exitCode, outcome);
+            }
+            Result output = capture.close(exitCode, outcome);
+            return failures == null
+                    ? output
+                    : new Result(
+                            exitCode,
+                            outcome,
+                            output.truncated(),
+                            output.tail(),
+                            output.outputError(),
+                            output.bytes(),
+                            failures.bytes(),
+                            failures.truncated());
         }
     }
 
@@ -351,7 +418,8 @@ public final class ShellExecutor {
             for (int i = 0; i < length; i++) {
                 last[i] = tail[(int) ((total - length + i) % TAIL_BYTES)];
             }
-            return new Result(exitCode, outcome, truncated, new String(last, StandardCharsets.UTF_8), error);
+            String text = new String(last, StandardCharsets.UTF_8);
+            return new Result(exitCode, outcome, truncated, text, error, total, 0, false);
         }
     }
 }

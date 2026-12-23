@@ -27,6 +27,7 @@ public record WorkspaceReplace(
         UsageObject usage,
         Instant lastHeartbeatTime,
         Integer reuseCount,
+        String message,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {
 
     public WorkspaceReplace {

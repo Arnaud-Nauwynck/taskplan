@@ -27,6 +27,7 @@ public record WorkspacePool(
         Map<String, String> hostSelector,
         Object mode,
         List<String> contextCommandAllowlist,
+        ExecutorConfigObject executorConfig,
         Integer min,
         Integer max,
         Integer minIdle,
@@ -57,6 +58,24 @@ public record WorkspacePool(
             additionalProperties = additionalProperties == null
                     ? Map.of()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(additionalProperties));
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ExecutorConfigObject(
+            PromptObject prompt) {
+
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public record PromptObject(
+                List<String> command,
+                Object onContextFailure,
+                Map<String, PricesItem> prices) {
+
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            public record PricesItem(
+                    Double inputUsdPerMillion,
+                    Double outputUsdPerMillion) {
+            }
         }
     }
 }

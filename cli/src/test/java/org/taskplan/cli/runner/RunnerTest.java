@@ -15,7 +15,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.taskplan.client.Json;
@@ -39,6 +43,7 @@ class RunnerTest {
     private FakeApi api;
     private ByteArrayOutputStream stderr;
     private Runner runner;
+    private final FakeProvisioner provisioner = new FakeProvisioner();
 
     @BeforeEach
     void setUp() {
@@ -52,7 +57,11 @@ class RunnerTest {
                 PLAN, POOL, slots, Path.of("/var/lib/taskplan"), host, Map.of("gpu", "false"), Duration.ofSeconds(90));
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         return new Runner(
-                api, config, new RunnerLog(new PrintStream(stderr, true, StandardCharsets.UTF_8), clock), clock);
+                api,
+                config,
+                new RunnerLog(new PrintStream(stderr, true, StandardCharsets.UTF_8), clock),
+                clock,
+                provisioner);
     }
 
     private String logs() {
@@ -69,10 +78,9 @@ class RunnerTest {
         Resource workspace = api.get(PLAN, "workspace", "host1/pool-a/slot-1");
         assertThat(workspace.additionalProperties())
                 .containsEntry("host", HOST)
-                .containsEntry("path", "/var/lib/taskplan/host1/pool-a/slot-1")
+                .containsEntry("path", "/var/lib/taskplan/slots/1")
                 .containsEntry("repository", "git@example.org:repo.git")
-                .containsEntry("baseRef", "main")
-                .containsEntry("phase", "provisioning");
+                .containsEntry("baseRef", "main");
         assertThat(workspace.labels())
                 .containsEntry("team", "core")
                 .containsEntry("pool", POOL)
@@ -190,6 +198,161 @@ class RunnerTest {
         runner.shutdown();
     }
 
+    private static final String SLOT_1 = "host1/pool-a/slot-1";
+
+    private Object fieldOfSlot1(String name) {
+        return api.get(PLAN, "workspace", SLOT_1).additionalProperties().get(name);
+    }
+
+    private void awaitPhase(String phase) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!phase.equals(fieldOfSlot1("phase")) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(fieldOfSlot1("phase")).isEqualTo(phase);
+    }
+
+    private void set(String name, Object value) {
+        ObjectNode patch = Json.mapper().createObjectNode();
+        patch.set(name, Json.mapper().valueToTree(value));
+        api.patch(PLAN, "workspace", SLOT_1, patch, null);
+    }
+
+    @Test
+    void newWorkspaceIsProvisionedThenIdle() throws InterruptedException {
+        runner = runner(1, HOST);
+
+        runner.start();
+
+        awaitPhase("idle");
+        assertThat(provisioner.provisioned).hasValue(1);
+        runner.reconcile(SLOT_1);
+        assertThat(provisioner.provisioned).hasValue(1);
+        runner.shutdown();
+    }
+
+    @Test
+    void failedProvisioningIsBrokenUntilThePoolChanges() throws InterruptedException {
+        provisioner.failure = "setup command 1 failed (exit code 3)";
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("broken");
+        assertThat(fieldOfSlot1("message")).isEqualTo("setup command 1 failed (exit code 3)");
+
+        runner.reconcile(SLOT_1);
+        assertThat(provisioner.provisioned).hasValue(1);
+
+        provisioner.failure = null;
+        api.setTemplate(POOL, "setupCommands", List.of("true"));
+        runner.reconcile(SLOT_1);
+        assertThat(fieldOfSlot1("phase")).isEqualTo("idle");
+        assertThat(fieldOfSlot1("message")).isNull();
+        assertThat(provisioner.provisioned).hasValue(2);
+        runner.shutdown();
+    }
+
+    @Test
+    void changedSparsePathsReprovisionAnIdleWorkspaceOnly() throws InterruptedException {
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("idle");
+        set("phase", "busy");
+        api.setTemplate(POOL, "sparsePaths", List.of("services/api"));
+
+        runner.reconcile(SLOT_1);
+        assertThat(provisioner.provisioned).hasValue(1);
+
+        set("usage", Map.of("readOnly", List.of("2026-12-22:1")));
+        set("phase", "idle");
+        runner.reconcile(SLOT_1);
+        assertThat(provisioner.provisioned).hasValue(1);
+
+        set("usage", Map.of());
+        runner.reconcile(SLOT_1);
+        assertThat(fieldOfSlot1("sparsePaths")).isEqualTo(List.of("services/api"));
+        assertThat(fieldOfSlot1("phase")).isEqualTo("idle");
+        assertThat(provisioner.provisioned).hasValue(2);
+        runner.shutdown();
+    }
+
+    @Test
+    void maxReusesForcesAReprovision() throws InterruptedException {
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("idle");
+        api.setPoolField(POOL, "maxReuses", 2);
+
+        set("reuseCount", 1);
+        runner.reconcile(SLOT_1);
+        assertThat(provisioner.provisioned).hasValue(1);
+
+        set("reuseCount", 2);
+        runner.reconcile(SLOT_1);
+        assertThat(provisioner.provisioned).hasValue(2);
+        assertThat(fieldOfSlot1("reuseCount")).isEqualTo(0);
+        runner.shutdown();
+    }
+
+    @Test
+    void restartReactivatesADrainedWorkspaceWithoutANewCheckout() throws InterruptedException {
+        runner = runner(1, HOST);
+        runner.start();
+        awaitPhase("idle");
+        runner.shutdown();
+
+        runner = runner(1, HOST);
+        runner.start();
+
+        awaitPhase("idle");
+        assertThat(provisioner.provisioned).hasValue(1);
+        runner.shutdown();
+    }
+
+    @Test
+    void shutdownInterruptsProvisioningAndDrains() throws InterruptedException {
+        provisioner.block = true;
+        runner = runner(1, HOST);
+        runner.start();
+        assertThat(provisioner.entered.await(5, TimeUnit.SECONDS)).isTrue();
+
+        runner.shutdown();
+
+        assertThat(fieldOfSlot1("phase")).isEqualTo("draining");
+        assertThat(provisioner.current).isEmpty();
+    }
+
+    static class FakeProvisioner implements Provisioner {
+
+        final AtomicInteger provisioned = new AtomicInteger();
+        final CountDownLatch entered = new CountDownLatch(1);
+        final Map<Integer, String> current = new ConcurrentHashMap<>();
+        volatile String failure;
+        volatile boolean block;
+
+        private static String key(String workspace, Spec spec) {
+            return workspace + spec.repository() + spec.sparsePaths() + spec.submodules();
+        }
+
+        @Override
+        public boolean isCurrent(int slot, String workspace, Spec spec) {
+            return key(workspace, spec).equals(current.get(slot));
+        }
+
+        @Override
+        public void provision(int slot, String workspace, Spec spec) throws ProvisionException, InterruptedException {
+            current.remove(slot);
+            provisioned.incrementAndGet();
+            entered.countDown();
+            if (block) {
+                Thread.sleep(Duration.ofMinutes(1));
+            }
+            if (failure != null) {
+                throw new ProvisionException(failure);
+            }
+            current.put(slot, key(workspace, spec));
+        }
+    }
+
     @Test
     void rejectsTooShortTtlAndTooManySlots() {
         assertThatThrownBy(() -> new Runner.Config(PLAN, POOL, 1, Path.of("/r"), HOST, Map.of(), Duration.ofSeconds(2)))
@@ -282,6 +445,23 @@ class RunnerTest {
             store.put(key("workspace-pool", id), resource("workspace-pool", id, fields, null));
         }
 
+        synchronized void setPoolField(String id, String name, Object value) {
+            Resource pool = store.get(key("workspace-pool", id));
+            Map<String, Object> fields = new LinkedHashMap<>(pool.additionalProperties());
+            fields.put(name, value);
+            store.put(key("workspace-pool", id), resource("workspace-pool", id, fields, null));
+        }
+
+        synchronized void setTemplate(String id, String name, Object value) {
+            Map<String, Object> template = new LinkedHashMap<>();
+            ((Map<?, ?>) store.get(key("workspace-pool", id))
+                            .additionalProperties()
+                            .get("template"))
+                    .forEach((k, v) -> template.put(String.valueOf(k), v));
+            template.put(name, value);
+            setPoolField(id, "template", template);
+        }
+
         synchronized void removePool() {
             store.remove(key("workspace-pool", POOL));
         }
@@ -349,6 +529,7 @@ class RunnerTest {
             }
             Map<String, Object> fields = new LinkedHashMap<>(current.additionalProperties());
             fields.putAll(fields(patch));
+            fields.values().removeIf(Objects::isNull);
             patchCounts.merge(key(type, id), 1, Integer::sum);
             Resource updated = resource(type, id, fields, current.labels());
             store.put(key(type, id), updated);

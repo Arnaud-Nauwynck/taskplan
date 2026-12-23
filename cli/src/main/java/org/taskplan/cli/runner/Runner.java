@@ -35,16 +35,17 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>for each slot {@code <host>/<pool>/slot-<n>}: register the {@code workspace} (or adopt the one already there on this
  *       host) and take its {@code lease} (named after the workspace, {@code resourceType: workspace});
  *   <li>heartbeat every TTL/3: renew each lease and mirror {@code lastHeartbeatTime} on its workspace;
+ *   <li>provision each slot and keep it provisioned ({@link #reconcile}): at start, then every TTL/3;
  *   <li>run one informer per slot on the tasks bound to that workspace ({@code fieldSelector=workspace=<id>}). The
- *       informer only logs bindings: running the bound tasks (with {@link ShellExecutor}) is taskplan-98b.12.
+ *       informer only logs bindings: running the bound tasks (with {@link ShellExecutor} or {@link PromptExecutor}) is taskplan-98b.12.
  * </ol>
  *
- * <p>{@link #shutdown} (also run from the JVM shutdown hook) stops the heartbeat and the informers, sets each workspace to
- * {@code draining} and then releases its lease. A runner killed without a shutdown lets its leases expire; the workspace
+ * <p>{@link #shutdown} (also run from the JVM shutdown hook) stops provisioning, the heartbeat and the informers, sets each
+ * workspace that is not {@code broken} to {@code draining} and then releases its lease. A runner killed without a shutdown lets its leases expire; the workspace
  * health operator then marks the workspaces broken.
  *
- * <p>Thread model: one scheduled thread for heartbeats, one virtual thread per informer. Log lines are written to stderr
- * through {@link RunnerLog}.
+ * <p>Thread model: one scheduled thread for heartbeats, one virtual thread per informer and one per slot for provisioning,
+ * so that a long provisioning does not delay the heartbeats. Log lines are written to stderr through {@link RunnerLog}.
  */
 public final class Runner {
 
@@ -69,7 +70,7 @@ public final class Runner {
      * @param plan the plan the pool and its workspaces live in
      * @param pool the workspace-pool id
      * @param slots how many workspaces (slots) this runner serves
-     * @param root the runner root directory; each workspace path is {@code root/<workspace id>}
+     * @param root the runner root directory; the path of slot {@code n} is {@code root/slots/<n>}
      * @param host the machine name; a workspace registered by another host is never adopted
      * @param labels the labels set on top of the pool template's labels (they win over {@code pool}, {@code os}, {@code arch})
      * @param ttl the lease lifetime; heartbeats run every ttl/3
@@ -103,6 +104,14 @@ public final class Runner {
     private final RunnerLog log;
     private final Clock clock;
     private final Object lifecycle = new Object();
+    private final Provisioner provisioner;
+    private final Map<String, Object> slotLocks = new ConcurrentHashMap<>();
+    /** The spec whose provisioning failed, by workspace: it is not tried again until the pool changes. */
+    private final Map<String, Provisioner.Spec> failed = new ConcurrentHashMap<>();
+    /** The workspaces seen once: a draining one is reactivated only when the runner starts. */
+    private final Set<String> reconciled = ConcurrentHashMap.newKeySet();
+
+    private final List<Thread> provisioning = new ArrayList<>(); // guarded by lifecycle
     private final List<String> workspaces = new ArrayList<>();
     private final Set<String> held = ConcurrentHashMap.newKeySet();
     private final Map<String, SharedInformer<Resource>> informers = new LinkedHashMap<>();
@@ -111,6 +120,11 @@ public final class Runner {
     private boolean stopped; // guarded by lifecycle
 
     public Runner(ApiClient api, Config config, RunnerLog log, Clock clock) {
+        this(api, config, log, clock, new WorkspaceProvisioner(config.root()));
+    }
+
+    Runner(ApiClient api, Config config, RunnerLog log, Clock clock, Provisioner provisioner) {
+        this.provisioner = Objects.requireNonNull(provisioner, "provisioner");
         this.api = Objects.requireNonNull(api, "api");
         this.config = Objects.requireNonNull(config, "config");
         this.log = Objects.requireNonNull(log, "log");
@@ -136,7 +150,8 @@ public final class Runner {
     }
 
     /**
-     * Registers the slots, takes their leases and starts the heartbeats and the informers.
+     * Registers the slots, takes their leases and starts the heartbeats, the informers and the provisioning, which goes on
+     * in the background.
      *
      * @throws IllegalStateException when the pool does not exist or no slot could be leased
      */
@@ -202,6 +217,168 @@ public final class Runner {
             }
         }
         log.info("runner.started", "plan", config.plan(), "pool", config.pool(), "workspaces", held.size());
+        synchronized (lifecycle) {
+            for (String workspace : workspaces) {
+                if (held.contains(workspace) && !stopped) {
+                    provisioning.add(Thread.ofVirtual().name("runner-provision").start(() -> reconcileLoop(workspace)));
+                }
+            }
+        }
+    }
+
+    private void reconcileLoop(String workspace) {
+        try {
+            while (!stopping() && held.contains(workspace)) {
+                try {
+                    reconcile(workspace);
+                } catch (RuntimeException e) {
+                    if (stopping()) {
+                        return;
+                    }
+                    log.warn("provision.error", "workspace", workspace, "message", String.valueOf(e.getMessage()));
+                }
+                Thread.sleep(config.heartbeatPeriod());
+            }
+        } catch (InterruptedException e) {
+            // shutdown
+        }
+    }
+
+    private boolean stopping() {
+        synchronized (lifecycle) {
+            return stopped;
+        }
+    }
+
+    /**
+     * Brings one held workspace to {@code idle}, provisioning its slot when needed: a new or {@code broken} workspace, a
+     * change of the pool's repository, sparse paths or submodules, or {@code maxReuses} reached. A workspace in use
+     * ({@code busy}, {@code cleaning}, or with a run in {@code usage}) is left alone, as is one drained while the runner
+     * runs. A failed provisioning leaves it {@code broken} with a {@code message}; it is tried again when the pool changes or
+     * the runner restarts.
+     */
+    void reconcile(String workspace) throws InterruptedException {
+        synchronized (slotLocks.computeIfAbsent(workspace, id -> new Object())) {
+            JsonNode pool = readPool();
+            Provisioner.Spec spec = spec(pool.path("template"));
+            Resource current = find(WORKSPACE, workspace);
+            if (current == null) {
+                return;
+            }
+            boolean first = reconciled.add(workspace);
+            String phase = phase(current);
+            if (!List.of("provisioning", "idle", "broken", "draining").contains(phase)
+                    || (phase.equals("draining") && !first)
+                    || inUse(current)) {
+                return;
+            }
+            int slot = workspaces.indexOf(workspace) + 1;
+            Object reuses = current.additionalProperties().get("reuseCount");
+            boolean worn = pool.has("maxReuses")
+                    && reuses instanceof Number count
+                    && count.intValue() >= pool.get("maxReuses").asInt();
+            if (phase.equals("broken")) {
+                if (spec.equals(failed.get(workspace))) {
+                    return;
+                }
+            } else if (!worn && provisioner.isCurrent(slot, workspace, spec)) {
+                if (!phase.equals("idle")) {
+                    setPhase(current, "idle");
+                }
+                return;
+            }
+            provision(current, slot, spec);
+        }
+    }
+
+    private void provision(Resource current, int slot, Provisioner.Spec spec) throws InterruptedException {
+        String workspace = current.id();
+        ObjectNode patch = Json.mapper().createObjectNode();
+        patch.put("phase", "provisioning");
+        patch.put("path", WorkspaceProvisioner.slotPath(config.root(), slot).toString());
+        patch.put("repository", spec.repository());
+        patch.put("baseRef", spec.baseRef());
+        if (spec.submodules() == null) {
+            patch.putNull("submodules");
+        } else {
+            patch.set("submodules", spec.submodules());
+        }
+        if (spec.sparsePaths().isEmpty()) {
+            patch.putNull("sparsePaths");
+        } else {
+            spec.sparsePaths().forEach(patch.putArray("sparsePaths")::add);
+        }
+        patch.put("reuseCount", 0);
+        patch.putNull("message");
+        try {
+            // If-Match: a run admitted since the read wins, and the next pass looks again.
+            api.patch(config.plan(), WORKSPACE, workspace, patch, current.version());
+        } catch (ApiException e) {
+            if (e.status() == 409) {
+                return;
+            }
+            throw e;
+        }
+        log.info("workspace.provisioning", "workspace", workspace, "slot", slot);
+        try {
+            provisioner.provision(slot, workspace, spec);
+        } catch (Provisioner.ProvisionException e) {
+            failed.put(workspace, spec);
+            log.error("workspace.broken", "workspace", workspace, "message", e.getMessage());
+            finishProvisioning(workspace, "broken", e.getMessage());
+            return;
+        }
+        failed.remove(workspace);
+        finishProvisioning(workspace, "idle", null);
+        log.info("workspace.provisioned", "workspace", workspace);
+    }
+
+    /** Sets the outcome, unless someone else moved the workspace out of {@code provisioning} in the meantime. */
+    private void finishProvisioning(String workspace, String phase, String message) {
+        for (int attempt = 0; attempt < WorkspaceUsage.MAX_ATTEMPTS; attempt++) {
+            Resource current = find(WORKSPACE, workspace);
+            if (current == null || !"provisioning".equals(phase(current))) {
+                return;
+            }
+            ObjectNode patch = Json.mapper().createObjectNode();
+            patch.put("phase", phase);
+            patch.put("message", message);
+            try {
+                api.patch(config.plan(), WORKSPACE, workspace, patch, current.version());
+                return;
+            } catch (ApiException e) {
+                if (e.status() != 409) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private void setPhase(Resource current, String phase) {
+        ObjectNode patch = Json.mapper().createObjectNode();
+        patch.put("phase", phase);
+        try {
+            api.patch(config.plan(), WORKSPACE, current.id(), patch, current.version());
+            log.info("workspace." + phase, "workspace", current.id());
+        } catch (ApiException e) {
+            if (e.status() != 409) {
+                throw e;
+            }
+            // Changed since it was read: the next pass decides again, as if this one had not happened.
+            reconciled.remove(current.id());
+        }
+    }
+
+    private static String phase(Resource workspace) {
+        return String.valueOf(workspace.additionalProperties().get("phase"));
+    }
+
+    private static boolean inUse(Resource workspace) {
+        JsonNode usage =
+                Json.mapper().valueToTree(workspace.additionalProperties().get("usage"));
+        return usage != null
+                && (Json.text(usage.get("readWrite")) != null
+                        || !usage.path("readOnly").isEmpty());
     }
 
     /**
@@ -247,6 +424,7 @@ public final class Runner {
             scheduler = heartbeats;
         }
         log.info("runner.stopping", "workspaces", held.size());
+        stopProvisioning();
         if (scheduler != null) {
             scheduler.shutdownNow();
             try {
@@ -268,10 +446,39 @@ public final class Runner {
             release(workspace);
         }
         held.clear();
+        try {
+            provisioner.close();
+        } catch (Exception e) {
+            log.warn("provisioner.close.failed", "message", String.valueOf(e.getMessage()));
+        }
         log.info("runner.stopped");
     }
 
+    /** Interrupts the provisioning, which kills its commands, and waits for it before the workspaces are drained. */
+    private void stopProvisioning() {
+        List<Thread> threads;
+        synchronized (lifecycle) {
+            threads = List.copyOf(provisioning);
+        }
+        threads.forEach(Thread::interrupt);
+        try {
+            for (Thread thread : threads) {
+                thread.join(Duration.ofSeconds(30));
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private JsonNode poolTemplate() {
+        JsonNode template = readPool().get("template");
+        if (template == null) {
+            throw new IllegalStateException("workspace-pool " + config.pool() + " has no template");
+        }
+        return template;
+    }
+
+    private JsonNode readPool() {
         Resource pool;
         try {
             pool = api.get(config.plan(), WORKSPACE_POOL, config.pool());
@@ -281,11 +488,22 @@ public final class Runner {
                             + e.getMessage(),
                     e);
         }
-        Object template = pool.additionalProperties().get("template");
-        if (template == null) {
-            throw new IllegalStateException("workspace-pool " + config.pool() + " has no template");
-        }
-        return Json.mapper().valueToTree(template);
+        return Json.mapper().valueToTree(pool.additionalProperties());
+    }
+
+    private static Provisioner.Spec spec(JsonNode template) {
+        return new Provisioner.Spec(
+                requiredText(template, "repository"),
+                requiredText(template, "baseRef"),
+                template.get("submodules"),
+                strings(template, "sparsePaths"),
+                strings(template, "setupCommands"));
+    }
+
+    private static List<String> strings(JsonNode template, String field) {
+        List<String> out = new ArrayList<>();
+        template.path(field).forEach(n -> out.add(n.asString()));
+        return out;
     }
 
     /**
@@ -307,7 +525,10 @@ public final class Runner {
         ObjectNode body = Json.mapper().createObjectNode();
         body.put("id", workspace);
         body.put("host", config.host());
-        body.put("path", config.root().resolve(workspace).toString());
+        body.put(
+                "path",
+                WorkspaceProvisioner.slotPath(config.root(), workspaces.indexOf(workspace) + 1)
+                        .toString());
         body.put("repository", requiredText(template, "repository"));
         body.put("baseRef", requiredText(template, "baseRef"));
         if (template.has("submodules")) {
@@ -382,6 +603,15 @@ public final class Runner {
     }
 
     private void drain(String workspace) {
+        try {
+            Resource current = find(WORKSPACE, workspace);
+            // A broken workspace takes no task anyway, and stays to be reprovisioned.
+            if (current != null && "broken".equals(phase(current))) {
+                return;
+            }
+        } catch (ApiException e) {
+            log.warn("workspace.read.failed", "workspace", workspace, "status", e.status());
+        }
         ObjectNode patch = Json.mapper().createObjectNode();
         patch.put("phase", "draining");
         try {

@@ -35,18 +35,26 @@ class SchedulerOperatorTest {
         long revision = 1;
 
         void put(String type, String id, Map<String, String> labels, ObjectNode body) {
+            put("root", type, id, labels, body);
+        }
+
+        void put(String plan, String type, String id, Map<String, String> labels, ObjectNode body) {
             store.put(
-                    type + "/" + id,
-                    new Resource(type, "root", id, revision++, NOW, NOW, "u", "u", labels, null, body));
+                    type + "/" + plan + "/" + id,
+                    new Resource(type, plan, id, revision++, NOW, NOW, "u", "u", labels, null, body));
         }
 
         Resource get(String type, String id) {
-            return store.get(type + "/" + id);
+            return get("root", type, id);
+        }
+
+        Resource get(String plan, String type, String id) {
+            return store.get(type + "/" + plan + "/" + id);
         }
 
         @Override
         public Resource get(ResourceKey key) {
-            return store.get(key.type() + "/" + key.id());
+            return get(key.plan(), key.type(), key.id());
         }
 
         @Override
@@ -93,7 +101,7 @@ class SchedulerOperatorTest {
                     labels,
                     null,
                     body);
-            store.put(key.type() + "/" + key.id(), next);
+            store.put(key.type() + "/" + key.plan() + "/" + key.id(), next);
             return next;
         }
 
@@ -199,6 +207,44 @@ class SchedulerOperatorTest {
 
         assertThat(api.get("task", "t").body().path("workspace").asString()).isEqualTo("ws-1");
         assertThat(api.get("task", "t").labels()).doesNotContainKeys("scheduling", "schedulingReason");
+    }
+
+    @Test
+    void everyPlanTreeIsScheduledWithItsOwnWorkspacesAndPools() {
+        FakeApi api = new FakeApi();
+        // the same ids in two trees; only the pool of "beta" is a pull pool
+        for (String tree : List.of("alpha", "beta")) {
+            api.put(tree, "workspace", "ws-1", Map.of("pool", "web"), workspaceBody("h1", "idle"));
+            ObjectNode b = body().put("title", "t").put("spec", "s").put("status", "unstarted");
+            b.putObject("workspaceSelector").put("pool", "web");
+            api.put(tree, "task", "t-" + tree, Map.of("ready", "true"), b);
+        }
+        api.put("beta", "workspace-pool", "web", Map.of(), body().put("mode", "pull"));
+
+        assertThat(operator(api).runCycle()).isEqualTo(1);
+
+        assertThat(api.get("alpha", "task", "t-alpha").body().path("workspace").asString())
+                .isEqualTo("ws-1");
+        assertThat(api.get("beta", "task", "t-beta").body().has("workspace")).isFalse();
+    }
+
+    @Test
+    void onlyWorkspacesOfTheTaskPlanOrAnAncestorAreBound() {
+        FakeApi api = new FakeApi();
+        api.put("alpha.other", "workspace", "ws-sibling", Map.of("pool", "web"), workspaceBody("h1", "idle"));
+        api.put("beta", "workspace", "ws-foreign", Map.of("pool", "web"), workspaceBody("h1", "idle"));
+        ObjectNode b = body().put("title", "t").put("spec", "s").put("status", "unstarted");
+        b.putObject("workspaceSelector").put("pool", "web");
+        api.put("alpha.web", "task", "t", Map.of("ready", "true"), b);
+
+        assertThat(operator(api).runCycle()).isZero();
+        assertThat(api.get("alpha.web", "task", "t").labels())
+                .containsEntry("schedulingReason", Reason.NO_MATCHING_WORKSPACE.wire());
+
+        api.put("alpha", "workspace", "ws-parent", Map.of("pool", "web"), workspaceBody("h1", "idle"));
+        assertThat(operator(api).runCycle()).isEqualTo(1);
+        assertThat(api.get("alpha.web", "task", "t").body().path("workspace").asString())
+                .isEqualTo("ws-parent");
     }
 
     @Test

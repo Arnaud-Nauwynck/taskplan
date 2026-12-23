@@ -47,6 +47,31 @@
       "hostSelector": { "type": "object", "additionalProperties": { "type": "string" } },
       "mode": { "enum": ["push", "pull"] },
       "contextCommandAllowlist": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+      "executorConfig": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "command": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+              "onContextFailure": { "enum": ["fail", "continue"] },
+              "prices": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["inputUsdPerMillion", "outputUsdPerMillion"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "inputUsdPerMillion": { "type": "number", "minimum": 0 },
+                    "outputUsdPerMillion": { "type": "number", "minimum": 0 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "min": { "type": "integer", "minimum": 0 },
       "max": { "type": "integer", "minimum": 1 },
       "minIdle": { "type": "integer", "minimum": 0 },

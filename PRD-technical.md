@@ -242,6 +242,8 @@ Findings, each handled by `slot.sh`:
 
 Not covered: the real target monorepo, network latency, authentication, nested submodules, a changed submodule URL (`submodule sync`), LFS. Fall back to independent clones per slot only if the target repository breaks the recipe.
 
+**Provisioning (taskplan-98b.6).** `<root>` holds `mirrors/<hash of the URL>` (the shared repository), `slots/<n>` (the worktree, the workspace `path`), `slots/<n>.json` (what it was provisioned from, written on success) and `logs/slot-<n>.log`. One runner process per slot directory: two runners on a host need different `--root`. A workspace goes `provisioning` → `idle`, or `broken` with the failed step and the end of its output in `message`. The slot is deleted and provisioned anew when the pool's `repository`, `sparsePaths` or `submodules` change, when `reuseCount` reaches `maxReuses`, and for a `broken` workspace (a failed provisioning is retried only after a pool change or a runner restart). Only an unused workspace is touched. Without `submodules` in the template, none is initialised; `all` or a list selects among those inside the cone. `setupCommands` run as the runner's user, outside any sandbox, without its `TASKPLAN_*` variables.
+
 On Kubernetes (AKS): runner as a StatefulSet, one pod per host group, a persistent volume per pod holding the mirror and slots, so warm workspaces survive pod restarts.
 
 ## Web UI

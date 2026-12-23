@@ -42,13 +42,13 @@ class LeaseHooksTest {
     private static final Principal BOB = Principal.user("bob");
     private static final Principal ADMIN = Principal.user(Authorizer.BREAK_GLASS_ADMIN);
 
-    private final ResourceStore store = new InMemoryResourceStore(Clock.systemUTC());
+    private final ResourceStore store = new InMemoryResourceStore(CLOCK);
     private final Authorizer authorizer = seededAuthorizer();
     private final LeaseStampHook stamp = new LeaseStampHook(CLOCK, DEFAULT_TTL, MAX_TTL);
     private final LeaseHolderCheckHook holderCheck = new LeaseHolderCheckHook(authorizer);
 
     private Authorizer seededAuthorizer() {
-        BuiltinRoles.seed(store, Clock.systemUTC());
+        BuiltinRoles.seed(store, CLOCK);
         return new Authorizer(store, Set.of(ADMIN));
     }
 
@@ -243,7 +243,7 @@ class LeaseHooksTest {
 
     @Test
     void expiredLeaseCanBeReclaimedWithoutWaitingForTheReaper() {
-        Instant past = Instant.now().minusSeconds(60);
+        Instant past = NOW.minusSeconds(60);
         store.create(new Resource(
                 "lease",
                 "proj",
@@ -262,12 +262,12 @@ class LeaseHooksTest {
                 "proj",
                 "2026-12-22:7",
                 0,
-                Instant.now(),
-                Instant.now(),
+                NOW,
+                NOW,
                 "user:bob",
                 "user:bob",
                 Map.of(),
-                Instant.now().plus(DEFAULT_TTL),
+                NOW.plus(DEFAULT_TTL),
                 json("{\"resourceType\":\"task\",\"holder\":\"user:bob\"}")));
         assertThat(reclaimed.body().get("holder").stringValue()).isEqualTo("user:bob");
     }

@@ -60,7 +60,14 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-JDK 25 is required and is not the default `java` on the dev host: export `JAVA_HOME=/mnt/a_4t/homeData/arnaud/devtools/jdk/jdk-25.0.4.1+1` (or put `JAVA_HOME = ...` in an untracked `local.mk`). Maven comes from the wrapper (`./mvnw`). GraalVM `native-image` is not installed yet (taskplan-54x): `make cli` then falls back to the jar.
+JDK 25 is required and is not the default `java` on the dev host. Use GraalVM CE 25, which also ships `native-image` (needs gcc and zlib headers, present on the host):
+
+```bash
+export JAVA_HOME=/mnt/a_4t/homeData/arnaud/devtools/jdk/graalvm-community-25.6.5.1+2.1
+export PATH="$JAVA_HOME/bin:$PATH"   # only needed to call java / native-image directly
+```
+
+(or put `JAVA_HOME = ...` in an untracked `local.mk`, used by `make` only). Plain Temurin (`.../devtools/jdk/jdk-25.0.4.1+1`) also builds everything except the native CLI: `make cli` then falls back to the jar. Maven 3.9 comes from the wrapper (`./mvnw`).
 
 ```bash
 make build        # server jar + CLI (+ UI later), no tests

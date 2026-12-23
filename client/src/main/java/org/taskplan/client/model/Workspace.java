@@ -34,6 +34,7 @@ public record Workspace(
         UsageObject usage,
         Instant lastHeartbeatTime,
         Integer reuseCount,
+        String message,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {
 
     public Workspace {

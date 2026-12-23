@@ -18,9 +18,9 @@ import org.slf4j.LoggerFactory;
 import org.taskplan.server.core.ApiException;
 import org.taskplan.server.core.ApiExceptions.VersionConflictException;
 import org.taskplan.server.core.ListResult;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
-import org.taskplan.server.core.TypeCatalog;
 import org.taskplan.server.operators.client.ApiClient;
 import org.taskplan.server.operators.client.ApiClient.ListOptions;
 import org.taskplan.server.operators.ready.DagIndex;
@@ -36,6 +36,8 @@ import tools.jackson.databind.node.ObjectNode;
  * The built-in scheduler operator (PRD.md, Scheduling cycle; Actors and execution modes). Each cycle reads a snapshot of
  * workspaces, workspace pools, tasks and taskruns, then binds every ready push task that has a {@code workspaceSelector}
  * to the best workspace that passes the filters, by a merge-patch of {@code workspace} with the task's {@code version}.
+ *
+ * <p>The snapshot covers every plan of the server. A task is only bound to a workspace of its own plan or of an ancestor.
  *
  * <ul>
  *   <li>Order: priority, then age, then id.
@@ -119,38 +121,38 @@ public final class SchedulerOperator implements AutoCloseable {
      */
     public int runCycle() {
         Instant now = clock.instant();
-        Map<String, String> pools = poolModes();
+        Map<String, Map<String, String>> pools = poolModes();
         List<Resource> workspaces = listAll(WORKSPACE_TYPE);
         List<Resource> tasks = listAll(TASK_TYPE);
-        Map<String, Resource> tasksById = new HashMap<>();
-        tasks.forEach(task -> tasksById.put(task.id(), task));
-        Map<String, Attempts> attempts = failedAttempts(listAll(TASKRUN_TYPE));
+        Map<Ref, Resource> tasksById = new HashMap<>();
+        tasks.forEach(task -> tasksById.put(Ref.of(task, task.id()), task));
+        Map<Ref, Attempts> attempts = failedAttempts(listAll(TASKRUN_TYPE));
 
-        Map<String, WorkspaceView> views = new HashMap<>();
-        workspaces.forEach(ws -> views.put(ws.id(), WorkspaceView.of(ws)));
+        Map<Ref, Placement> views = new HashMap<>();
+        workspaces.forEach(ws -> views.put(Ref.of(ws, ws.id()), new Placement(ws.plan(), WorkspaceView.of(ws))));
 
         // a workspace is taken by every open task bound to it, and by a read-write run
-        Set<String> taken = new HashSet<>();
+        Set<Ref> taken = new HashSet<>();
         for (Resource task : tasks) {
             String bound = SchedulerRules.text(task.body().path("workspace"));
             if (bound != null
                     && SchedulerRules.isOpen(SchedulerRules.text(task.body().path("status")))) {
-                taken.add(bound);
+                taken.add(Ref.of(task, bound));
             }
         }
-        for (WorkspaceView ws : views.values()) {
-            if (ws.readWriteBusy() || ws.readOnlyBusy()) {
-                taken.add(ws.id());
+        views.forEach((ref, placement) -> {
+            if (placement.view().readWriteBusy() || placement.view().readOnlyBusy()) {
+                taken.add(ref);
             }
-        }
+        });
+        // the load of a host counts the workspaces of every plan tree
         Map<String, Integer> busyPerHost = new HashMap<>();
-        for (String id : taken) {
-            WorkspaceView ws = views.get(id);
-            if (ws != null && ws.host() != null) {
-                busyPerHost.merge(ws.host(), 1, Integer::sum);
+        for (Ref ref : taken) {
+            Placement placement = views.get(ref);
+            if (placement != null && placement.view().host() != null) {
+                busyPerHost.merge(placement.view().host(), 1, Integer::sum);
             }
         }
-        Context context = new Context(pools, busyPerHost);
 
         List<Resource> ready = tasks.stream()
                 .filter(this::isCandidate)
@@ -161,7 +163,7 @@ public final class SchedulerOperator implements AutoCloseable {
 
         int bound = 0;
         for (Resource task : ready) {
-            Attempts used = attempts.getOrDefault(task.id(), Attempts.NONE);
+            Attempts used = attempts.getOrDefault(Ref.of(task, task.id()), Attempts.NONE);
             int maxAttempts = maxAttempts(task);
             if (SchedulerRules.exhausted(used.count(), maxAttempts)) {
                 setLabels(task, Map.of(SchedulerRules.SCHEDULE_LABEL, SchedulerRules.EXHAUSTED));
@@ -175,14 +177,19 @@ public final class SchedulerOperator implements AutoCloseable {
             List<WorkspaceView> free = new ArrayList<>();
             // a taken workspace is shown as busy, so the pending reason counts it as "no idle workspace"
             List<WorkspaceView> all = new ArrayList<>();
-            for (WorkspaceView ws : views.values()) {
-                if (taken.contains(ws.id())) {
-                    all.add(ws.withPhase("busy"));
-                } else {
-                    all.add(ws);
-                    free.add(ws);
+            // only the workspaces of the task's plan or of an ancestor are visible to it
+            views.forEach((ref, placement) -> {
+                if (!PlanPath.isAncestorOrSelf(placement.plan(), task.plan())) {
+                    return;
                 }
-            }
+                if (taken.contains(ref)) {
+                    all.add(placement.view().withPhase("busy"));
+                } else {
+                    all.add(placement.view());
+                    free.add(placement.view());
+                }
+            });
+            Context context = new Context(pools.getOrDefault(Ref.tree(task.plan()), Map.of()), busyPerHost);
             List<WorkspaceView> ranked = SchedulerRules.rank(
                     view, free, context, SchedulerRules.DEFAULT_FILTERS, SchedulerRules.DEFAULT_SCORERS);
             if (ranked.isEmpty()) {
@@ -194,7 +201,7 @@ public final class SchedulerOperator implements AutoCloseable {
             }
             WorkspaceView chosen = ranked.get(0);
             if (bind(task, chosen.id())) {
-                taken.add(chosen.id());
+                taken.add(Ref.of(task, chosen.id()));
                 if (chosen.host() != null) {
                     busyPerHost.merge(chosen.host(), 1, Integer::sum);
                 }
@@ -273,18 +280,20 @@ public final class SchedulerOperator implements AutoCloseable {
         }
     }
 
-    private Map<String, String> poolModes() {
-        Map<String, String> modes = new HashMap<>();
+    /** The mode of each pool, per top-level plan tree. */
+    private Map<String, Map<String, String>> poolModes() {
+        Map<String, Map<String, String>> modes = new HashMap<>();
         for (Resource pool : listAll(WORKSPACE_POOL_TYPE)) {
             String mode = SchedulerRules.text(pool.body().path("mode"));
-            modes.put(pool.id(), mode == null ? MODE_PUSH : mode);
+            modes.computeIfAbsent(Ref.tree(pool.plan()), tree -> new HashMap<>())
+                    .put(pool.id(), mode == null ? MODE_PUSH : mode);
         }
         return modes;
     }
 
-    private static Resource parentOf(Resource task, Map<String, Resource> tasksById) {
+    private static Resource parentOf(Resource task, Map<Ref, Resource> tasksById) {
         String parent = SchedulerRules.text(task.body().path("parent"));
-        return parent == null ? null : tasksById.get(parent);
+        return parent == null ? null : tasksById.get(Ref.of(task, parent));
     }
 
     private static int maxAttempts(Resource task) {
@@ -292,9 +301,9 @@ public final class SchedulerOperator implements AutoCloseable {
         return node.isInt() ? node.asInt() : SchedulerRules.DEFAULT_MAX_ATTEMPTS;
     }
 
-    /** Failed taskruns per task id, with the latest end time of a failed run. */
-    private static Map<String, Attempts> failedAttempts(List<Resource> taskruns) {
-        Map<String, Attempts> out = new HashMap<>();
+    /** Failed taskruns per task, with the latest end time of a failed run. */
+    private static Map<Ref, Attempts> failedAttempts(List<Resource> taskruns) {
+        Map<Ref, Attempts> out = new HashMap<>();
         for (Resource run : taskruns) {
             if (!"failed".equals(SchedulerRules.text(run.body().path("phase")))) {
                 continue;
@@ -305,7 +314,7 @@ public final class SchedulerOperator implements AutoCloseable {
             }
             Instant end = parseInstant(SchedulerRules.text(run.body().path("endTime")));
             out.merge(
-                    task,
+                    Ref.of(run, task),
                     new Attempts(1, end),
                     (a, b) -> new Attempts(a.count() + b.count(), latest(a.lastEnd(), b.lastEnd())));
         }
@@ -332,7 +341,7 @@ public final class SchedulerOperator implements AutoCloseable {
 
     private List<Resource> listAll(String type) {
         List<Resource> out = new ArrayList<>();
-        ListOptions first = new ListOptions(TypeCatalog.ROOT_PLAN, type, false, true, null, null, PAGE_SIZE, null);
+        ListOptions first = ListOptions.everyPlan(type, PAGE_SIZE, null);
         String token = null;
         do {
             ListResult page = api.list(token == null ? first : first.withContinue(token));
@@ -341,6 +350,25 @@ public final class SchedulerOperator implements AutoCloseable {
         } while (token != null);
         return out;
     }
+
+    /**
+     * A resource of one type, by top-level plan tree and id: ids are unique within a tree but repeat across trees, and a
+     * reference never leaves its tree.
+     */
+    private record Ref(String tree, String id) {
+        /** The resource {@code id} as referenced by {@code from}, which is in the same tree. */
+        static Ref of(Resource from, String id) {
+            return new Ref(tree(from.plan()), id);
+        }
+
+        static String tree(String plan) {
+            int dot = plan.indexOf('.');
+            return dot < 0 ? plan : plan.substring(0, dot);
+        }
+    }
+
+    /** A workspace and the plan that owns it. */
+    private record Placement(String plan, WorkspaceView view) {}
 
     /** Failed attempts of a task and when the last one ended. */
     private record Attempts(int count, Instant lastEnd) {

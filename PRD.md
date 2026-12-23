@@ -952,6 +952,7 @@ Preparing a workspace (clone, submodules, sparse checkout, dependency caches) is
 | `phase` | yes | runner / operators | See lifecycle below |
 | `usage` | no | runner | Active runs: at most one read-write run id, any number of read-only run ids; writer set while `busy` |
 | `lastHeartbeatTime` | yes | runner | Mirrors the workspace lease |
+| `message` | no | runner | Why provisioning failed (`broken`) |
 
 **Lifecycle and reuse**
 
@@ -1028,6 +1029,7 @@ A workspace-pool is the factory for workspaces: it holds the template every work
 | `template.labels` / `executors` | no | Copied to each workspace |
 | `hostSelector` | no | Labels of hosts allowed to run workspaces of this pool |
 | `mode` | no | `push` (default): the scheduler binds ready tasks to this pool's workspaces. `pull`: runners claim work with `next --claim` and the scheduler skips the pool |
+| `executorConfig` | no | Settings per executor. `prompt.command`: argv of the agent CLI, which reads the prompt on stdin and prints a JSON result (default `claude -p --output-format json`); `prompt.onContextFailure`: `fail` (default) or `continue`; `prompt.prices`: per model, `inputUsdPerMillion` and `outputUsdPerMillion`, used when the CLI reports no cost |
 | `contextCommandAllowlist` | no | Argv prefixes allowed in tasks’ `contextCommands` on this pool (default `taskplan`, `git log`, `git diff`, `git status`, `git show`; empty = none); see Privileged task fields |
 | `min` / `max` | yes | Bounds on total workspaces |
 | `minIdle` | no | Warm workspaces kept ready for instant binding |
@@ -1064,7 +1066,7 @@ A taskrun is one execution launched on a workspace: a non-interactive agent (e.g
 | `agent` | no | Identity of the launching agent / runner |
 | `startTime` / `endTime` | no | Set by the runner |
 | `exitCode` | no | Set on completion |
-| `reason` | no | Set when `phase` is `failed` or `canceled`: `timeout` (run timeout exceeded), `stuck` (runner lease expired, set by the scheduler), `error`, `canceled` |
+| `reason` | no | Set when `phase` is `failed` or `canceled`: `timeout` (run timeout exceeded), `stuck` (runner lease expired, set by the scheduler), `error`, `canceled`, `contextCommandFailed`, `contextCommandDenied` (see Privileged task fields) |
 | `outputRef` | no | Artifact id of the logs, transcript, diff or branch produced |
 | `model` | no | Model that ran the taskrun, e.g. `claude-opus-5-6`; reported by the executor (see D9) |
 | `inputTokens` / `outputTokens` | no | Integers reported by the executor on end; absent for `shell` and `container` runs (see D9) |
@@ -1480,7 +1482,7 @@ Evaluation: default deny, allow rules are additive (no deny rules), checked in t
 | `planner` | Full read/write on plans, tasks, comments; `set-privileged-fields` |
 | `agent` | Read and watch tasks; patch tasks; create comments; create and delete leases |
 | `runner` | Read and watch tasks; read workspace pools; write taskruns, workspaces, leases; patch task status; `impersonate` (limited to the agent of its taskrun, comments only) |
-| `scheduler` | Read tasks and workspaces; `bind` |
+| `scheduler` | Read tasks, taskruns, workspaces, workspace pools; `bind` and patch tasks; its leader lease |
 | `viewer` | `get`, `list`, `watch` on everything except security resources |
 
 Consequence: a principal allowed to read tasks reads them in every plan. Strict tenant isolation (separate customers) requires separate taskplan deployments.
@@ -1523,7 +1525,7 @@ Open points:
 3. **Timeout.** Each command has a timeout (default 60 s, `taskplan.contextCommands.timeout`), and the whole context phase has a budget (default 5 min). On timeout the process group is killed and the step counts as failed.
 4. **Output cap.** Stdout and stderr are each capped (default 64 KiB, `taskplan.contextCommands.maxOutput`). Excess output is cut and the step is marked `truncated`. Output is not used as a file path or as a shell input by the runner.
 5. **Environment.** Context commands get a scrubbed environment: a fixed set of variables (`PATH`, `HOME`, `LANG`, the `TASKPLAN_*` variables the runner sets), nothing inherited from the runner host. The only credential they receive is the short-lived, narrowed taskplan token of the run (see Identity), when the command is on the allowlist.
-6. **Failure.** A refused, timed-out or failing context command stops the taskrun in phase `failed` with reason `contextCommandFailed` or `contextCommandDenied` before the agent starts. No partial prompt is launched.
+6. **Failure.** A refused, timed-out or failing context command stops the taskrun in phase `failed` with reason `contextCommandFailed` or `contextCommandDenied` before the agent starts. No partial prompt is launched. A pool may set `executorConfig.prompt.onContextFailure: continue` (default `fail`): the failure is still recorded, the other commands run, and the agent starts with the failed step marked in its context. A refused command is never executed in either case.
 7. **Audit of execution.** For each step the runner records the argv, start and end time, exit code, byte count, the `truncated` flag and the SHA-256 of the composed prompt. These go into the taskrun’s artifact (`outputRef`), so they are kept with the run and visible through the audit and watch streams.
 
 **Prompt composition**

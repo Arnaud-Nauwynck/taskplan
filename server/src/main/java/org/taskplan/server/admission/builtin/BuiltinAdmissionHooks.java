@@ -35,6 +35,8 @@ public final class BuiltinAdmissionHooks {
         Instant now = clock.instant();
         createIfMissing(store, CloseReasonHook.NAME, now, "task");
         createIfMissing(store, TaskOutputRequiredHook.NAME, now, "task");
+        // tasks: a required review blocks completion, and only a planner or admin approves it
+        createIfMissing(store, ReviewApprovalCheckHook.NAME, now, ReviewApprovalCheckHook.TASK_TYPE);
         createIfMissing(store, ReferenceVisibilityHook.NAME, now, "task");
         // tasks: blockedBy and parent may not close a cycle (decision taskplan-hde.6)
         createIfMissing(store, DagCycleCheckHook.NAME, now, "task");

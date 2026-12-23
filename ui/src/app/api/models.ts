@@ -825,7 +825,7 @@ export interface Taskrun {
   startTime?: string;
   endTime?: string;
   exitCode?: number;
-  reason?: "timeout" | "stuck" | "error" | "canceled";
+  reason?: "timeout" | "stuck" | "error" | "canceled" | "contextCommandFailed" | "contextCommandDenied";
   outputRef?: string;
   model?: string;
   inputTokens?: number;
@@ -851,7 +851,7 @@ export interface TaskrunCreate {
   startTime?: string;
   endTime?: string;
   exitCode?: number;
-  reason?: "timeout" | "stuck" | "error" | "canceled";
+  reason?: "timeout" | "stuck" | "error" | "canceled" | "contextCommandFailed" | "contextCommandDenied";
   outputRef?: string;
   model?: string;
   inputTokens?: number;
@@ -879,7 +879,7 @@ export interface TaskrunReplace {
   startTime?: string;
   endTime?: string;
   exitCode?: number;
-  reason?: "timeout" | "stuck" | "error" | "canceled";
+  reason?: "timeout" | "stuck" | "error" | "canceled" | "contextCommandFailed" | "contextCommandDenied";
   outputRef?: string;
   model?: string;
   inputTokens?: number;
@@ -1162,6 +1162,7 @@ export interface Workspace {
   };
   lastHeartbeatTime: string;
   reuseCount?: number;
+  message?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -1187,6 +1188,7 @@ export interface WorkspaceCreate {
   };
   lastHeartbeatTime: string;
   reuseCount?: number;
+  message?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -1212,6 +1214,7 @@ export interface WorkspaceReplace {
   };
   lastHeartbeatTime: string;
   reuseCount?: number;
+  message?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -1263,6 +1266,16 @@ export interface WorkspacePool {
   hostSelector?: Record<string, string>;
   mode?: "push" | "pull";
   contextCommandAllowlist?: string[];
+  executorConfig?: {
+    prompt?: {
+      command?: string[];
+      onContextFailure?: "fail" | "continue";
+      prices?: Record<string, {
+          inputUsdPerMillion: number;
+          outputUsdPerMillion: number;
+        }>;
+    };
+  };
   min: number;
   max: number;
   minIdle?: number;
@@ -1293,6 +1306,16 @@ export interface WorkspacePoolCreate {
   hostSelector?: Record<string, string>;
   mode?: "push" | "pull";
   contextCommandAllowlist?: string[];
+  executorConfig?: {
+    prompt?: {
+      command?: string[];
+      onContextFailure?: "fail" | "continue";
+      prices?: Record<string, {
+          inputUsdPerMillion: number;
+          outputUsdPerMillion: number;
+        }>;
+    };
+  };
   min: number;
   max: number;
   minIdle?: number;
@@ -1323,6 +1346,16 @@ export interface WorkspacePoolReplace {
   hostSelector?: Record<string, string>;
   mode?: "push" | "pull";
   contextCommandAllowlist?: string[];
+  executorConfig?: {
+    prompt?: {
+      command?: string[];
+      onContextFailure?: "fail" | "continue";
+      prices?: Record<string, {
+          inputUsdPerMillion: number;
+          outputUsdPerMillion: number;
+        }>;
+    };
+  };
   min: number;
   max: number;
   minIdle?: number;
