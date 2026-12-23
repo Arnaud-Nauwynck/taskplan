@@ -28,6 +28,7 @@ import org.taskplan.server.core.JsonDiff;
 import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.Mutation;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
@@ -169,8 +170,18 @@ public final class StoreSupport {
         String verb = verbFromContext && context != null && context.verb() != null ? context.verb() : defaultVerb;
         String actor = context == null || context.actor() == null ? resource.updatedBy() : context.actor();
         String requestId = context == null ? null : context.requestId();
+        String impersonatedBy = context == null ? null : context.impersonatedBy();
         return new AuditRecord(
-                revision, now, actor, verb, resource.type(), resource.plan(), resource.id(), patch, requestId);
+                revision,
+                now,
+                actor,
+                verb,
+                resource.type(),
+                resource.plan(),
+                resource.id(),
+                patch,
+                requestId,
+                impersonatedBy);
     }
 
     private static JsonNode documentOf(Resource resource) {
@@ -319,7 +330,7 @@ public final class StoreSupport {
             return true;
         }
         for (String plan : query.plans()) {
-            if (candidate.equals(plan) || (query.includeSubPlans() && candidate.startsWith(plan + "."))) {
+            if (query.includeSubPlans() ? PlanPath.isWithin(candidate, plan) : candidate.equals(plan)) {
                 return true;
             }
         }

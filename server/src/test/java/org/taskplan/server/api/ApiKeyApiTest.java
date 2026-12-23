@@ -161,6 +161,149 @@ class ApiKeyApiTest extends HttpApiTest {
         assertThat(stored).doesNotContain("forged");
     }
 
+    /** Creates a role with one rule on plans, and binds it to the service account under the role's name. */
+    private void bindPlanRole(String account, String role, String verbs) throws Exception {
+        assertThat(admin(
+                                "POST",
+                                "/api/v1/plans/root/role",
+                                JSON_TYPE,
+                                "{\"id\":\"" + role + "\",\"rules\":[{\"types\":[\"plan\"],\"verbs\":[" + verbs
+                                        + "]}]}")
+                        .statusCode())
+                .isEqualTo(201);
+        assertThat(admin(
+                                "POST",
+                                "/api/v1/plans/root/role-binding",
+                                JSON_TYPE,
+                                "{\"id\":\"" + role + "\",\"subjects\":[{\"kind\":\"service-account\",\"name\":\""
+                                        + account + "\"}],\"roleRef\":\"" + role + "\"}")
+                        .statusCode())
+                .isEqualTo(201);
+    }
+
+    private HttpResponse<String> postKey(String key, String account, String members) throws Exception {
+        return admin(
+                "POST",
+                "/api/v1/plans/root/api-key",
+                JSON_TYPE,
+                "{\"id\":\"" + key + "\",\"serviceAccount\":\"" + account + "\"," + members + "}");
+    }
+
+    private int createPlan(String token, String id) throws Exception {
+        return call("POST", "/api/v1/plans", token, JSON_TYPE, "{\"id\":\"" + id + "\"}")
+                .statusCode();
+    }
+
+    @Test
+    void keyRestrictedToRolesGetsOnlyThoseBindings() throws Exception {
+        String full = createKey("sa-scoped", "key-full").get("secret").stringValue();
+        bindPlanRole("sa-scoped", "scoped-reader", "\"get\",\"list\"");
+        bindPlanRole("sa-scoped", "scoped-writer", "\"create\",\"get\",\"list\"");
+        // a role the account is not bound to adds nothing to a key that lists it
+        assertThat(admin(
+                                "POST",
+                                "/api/v1/plans/root/role",
+                                JSON_TYPE,
+                                "{\"id\":\"scoped-unbound\",\"rules\":[{\"types\":[\"*\"],\"verbs\":[\"*\"]}]}")
+                        .statusCode())
+                .isEqualTo(201);
+        HttpResponse<String> created =
+                postKey("key-reader", "sa-scoped", "\"roles\":[\"scoped-reader\",\"scoped-unbound\"]");
+        assertThat(created.statusCode()).isEqualTo(201);
+        String reader = JSON.readTree(created.body()).get("secret").stringValue();
+        String none = JSON.readTree(
+                        postKey("key-none", "sa-scoped", "\"roles\":[]").body())
+                .get("secret")
+                .stringValue();
+
+        assertThat(call("GET", "/api/v1/plans", reader, null, null).statusCode())
+                .isEqualTo(200);
+        assertThat(createPlan(reader, "ak-scoped-denied")).isEqualTo(403);
+        assertThat(call("GET", "/api/v1/plans", none, null, null).statusCode()).isEqualTo(403);
+        assertThat(createPlan(full, "ak-scoped-full")).isEqualTo(201);
+        assertThat(call("GET", "/api/v1/whoami", reader, null, null).body()).doesNotContain("create");
+
+        // a token issued with the key stays within the key's roles, also after the bindings change
+        String overreach = "{\"rules\":[{\"types\":[\"plan\"],\"verbs\":[\"create\"]}]}";
+        assertThat(call("POST", "/api/v1/tokens", reader, JSON_TYPE, overreach).statusCode())
+                .isEqualTo(403);
+        HttpResponse<String> issued = call("POST", "/api/v1/tokens", reader, JSON_TYPE, "{}");
+        assertThat(issued.statusCode()).isEqualTo(201);
+        String token = JSON.readTree(issued.body()).get("token").stringValue();
+        assertThat(call("GET", "/api/v1/plans", token, null, null).statusCode()).isEqualTo(200);
+        assertThat(createPlan(token, "ak-scoped-token")).isEqualTo(403);
+        assertThat(admin("DELETE", "/api/v1/plans/root/role-binding/scoped-reader", null, null)
+                        .statusCode())
+                .isEqualTo(200);
+        assertThat(call("GET", "/api/v1/plans", token, null, null).statusCode()).isEqualTo(403);
+        assertThat(call("GET", "/api/v1/plans", reader, null, null).statusCode())
+                .isEqualTo(403);
+    }
+
+    @Test
+    void aRestrictedKeyCannotWriteAKeyLessRestrictedThanItself() throws Exception {
+        createKey("sa-escalate", "key-escalate-first");
+        assertThat(admin(
+                                "POST",
+                                "/api/v1/plans/root/role",
+                                JSON_TYPE,
+                                "{\"id\":\"escalate-keys\",\"rules\":[{\"types\":[\"api-key\"],\"verbs\":"
+                                        + "[\"create\",\"patch\",\"manage-security\"]}]}")
+                        .statusCode())
+                .isEqualTo(201);
+        assertThat(admin(
+                                "POST",
+                                "/api/v1/plans/root/role-binding",
+                                JSON_TYPE,
+                                "{\"id\":\"escalate-keys\",\"subjects\":[{\"kind\":\"service-account\",\"name\":"
+                                        + "\"sa-escalate\"}],\"roleRef\":\"escalate-keys\"}")
+                        .statusCode())
+                .isEqualTo(201);
+        HttpResponse<String> restricted = postKey("key-restricted", "sa-escalate", "\"roles\":[\"escalate-keys\"]");
+        String secret = JSON.readTree(restricted.body()).get("secret").stringValue();
+        String keys = "/api/v1/plans/root/api-key";
+
+        // neither lifting its own restriction nor creating an unrestricted or wider key
+        assertThat(call("PATCH", keys + "/key-restricted", secret, PATCH_TYPE, "{\"roles\":null}")
+                        .statusCode())
+                .isEqualTo(403);
+        assertThat(call("POST", keys, secret, JSON_TYPE, "{\"id\":\"key-free\",\"serviceAccount\":\"sa-escalate\"}")
+                        .statusCode())
+                .isEqualTo(403);
+        assertThat(call(
+                                "POST",
+                                keys,
+                                secret,
+                                JSON_TYPE,
+                                "{\"id\":\"key-wide\",\"serviceAccount\":\"sa-escalate\",\"roles\":[\"admin\"]}")
+                        .statusCode())
+                .isEqualTo(403);
+        assertThat(call(
+                                "POST",
+                                keys,
+                                secret,
+                                JSON_TYPE,
+                                "{\"id\":\"key-narrow\",\"serviceAccount\":\"sa-escalate\",\"roles\":[]}")
+                        .statusCode())
+                .isEqualTo(201);
+    }
+
+    @Test
+    void keyRolesMustNameExistingRoles() throws Exception {
+        createKey("sa-roles", "key-roles");
+        assertThat(postKey("key-bad-role", "sa-roles", "\"roles\":[\"no-such-role\"]")
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(admin("PATCH", "/api/v1/plans/root/api-key/key-roles", PATCH_TYPE, "{\"roles\":[\"no-such-role\"]}")
+                        .statusCode())
+                .isEqualTo(400);
+        // neither a mistyped value nor a mistyped member name may leave a key unrestricted
+        assertThat(postKey("key-bad-shape", "sa-roles", "\"roles\":\"viewer\"").statusCode())
+                .isEqualTo(422);
+        assertThat(postKey("key-bad-name", "sa-roles", "\"role\":[\"viewer\"]").statusCode())
+                .isEqualTo(422);
+    }
+
     @Test
     void replaceKeepsTheSecretOfTheKey() throws Exception {
         String secret = createKey("sa-keep", "key-keep").get("secret").stringValue();

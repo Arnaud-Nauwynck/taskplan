@@ -105,6 +105,14 @@ public final class InMemoryResourceStore implements ResourceStore {
     }
 
     @Override
+    public List<Resource> commit(List<Mutation> mutations, Runnable guard) {
+        synchronized (lock) {
+            guard.run();
+            return commit(mutations);
+        }
+    }
+
+    @Override
     public long currentRevision() {
         synchronized (lock) {
             return revision;

@@ -71,6 +71,34 @@ class ReadyLabelReconcilerTest {
     }
 
     @Test
+    void startedTaskUnderReviewIsNotReadyUntilSetBack() {
+        for (String review : List.of("required", "approved")) {
+            putTask(withReview(task(A, "started"), review));
+            reconcileAll(A);
+            assertThat(ready(A)).as(review).isFalse();
+        }
+        // a reviewer asking for a new attempt, or a first attempt of a task marked at creation
+        putTask(withReview(task(A, "unstarted"), "required"));
+        reconcileAll(A);
+        assertThat(ready(A)).isTrue();
+    }
+
+    private static Resource withReview(Resource task, String review) {
+        return new Resource(
+                task.type(),
+                task.plan(),
+                task.id(),
+                task.version(),
+                T0,
+                T0,
+                "u",
+                "u",
+                Map.of("review", review),
+                null,
+                task.body());
+    }
+
+    @Test
     void claimRemovesReadyAndLeaseExpiryRestoresIt() {
         putTask(task(A, "unstarted"));
         reconcileAll(A);

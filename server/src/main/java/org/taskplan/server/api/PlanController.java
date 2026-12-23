@@ -86,7 +86,7 @@ public class PlanController {
     @PostMapping
     public ResponseEntity<String> create(@RequestBody byte[] body) {
         authorizer.checkWrite(Plans.TYPE, Verb.CREATE);
-        ObjectNode node = ResourceController.parseObject(body);
+        ObjectNode node = RequestBodies.parseObject(body);
         JsonNode requested = node.remove("id");
         if (requested == null || !requested.isString()) {
             throw new InvalidException("a plan needs a string id: its dotted path");
@@ -103,9 +103,9 @@ public class PlanController {
                 0,
                 now,
                 now,
-                ResourceController.actor(),
-                ResourceController.actor(),
-                ResourceController.labelsOf(input),
+                RequestActor.actor(),
+                RequestActor.actor(),
+                WriteAdmission.labelsOf(input),
                 input.expireTime(),
                 input.body()));
         // A plan has its own route: its location is /api/v1/plans/{plan}, not a nested resource path.
@@ -149,7 +149,7 @@ public class PlanController {
                 last.createdTime(),
                 now,
                 last.createdBy(),
-                ResourceController.actor(),
+                RequestActor.actor(),
                 last.labels(),
                 last.expireTime(),
                 last.body(),

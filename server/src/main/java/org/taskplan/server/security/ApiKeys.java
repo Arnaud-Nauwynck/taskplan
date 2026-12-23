@@ -12,6 +12,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,6 +32,7 @@ import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.Selectors;
 import org.taskplan.server.core.SharedSecrets;
 import org.taskplan.server.core.TypeCatalog;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -46,6 +48,9 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Server-managed fields ({@code prefix}, {@code secretHash}, {@code lastUsedTime}) are never taken from a client:
  * {@link #issue}, {@link #keepServerFields} and {@link #checkPatch} enforce that for each write verb. {@link #redact} removes
  * {@code secretHash} from every response that carries a key.
+ *
+ * <p>A key may list {@code roles}: its rights are then those of its service account's bindings of these roles only (see
+ * {@link Principal#roles}).
  */
 public final class ApiKeys {
 
@@ -60,6 +65,9 @@ public final class ApiKeys {
 
     static final String SECRET_HASH_FIELD = "secretHash";
     static final String LAST_USED_FIELD = "lastUsedTime";
+
+    /** The optional field listing the roles a key is restricted to. */
+    static final String ROLES_FIELD = "roles";
 
     /** Where the pepper of the secret hashes is kept, under the data directory. */
     public static final String PEPPER_FILE = "security/api-key-pepper";
@@ -183,11 +191,28 @@ public final class ApiKeys {
     }
 
     /**
-     * Checks the admitted state of an api-key: its service account must exist.
+     * Checks the admitted state of an api-key: its service account and every role it lists must exist. A caller restricted
+     * to some roles may only write keys restricted to a subset of them, so that it cannot lift its own restriction.
      *
-     * @throws ApiExceptions.InvalidException when the service account does not exist
+     * @throws ApiExceptions.InvalidException when the service account or a role does not exist
+     * @throws ApiExceptions.ForbiddenException when the key would be less restricted than the caller
      */
     public void validate(Resource candidate) {
+        Set<String> allowed = Principals.current().map(Principal::roles).orElse(null);
+        if (allowed != null) {
+            Set<String> wanted = rolesOf(candidate);
+            if (wanted == null || !allowed.containsAll(wanted)) {
+                throw new ApiExceptions.ForbiddenException(
+                        "forbidden: a credential restricted to roles may only write api-keys restricted to a subset of"
+                                + " them");
+            }
+        }
+        for (String role : Optional.ofNullable(rolesOf(candidate)).orElse(Set.of())) {
+            if (store.get(new ResourceKey(PermissionTable.ROLE_TYPE, TypeCatalog.ROOT_PLAN, role))
+                    .isEmpty()) {
+                throw new ApiExceptions.InvalidException("role '" + role + "' does not exist");
+            }
+        }
         if (!candidate.body().has("serviceAccount")) {
             return;
         }
@@ -250,7 +275,7 @@ public final class ApiKeys {
             if (!matchesHash(key, presentedHash)) {
                 continue;
             }
-            if (key.expireTime() != null && !key.expireTime().isAfter(now)) {
+            if (key.isExpired(now)) {
                 return Optional.empty();
             }
             if (!key.body().has("serviceAccount")) {
@@ -261,10 +286,31 @@ public final class ApiKeys {
                 return Optional.empty();
             }
             touch(key.id(), now);
-            return Optional.of(new Credential(
-                    new Principal(Principal.PrincipalKind.SERVICE_ACCOUNT, account, Set.of()), key.expireTime()));
+            Principal principal =
+                    new Principal(Principal.PrincipalKind.SERVICE_ACCOUNT, account, Set.of(), null, rolesOf(key));
+            return Optional.of(new Credential(principal, key.expireTime()));
         }
         return Optional.empty();
+    }
+
+    /**
+     * The role restriction of a key, or null when it has none. A {@code roles} member that is not an array of strings
+     * fails closed: what cannot be read grants nothing.
+     */
+    private static Set<String> rolesOf(Resource key) {
+        JsonNode roles = key.body().get(ROLES_FIELD);
+        if (roles == null) {
+            return null;
+        }
+        Set<String> names = new LinkedHashSet<>();
+        if (roles.isArray()) {
+            for (JsonNode role : roles) {
+                if (role.isString()) {
+                    names.add(role.stringValue());
+                }
+            }
+        }
+        return names;
     }
 
     /** Stops the background writer of {@code lastUsedTime}. Pending updates are dropped. */

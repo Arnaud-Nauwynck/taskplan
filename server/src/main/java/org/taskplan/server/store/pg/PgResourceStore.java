@@ -234,12 +234,19 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
 
     @Override
     public List<Resource> commit(List<Mutation> mutations) {
+        return commit(mutations, () -> {});
+    }
+
+    @Override
+    public List<Resource> commit(List<Mutation> mutations, Runnable guard) {
         Set<YearMonth> created = new HashSet<>();
         List<Resource> results = writes.execute(status -> {
             // Serializes all writers: the revision is read under the lock and written back before commit.
             long revision = jdbc.sql("SELECT value FROM revision WHERE id = 1 FOR UPDATE")
                     .query(Long.class)
                     .single();
+            // under the row lock: the guard's reads join this transaction and see every committed write
+            guard.run();
             Instant now = clock.instant();
             Map<ResourceKey, Resource> objects = loadTouched(mutations);
             StoreSupport.Plan plan = StoreSupport.plan(objects, mutations, revision, now);
@@ -322,7 +329,8 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
     @Override
     public AuditPage audit(AuditQuery query) {
         StringBuilder sql = new StringBuilder(
-                "SELECT revision, time, actor, verb, type, plan, id, patch, request_id FROM audit WHERE revision > :after");
+                "SELECT revision, time, actor, verb, type, plan, id, patch, request_id, impersonated_by FROM audit"
+                        + " WHERE revision > :after");
         Map<String, Object> params = new HashMap<>();
         params.put("after", StoreSupport.auditAfter(query));
         // one more than the page, so that the page knows whether another one follows
@@ -473,9 +481,9 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
                             + month.plusMonths(1).atDay(1) + " 00:00:00+00')")
                     .update();
         }
-        jdbc.sql("INSERT INTO audit (revision, time, actor, verb, type, plan, id, patch, request_id)"
+        jdbc.sql("INSERT INTO audit (revision, time, actor, verb, type, plan, id, patch, request_id, impersonated_by)"
                         + " VALUES (:revision, :time, :actor, :verb, :type, :plan, :id, CAST(:patch AS jsonb),"
-                        + " :requestId)")
+                        + " :requestId, :impersonatedBy)")
                 .param("revision", record.revision())
                 .param("time", utc(record.time()))
                 .param("actor", record.actor())
@@ -485,6 +493,7 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
                 .param("id", record.id())
                 .param("patch", record.patch().toString())
                 .param("requestId", record.requestId(), Types.VARCHAR)
+                .param("impersonatedBy", record.impersonatedBy(), Types.VARCHAR)
                 .update();
     }
 
@@ -506,7 +515,8 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
                 rs.getString("plan"),
                 rs.getString("id"),
                 json(rs, "patch"),
-                rs.getString("request_id"));
+                rs.getString("request_id"),
+                rs.getString("impersonated_by"));
     }
 
     /**

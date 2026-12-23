@@ -3,6 +3,7 @@ package org.taskplan.server.security;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -91,16 +92,35 @@ public final class PermissionTable {
         return new PermissionTable(Map.copyOf(rules), List.copyOf(parsed));
     }
 
-    /** The rules of every role bound to {@code principal}, in binding order. */
+    /**
+     * The rules of every role bound to {@code principal}, in binding order. A principal with a role restriction (see
+     * {@link Principal#roles}) gets only the bound roles it lists, so a restriction never adds a right.
+     */
     public List<Rule> rulesFor(Principal principal) {
         Objects.requireNonNull(principal, "principal");
         List<Rule> rules = new ArrayList<>();
         for (Binding binding : bindings) {
-            if (binding.subjects().stream().anyMatch(subject -> matches(subject, principal))) {
+            boolean kept = principal.roles() == null || principal.roles().contains(binding.roleRef());
+            if (kept && binding.subjects().stream().anyMatch(subject -> matches(subject, principal))) {
                 rules.addAll(rulesByRole.getOrDefault(binding.roleRef(), List.of()));
             }
         }
         return List.copyOf(rules);
+    }
+
+    /** The ids of the roles bound to {@code principal} that grant {@code verb} on {@code type}. */
+    public Set<String> rolesGranting(Principal principal, String type, String verb) {
+        Set<String> roles = new HashSet<>();
+        for (Binding binding : bindings) {
+            boolean kept = principal.roles() == null || principal.roles().contains(binding.roleRef());
+            if (kept
+                    && binding.subjects().stream().anyMatch(subject -> matches(subject, principal))
+                    && rulesByRole.getOrDefault(binding.roleRef(), List.of()).stream()
+                            .anyMatch(rule -> rule.grants(type, verb))) {
+                roles.add(binding.roleRef());
+            }
+        }
+        return roles;
     }
 
     /** Whether {@code principal} may use {@code verb} on resources of {@code type}. */

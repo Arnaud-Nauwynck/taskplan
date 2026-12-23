@@ -177,6 +177,11 @@ public final class AdmissionHookRegistry {
         }
 
         @Override
+        public boolean atCommit() {
+            return definition.kind() == Kind.BUILTIN && implementation != null && implementation.atCommit();
+        }
+
+        @Override
         public AdmissionResponse review(AdmissionRequest request) {
             if (!definition.matches(request)) {
                 return AdmissionResponse.allow();

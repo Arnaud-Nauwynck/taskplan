@@ -293,6 +293,7 @@ export interface ApiKey {
   prefix?: string;
   secretHash?: string;
   lastUsedTime?: string;
+  roles?: string[];
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -312,6 +313,7 @@ export interface ApiKeyCreate {
   prefix?: string;
   secretHash?: string;
   lastUsedTime?: string;
+  roles?: string[];
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -331,6 +333,7 @@ export interface ApiKeyReplace {
   prefix?: string;
   secretHash?: string;
   lastUsedTime?: string;
+  roles?: string[];
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -910,6 +913,7 @@ export interface Task {
   status?: "backlog" | "unstarted" | "started" | "completed" | "canceled";
   preprompt?: string;
   contextCommands?: string[];
+  shellCommand?: string;
   outputSummary?: string;
   outputFiles?: string[];
   outputRefs?: ({
@@ -951,6 +955,7 @@ export interface TaskCreate {
   status?: "backlog" | "unstarted" | "started" | "completed" | "canceled";
   preprompt?: string;
   contextCommands?: string[];
+  shellCommand?: string;
   outputSummary?: string;
   outputFiles?: string[];
   outputRefs?: ({
@@ -994,6 +999,7 @@ export interface TaskReplace {
   status?: "backlog" | "unstarted" | "started" | "completed" | "canceled";
   preprompt?: string;
   contextCommands?: string[];
+  shellCommand?: string;
   outputSummary?: string;
   outputFiles?: string[];
   outputRefs?: ({

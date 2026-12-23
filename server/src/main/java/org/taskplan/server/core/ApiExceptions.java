@@ -151,6 +151,7 @@ public final class ApiExceptions {
         private static ErrorCode requireInvalid(ErrorCode code) {
             return switch (code) {
                 case INVALID,
+                        FIELD_NOT_INDEXED,
                         INVALID_TYPE,
                         SCHEMA_VIOLATION,
                         CYCLE,
@@ -182,6 +183,14 @@ public final class ApiExceptions {
     }
 
     /** 410 {@code compacted}: a watch asked for a revision older than the retention window. */
+    public static class PayloadTooLargeException extends ApiException {
+        private static final long serialVersionUID = 1L;
+
+        public PayloadTooLargeException(String detail) {
+            super(ErrorCode.PAYLOAD_TOO_LARGE, detail);
+        }
+    }
+
     public static class GoneException extends ApiException {
         private static final long serialVersionUID = 1L;
 

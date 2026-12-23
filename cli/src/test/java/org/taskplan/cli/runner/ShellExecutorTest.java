@@ -8,8 +8,6 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.HashMap;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -18,7 +16,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.taskplan.cli.runner.ShellExecutor.Outcome;
 import org.taskplan.cli.runner.ShellExecutor.Result;
 import org.taskplan.cli.runner.ShellExecutor.RunContext;
-import org.taskplan.cli.trace.TraceContext;
 
 @DisabledOnOs(OS.WINDOWS)
 @Timeout(60)
@@ -56,38 +53,6 @@ class ShellExecutorTest {
         run("echo \"$TASKPLAN_TASK|$TASKPLAN_PLAN|$TASKPLAN_URL|$TASKPLAN_TOKEN|$TASKPLAN_RUN\"", LONG);
 
         assertThat(out.toString()).contains("2026-12-22:1|proj/sub|http://localhost:8080|secret-tok|2026-12-22:7");
-    }
-
-    @Test
-    void dropsTheRunnersOwnTaskplanVariables() {
-        Map<String, String> env = new HashMap<>(Map.of("TASKPLAN_TOKEN", "runner", "TASKPLAN_AGENT", "a", "PATH", "p"));
-
-        ShellExecutor.environment(env, new RunContext("t", "p", "u", null, "r"));
-
-        assertThat(env).containsOnlyKeys("PATH", "TASKPLAN_TASK", "TASKPLAN_PLAN", "TASKPLAN_URL", "TASKPLAN_RUN");
-        assertThat(CONTEXT.toString()).doesNotContain("secret-tok");
-    }
-
-    @Test
-    void passesTheTaskrunTraceAsTraceparent() {
-        Map<String, String> env =
-                new HashMap<>(Map.of("TRACEPARENT", "00-" + "1".repeat(32) + "-" + "2".repeat(16) + "-01"));
-        TraceContext trace = TraceContext.parse("00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01");
-
-        ShellExecutor.environment(env, new RunContext("t", "p", "u", null, "r", trace));
-
-        // The runner's own parent context is replaced by the taskrun's: the command joins the run's trace.
-        assertThat(env).containsEntry("TRACEPARENT", "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01");
-    }
-
-    @Test
-    void untracedRunDoesNotInheritTheRunnersTraceparent() {
-        Map<String, String> env =
-                new HashMap<>(Map.of("TRACEPARENT", "00-" + "1".repeat(32) + "-" + "2".repeat(16) + "-01"));
-
-        ShellExecutor.environment(env, new RunContext("t", "p", "u", null, "r"));
-
-        assertThat(env).doesNotContainKey("TRACEPARENT");
     }
 
     @Test

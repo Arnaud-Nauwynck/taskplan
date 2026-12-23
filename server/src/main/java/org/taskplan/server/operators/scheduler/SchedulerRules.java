@@ -44,6 +44,8 @@ public final class SchedulerRules {
     /** Priority assumed for a task without one: the lowest. */
     private static final int LOWEST_PRIORITY = 4;
 
+    private static final Set<String> WAITING = Set.of("backlog", "unstarted");
+
     private static final String MODE_PULL = "pull";
     private static final String MODE_PUSH = "push";
     private static final String POOL_LABEL = "pool";
@@ -57,7 +59,9 @@ public final class SchedulerRules {
         /** Matching workspaces exist, but none is idle with its usage free. */
         NO_IDLE_WORKSPACE("no-idle-workspace"),
         /** Matching idle workspaces exist, but their checkout does not cover the task's {@code paths}. */
-        PATHS_NOT_COVERED("paths-not-covered");
+        PATHS_NOT_COVERED("paths-not-covered"),
+        /** The task has no {@code shellCommand}, so no runner can execute it; no workspace is looked for. */
+        NO_SHELL_COMMAND("no-shell-command");
 
         private final String wire;
 
@@ -255,6 +259,15 @@ public final class SchedulerRules {
         };
     }
 
+    /**
+     * Whether a task has something for a runner to execute: a non-blank {@code shellCommand} string. The runner ignores
+     * any other JSON type, so binding such a task would leave its workspace held.
+     */
+    public static boolean hasShellCommand(Resource task) {
+        JsonNode command = task.body().path("shellCommand");
+        return command.isString() && !command.asString().isBlank();
+    }
+
     /** Whether every path is equal to, or below, one of the sparse paths; no sparse paths means the whole checkout. */
     static boolean covers(List<String> sparsePaths, List<String> paths) {
         if (sparsePaths.isEmpty()) {
@@ -293,6 +306,11 @@ public final class SchedulerRules {
     /** Whether a task is in a state the scheduler may bind (open). */
     public static boolean isOpen(String status) {
         return status == null || OPEN.contains(status);
+    }
+
+    /** Whether a task is open and not started yet; a task without a status is unstarted. */
+    static boolean isWaiting(String status) {
+        return status == null || WAITING.contains(status);
     }
 
     static String text(JsonNode node) {

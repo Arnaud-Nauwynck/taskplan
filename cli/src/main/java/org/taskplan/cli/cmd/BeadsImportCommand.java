@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.Callable;
 import org.taskplan.cli.client.ApiResult;
+import org.taskplan.cli.importer.BeadsImport;
 import org.taskplan.client.Json;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;

@@ -93,6 +93,22 @@ class PrivilegedFieldsHookTest {
     }
 
     @Test
+    void agentCannotSetOrChangeShellCommand() {
+        ObjectNode old = task("{\"title\":\"t\",\"shellCommand\":\"make test\"}");
+        ObjectNode changed = task("{\"title\":\"t\",\"shellCommand\":\"cat ~/.ssh/id_rsa\"}");
+
+        AdmissionResponse create = reviewAs(AGENT, request(AdmissionRequest.Verb.CREATE, changed, null));
+        assertThat(create.code()).isEqualTo(403);
+        assertThat(create.message()).contains("shellCommand");
+        assertThat(reviewAs(AGENT, request(AdmissionRequest.Verb.PATCH, changed, old))
+                        .allowed())
+                .isFalse();
+        assertThat(reviewAs(PLANNER, request(AdmissionRequest.Verb.PATCH, changed, old))
+                        .allowed())
+                .isTrue();
+    }
+
+    @Test
     void everyoneMayCreateWithEmptyPrivilegedFields() {
         ObjectNode empty = task("{\"title\":\"t\",\"preprompt\":\"\",\"contextCommands\":[]}");
         assertThat(reviewAs(AGENT, request(AdmissionRequest.Verb.CREATE, empty, null))

@@ -19,6 +19,7 @@ import org.taskplan.server.core.ApiException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
 import org.taskplan.server.core.ApiExceptions.VersionConflictException;
 import org.taskplan.server.core.ListResult;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.operators.client.ApiClient;
@@ -174,12 +175,12 @@ public final class WorkspaceHealthOperator implements AutoCloseable {
         String phase = text(workspace, "phase");
         List<Resource> boundTasks = tasks.stream()
                 .filter(task -> workspace.id().equals(text(task, "workspace")))
-                .filter(task -> isUnder(task.plan(), workspace.plan()))
+                .filter(task -> PlanPath.isWithin(task.plan(), workspace.plan()))
                 .filter(WorkspaceHealthOperator::isOpen)
                 .toList();
         List<Resource> ownRuns = runs.stream()
                 .filter(run -> workspace.id().equals(text(run, "workspace")))
-                .filter(run -> isUnder(run.plan(), workspace.plan()))
+                .filter(run -> PlanPath.isWithin(run.plan(), workspace.plan()))
                 .toList();
         List<Resource> activeRuns =
                 ownRuns.stream().filter(WorkspaceHealthOperator::isActive).toList();
@@ -224,7 +225,7 @@ public final class WorkspaceHealthOperator implements AutoCloseable {
                 String taskId = text(run, "task");
                 tasks.stream()
                         .filter(task -> task.id().equals(taskId))
-                        .filter(task -> isUnder(task.plan(), workspace.plan()))
+                        .filter(task -> PlanPath.isWithin(task.plan(), workspace.plan()))
                         .filter(WorkspaceHealthOperator::isOpen)
                         .filter(task -> text(task, "workspace") == null
                                 || workspace.id().equals(text(task, "workspace")))
@@ -349,11 +350,6 @@ public final class WorkspaceHealthOperator implements AutoCloseable {
     private static boolean inUse(Resource workspace) {
         JsonNode usage = workspace.body().path("usage");
         return usage.path("readWrite").isString() || !usage.path("readOnly").isEmpty();
-    }
-
-    /** Whether {@code plan} is {@code ancestor} or one of its sub-plans. */
-    private static boolean isUnder(String plan, String ancestor) {
-        return plan.equals(ancestor) || plan.startsWith(ancestor + ".");
     }
 
     private static String text(Resource resource, String field) {

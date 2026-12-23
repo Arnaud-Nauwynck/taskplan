@@ -166,6 +166,15 @@ public final class Authorizer {
     }
 
     /**
+     * The roles through which {@code principal} holds {@code verb} on {@code type}, for rules that limit what a role may
+     * write. Empty for a break-glass principal, whose rights come from no role.
+     */
+    public Set<String> rolesGranting(Principal principal, String type, Verb verb) {
+        Principal subject = principal.subject();
+        return isBreakGlass(subject) ? Set.of() : table().rolesGranting(subject, type, verb.wire());
+    }
+
+    /**
      * The rules in effect for a principal, for the whoami endpoint. A break-glass principal holds one rule with the
      * wildcard for types and verbs. A scoped token shows the rules of its scope; its subject's bindings narrow them further
      * at each decision.

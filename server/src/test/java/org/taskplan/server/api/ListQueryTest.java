@@ -99,9 +99,9 @@ class ListQueryTest extends HttpApiTest {
 
     @Test
     void undeclaredFieldsAndBadSelectorsAreRejected() throws IOException, InterruptedException {
-        assertInvalid("/api/v1/plans/lq/lq-item?fieldSelector=" + enc("title=x"));
-        assertInvalid("/api/v1/plans/lq/lq-item?sort=" + enc("title"));
-        assertInvalid("/api/v1/plans/lq/lq-item?sort=" + enc("tags"));
+        assertRejected("/api/v1/plans/lq/lq-item?fieldSelector=" + enc("title=x"), "field_not_indexed");
+        assertRejected("/api/v1/plans/lq/lq-item?sort=" + enc("title"), "field_not_indexed");
+        assertRejected("/api/v1/plans/lq/lq-item?sort=" + enc("tags"), "field_not_indexed");
         assertInvalid("/api/v1/plans/lq/lq-item?labelSelector=" + enc("a=b,"));
         assertInvalid("/api/v1/plans/lq/lq-item?limit=501");
         assertInvalid("/api/v1/plans/lq/lq-item?limit=0");
@@ -121,9 +121,13 @@ class ListQueryTest extends HttpApiTest {
     }
 
     private void assertInvalid(String path) throws IOException, InterruptedException {
+        assertRejected(path, "invalid");
+    }
+
+    private void assertRejected(String path, String code) throws IOException, InterruptedException {
         HttpResponse<String> response = send("GET", path, null, null, null);
         assertThat(response.statusCode()).as(path).isEqualTo(400);
-        assertThat(problemCode(response)).isEqualTo("invalid");
+        assertThat(problemCode(response)).isEqualTo(code);
     }
 
     private static String enc(String value) {

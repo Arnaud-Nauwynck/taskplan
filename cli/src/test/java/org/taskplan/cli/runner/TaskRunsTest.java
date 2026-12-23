@@ -73,15 +73,16 @@ class TaskRunsTest {
     }
 
     /** A task bound to the workspace, waiting to start. */
-    private void createTask(String id, String status, String spec) {
-        createTask(id, status, spec, null);
+    private void createTask(String id, String status, String command) {
+        createTask(id, status, command, null);
     }
 
-    private void createTask(String id, String status, String spec, String timeout) {
+    private void createTask(String id, String status, String command, String timeout) {
         ObjectNode body = Json.mapper().createObjectNode();
         body.put("id", id);
         body.put("title", id);
-        body.put("spec", spec);
+        body.put("spec", "s");
+        body.put("shellCommand", command);
         body.put("status", status);
         body.put("workspace", WORKSPACE);
         if (timeout != null) {
@@ -133,6 +134,94 @@ class TaskRunsTest {
                 .isEqualTo("cleaning");
         assertThat(Files.readString(root.resolve("runs").resolve(run.id().replace(':', '-') + ".log")))
                 .contains("hello");
+    }
+
+    /** Any agent may write {@code spec}: it must never reach a shell. */
+    @Test
+    void theSpecIsNeverExecuted() throws Exception {
+        ObjectNode body = Json.mapper().createObjectNode();
+        body.put("id", "t1");
+        body.put("title", "t1");
+        body.put("spec", "touch pwned");
+        body.put("status", "unstarted");
+        body.put("workspace", WORKSPACE);
+        api.create(PLAN, "task", body);
+        Path dir = slot();
+
+        taskRuns().runOne(WORKSPACE, dir, pool());
+
+        assertThat(dir.resolve("pwned")).doesNotExist();
+        assertThat(taskruns()).isZero();
+        assertThat(api.exists("lease", "t1")).isFalse();
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "unstarted");
+    }
+
+    @Test
+    void aTaskWithoutShellCommandIsWarnedAboutOnce() throws Exception {
+        createTask("t1", "unstarted", "");
+        createTask("done", "completed", "");
+        TaskRuns runs = taskRuns();
+
+        runs.runOne(WORKSPACE, slot(), pool());
+        runs.runOne(WORKSPACE, slot(), pool());
+
+        assertThat(stderr.toString(StandardCharsets.UTF_8).lines().filter(line -> line.contains("task.skipped")))
+                .singleElement()
+                .asString()
+                .contains("\"level\":\"warn\"", "\"task\":\"t1\"", "shellCommand");
+    }
+
+    @Test
+    void pullOneWarnsOnlyAboutSelectingTasksWithoutShellCommand() throws Exception {
+        api = new RunnerTest.FakeApi();
+        ObjectNode workspace = Json.mapper().createObjectNode();
+        workspace.put("id", WORKSPACE);
+        workspace.put("phase", "idle");
+        workspace.putObject("labels").put("pool", POOL);
+        api.create(PLAN, "workspace", workspace);
+        for (String id : List.of("mine", "elsewhere")) {
+            ObjectNode body = Json.mapper().createObjectNode();
+            body.put("id", id);
+            body.put("title", id);
+            body.put("spec", "s");
+            body.putObject("workspaceSelector").put("pool", id.equals("mine") ? POOL : "pool-b");
+            api.create(PLAN, "task", body);
+        }
+        TaskRuns runs = taskRuns();
+
+        runs.pullOne(WORKSPACE, slot(), pool());
+        runs.pullOne(WORKSPACE, slot(), pool());
+
+        assertThat(stderr.toString(StandardCharsets.UTF_8).lines().filter(line -> line.contains("task.skipped")))
+                .singleElement()
+                .asString()
+                .contains("\"task\":\"mine\"");
+        assertThat(taskruns()).isZero();
+    }
+
+    /** The command is the one of the task as read under the lease, not the one listed before. */
+    @Test
+    void aCommandClearedAfterTheListIsNotRun() throws Exception {
+        api = new RunnerTest.FakeApi() {
+            @Override
+            public synchronized Resource create(String plan, String type, ObjectNode body) {
+                Resource created = super.create(plan, type, body);
+                if (type.equals("lease")) {
+                    super.patch(
+                            plan, "task", "t1", Json.mapper().createObjectNode().put("shellCommand", ""), null);
+                }
+                return created;
+            }
+        };
+        api.putWorkspacePhase(WORKSPACE, "idle");
+        createTask("t1", "unstarted", "touch stale");
+        Path dir = slot();
+
+        taskRuns().runOne(WORKSPACE, dir, pool());
+
+        assertThat(dir.resolve("stale")).doesNotExist();
+        assertThat(taskruns()).isZero();
+        assertThat(api.exists("lease", "t1")).isFalse();
     }
 
     @Test
@@ -328,7 +417,8 @@ class TaskRunsTest {
         ObjectNode body = Json.mapper().createObjectNode();
         body.put("id", id);
         body.put("title", id);
-        body.put("spec", "echo " + id + " > " + id + ".txt; echo " + id);
+        body.put("spec", "s");
+        body.put("shellCommand", "echo " + id + " > " + id + ".txt; echo " + id);
         body.putObject("workspaceSelector").put("pool", selectorPool);
         if (boundTo != null) {
             body.put("workspace", boundTo);

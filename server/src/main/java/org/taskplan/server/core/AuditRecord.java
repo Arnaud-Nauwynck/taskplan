@@ -23,6 +23,8 @@ import tools.jackson.databind.node.ObjectNode;
  *     create, one {@code add} at the root carrying the new document; for a delete, one {@code remove} at the root
  *     carrying the removed document in {@code value}
  * @param requestId correlation id of the request, or null when the write was not made by a request
+ * @param impersonatedBy the authenticated principal when the write was made with {@code Taskplan-As}, in which case
+ *     {@code actor} is the impersonated one; else null
  */
 public record AuditRecord(
         long revision,
@@ -33,7 +35,8 @@ public record AuditRecord(
         String plan,
         String id,
         JsonNode patch,
-        String requestId) {
+        String requestId,
+        String impersonatedBy) {
 
     /** Verb of a create. */
     public static final String CREATE = "create";
@@ -69,6 +72,9 @@ public record AuditRecord(
         } else {
             node.put("requestId", requestId);
         }
+        if (impersonatedBy != null) {
+            node.put("impersonatedBy", impersonatedBy);
+        }
         return node;
     }
 
@@ -76,6 +82,7 @@ public record AuditRecord(
     public static AuditRecord fromJsonNode(JsonNode node) {
         try {
             JsonNode requestId = node.get("requestId");
+            JsonNode impersonatedBy = node.get("impersonatedBy");
             return new AuditRecord(
                     node.get("revision").longValue(),
                     Instant.parse(node.get("time").stringValue()),
@@ -85,7 +92,8 @@ public record AuditRecord(
                     node.get("plan").stringValue(),
                     node.get("id").stringValue(),
                     node.get("patch"),
-                    requestId == null || requestId.isNull() ? null : requestId.stringValue());
+                    requestId == null || requestId.isNull() ? null : requestId.stringValue(),
+                    impersonatedBy == null || impersonatedBy.isNull() ? null : impersonatedBy.stringValue());
         } catch (DateTimeParseException | NullPointerException e) {
             throw new IllegalArgumentException("malformed audit record: " + e.getMessage(), e);
         }

@@ -28,10 +28,13 @@ import org.taskplan.server.admission.builtin.LeaseStampHook;
 import org.taskplan.server.admission.builtin.PrivilegedFieldsHook;
 import org.taskplan.server.admission.builtin.ReferenceVisibilityHook;
 import org.taskplan.server.admission.builtin.ReviewApprovalCheckHook;
+import org.taskplan.server.admission.builtin.TaskContentCheckHook;
+import org.taskplan.server.admission.builtin.TaskFieldLimitHook;
 import org.taskplan.server.admission.builtin.TaskHolderCheckHook;
 import org.taskplan.server.admission.builtin.TaskOutputRequiredHook;
 import org.taskplan.server.admission.builtin.ViewQueryHook;
 import org.taskplan.server.admission.builtin.WorkspaceUsageHook;
+import org.taskplan.server.api.RequestSizeFilter;
 import org.taskplan.server.api.ResourceController;
 import org.taskplan.server.core.ExpiryReaper;
 import org.taskplan.server.core.IdGenerator;
@@ -406,10 +409,26 @@ class TaskplanConfiguration {
         return new CloseReasonHook();
     }
 
-    /** Rejects a task write whose blockedBy or parent would close a cycle, read from the ready operator's DAG index. */
+    /** Rejects a task write whose blockedBy or parent would close a cycle, read from the store. */
     @Bean
-    AdmissionHook dagCycleCheckHook(DagIndex index) {
-        return new DagCycleCheckHook(index);
+    AdmissionHook dagCycleCheckHook(ResourceStore store) {
+        return new DagCycleCheckHook(store);
+    }
+
+    /** Caps every request body (PRD.md, Limits). */
+    @Bean
+    RequestSizeFilter requestSizeFilter() {
+        return new RequestSizeFilter();
+    }
+
+    @Bean
+    AdmissionHook taskFieldLimitHook(ResourceStore store, Authorizer authorizer) {
+        return new TaskFieldLimitHook(store, authorizer);
+    }
+
+    @Bean
+    AdmissionHook taskContentCheckHook() {
+        return new TaskContentCheckHook();
     }
 
     @Bean

@@ -40,8 +40,9 @@ import tools.jackson.databind.node.ObjectNode;
  * scope and the current bindings of its subject, see {@link Authorizer#allows}.
  *
  * <p>The claims are {@code iss} ({@link #ISSUER}), {@code sub} (the subject's principal string, such as {@code
- * service-account:ci}), {@code jti}, {@code iat}, {@code exp}, {@code groups} (the subject's groups), and the JSON strings
- * {@code rules} and {@code constraints}.
+ * service-account:ci}), {@code jti}, {@code iat}, {@code exp}, {@code groups} (the subject's groups), {@code keyRoles} (the
+ * role restriction of the issuing API key, only when it has one), and the JSON strings {@code rules} and {@code
+ * constraints}.
  */
 public final class ScopedTokens {
 
@@ -64,6 +65,7 @@ public final class ScopedTokens {
     private static final String RULES_CLAIM = "rules";
     private static final String CONSTRAINTS_CLAIM = "constraints";
     private static final String GROUPS_CLAIM = "groups";
+    private static final String KEY_ROLES_CLAIM = "keyRoles";
 
     /**
      * A token request as the client sent it.
@@ -160,7 +162,7 @@ public final class ScopedTokens {
         Instant expires = expiry(now, callerExpires, request.expiresInSeconds());
         Principal subject = caller.subject();
         String tokenId = UUID.randomUUID().toString();
-        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+        JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder()
                 .issuer(ISSUER)
                 .subject(subject.id())
                 .jwtID(tokenId)
@@ -168,9 +170,11 @@ public final class ScopedTokens {
                 .expirationTime(Date.from(expires))
                 .claim(GROUPS_CLAIM, new ArrayList<>(new TreeSet<>(subject.groups())))
                 .claim(RULES_CLAIM, rulesJson(rules))
-                .claim(CONSTRAINTS_CLAIM, constraintsJson(constraints))
-                .build();
-        return new Issued(signer.sign(claims), tokenId, expires);
+                .claim(CONSTRAINTS_CLAIM, constraintsJson(constraints));
+        if (subject.roles() != null) {
+            claims.claim(KEY_ROLES_CLAIM, new ArrayList<>(new TreeSet<>(subject.roles())));
+        }
+        return new Issued(signer.sign(claims.build()), tokenId, expires);
     }
 
     /** The public keys the server signs tokens with, as the JWKS document served at {@code /api/v1/jwks.json}. */
@@ -229,7 +233,13 @@ public final class ScopedTokens {
         Set<String> groups = groupList == null ? Set.of() : Set.copyOf(groupList);
         List<Rule> rules = parseRulesJson(claims.getStringClaim(RULES_CLAIM));
         Map<String, String> constraints = parseConstraintsJson(claims.getStringClaim(CONSTRAINTS_CLAIM));
-        Principal principal = new Principal(principalKind, name, groups, new TokenScope(tokenId, rules, constraints));
+        List<String> keyRoles = claims.getStringListClaim(KEY_ROLES_CLAIM);
+        Principal principal = new Principal(
+                principalKind,
+                name,
+                groups,
+                new TokenScope(tokenId, rules, constraints),
+                keyRoles == null ? null : Set.copyOf(keyRoles));
         return Optional.of(new Credential(principal, expiry.toInstant()));
     }
 

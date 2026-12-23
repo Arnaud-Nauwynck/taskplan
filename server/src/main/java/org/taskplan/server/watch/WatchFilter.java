@@ -98,7 +98,7 @@ public record WatchFilter(
     }
 
     private boolean inScope(String plan, String candidate) {
-        return candidate.equals(plan) || (includeSubPlans && candidate.startsWith(plan + "."));
+        return includeSubPlans ? PlanPath.isWithin(candidate, plan) : candidate.equals(plan);
     }
 
     /** The plans whose events a watch on {@code plan} sees: the plan and its ancestors (PlanPath.ancestorsOrSelf). */

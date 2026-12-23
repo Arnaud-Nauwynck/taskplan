@@ -173,7 +173,7 @@ class RunnerIT {
                 .isAfter(firstBeat.plus(TTL));
 
         // The informer sees a task bound to one of the runner's workspaces.
-        Resource task = create(PLAN, "task", "{\"title\":\"bound\",\"spec\":\"run me\"}");
+        Resource task = create(PLAN, "task", "{\"title\":\"bound\",\"spec\":\"s\",\"shellCommand\":\"run me\"}");
         ObjectNode binding = Json.mapper().createObjectNode().put("workspace", WORKSPACES.get(1));
         admin.patch(PLAN, "task", task.id(), binding, null);
         await("task.bound", firstLog, () -> read(firstLog).contains("\"task.bound\""));
@@ -250,7 +250,10 @@ class RunnerIT {
         await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
         awaitIdle(log, List.of(workspace));
 
-        Resource done = create(PLAN, "task", "{\"title\":\"ok\",\"spec\":\"echo hello > made.txt; echo finished\"}");
+        Resource done = create(
+                PLAN,
+                "task",
+                "{\"title\":\"ok\",\"spec\":\"s\",\"shellCommand\":\"echo hello > made.txt; echo finished\"}");
         bind(done.id(), workspace);
         await("completed", log, () -> "completed".equals(field("task", done.id(), "status")));
         // The runner releases the lease and the usage after the task is written: idle comes last.
@@ -265,7 +268,8 @@ class RunnerIT {
                 .containsEntry("executor", "shell")
                 .containsEntry("workspace", workspace);
 
-        Resource failing = create(PLAN, "task", "{\"title\":\"bad\",\"spec\":\"echo nope; exit 7\"}");
+        Resource failing =
+                create(PLAN, "task", "{\"title\":\"bad\",\"spec\":\"s\",\"shellCommand\":\"echo nope; exit 7\"}");
         bind(failing.id(), workspace);
         await("failed run", log, () -> "failed".equals(phaseOf(failing.id())));
         awaitIdle(log, List.of(workspace));
@@ -288,7 +292,10 @@ class RunnerIT {
         awaitIdle(log, List.of(workspace));
 
         // 5 MiB of "a\n" lines cut at 5 MiB, then "done\n": 5 MiB + 5 bytes of output.
-        Resource big = create(PLAN, "task", "{\"title\":\"big\",\"spec\":\"yes a | head -c 5242880; echo done\"}");
+        Resource big = create(
+                PLAN,
+                "task",
+                "{\"title\":\"big\",\"spec\":\"s\",\"shellCommand\":\"yes a | head -c 5242880; echo done\"}");
         bind(big.id(), workspace);
         await("completed", log, () -> "completed".equals(field("task", big.id(), "status")));
         awaitIdle(log, List.of(workspace));
@@ -326,7 +333,10 @@ class RunnerIT {
         await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
         awaitIdle(log, List.of(workspace));
 
-        Resource slow = create(PLAN, "task", "{\"title\":\"slow\",\"spec\":\"echo first; sleep 15; echo second\"}");
+        Resource slow = create(
+                PLAN,
+                "task",
+                "{\"title\":\"slow\",\"spec\":\"s\",\"shellCommand\":\"echo first; sleep 15; echo second\"}");
         bind(slow.id(), workspace);
         await("running", log, () -> "running".equals(phaseOf(slow.id())));
         Path out = tempDir.resolve("logs-f.out");
@@ -393,12 +403,12 @@ class RunnerIT {
         Resource mine = create(
                 PLAN,
                 "task",
-                "{\"title\":\"mine\",\"spec\":\"echo pulled > pulled.txt; echo pulled-ok\","
+                "{\"title\":\"mine\",\"spec\":\"s\",\"shellCommand\":\"echo pulled > pulled.txt; echo pulled-ok\","
                         + "\"workspaceSelector\":{\"pool\":\"" + pool + "\"}}");
         Resource other = create(
                 PLAN,
                 "task",
-                "{\"title\":\"other\",\"spec\":\"echo no\",\"workspaceSelector\":{\"pool\":\"elsewhere\"}}");
+                "{\"title\":\"other\",\"spec\":\"s\",\"shellCommand\":\"echo no\",\"workspaceSelector\":{\"pool\":\"elsewhere\"}}");
         await("completed", log, () -> "completed".equals(field("task", mine.id(), "status")));
         awaitIdle(log, List.of(workspace));
         assertThat(field("task", mine.id(), "closeReason")).isEqualTo("done");
@@ -428,7 +438,8 @@ class RunnerIT {
         awaitIdle(log, List.of(workspace));
         assertThat(find("workspace", workspace).finalizers()).containsExactly("runner.taskplan/cleanup");
 
-        Resource slow = create(PLAN, "task", "{\"title\":\"deleted\",\"spec\":\"touch started; sleep 120\"}");
+        Resource slow = create(
+                PLAN, "task", "{\"title\":\"deleted\",\"spec\":\"s\",\"shellCommand\":\"touch started; sleep 120\"}");
         bind(slow.id(), workspace);
         await("running", log, () -> Files.exists(root.resolve("slots/1/started")));
         Resource run = taskrunOf(slow.id());
@@ -442,7 +453,8 @@ class RunnerIT {
 
         // The task is offered again: out of the way of the next one.
         admin.delete(PLAN, "task", slow.id(), null);
-        Resource second = create(PLAN, "task", "{\"title\":\"busy\",\"spec\":\"touch again; sleep 120\"}");
+        Resource second =
+                create(PLAN, "task", "{\"title\":\"busy\",\"spec\":\"s\",\"shellCommand\":\"touch again; sleep 120\"}");
         bind(second.id(), workspace);
         await("running again", log, () -> Files.exists(root.resolve("slots/1/again")));
         // A busy workspace needs --force, which the resource client does not send.

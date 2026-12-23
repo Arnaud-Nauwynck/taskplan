@@ -117,6 +117,23 @@ public final class AdmissionChain {
         return object;
     }
 
+    /**
+     * Runs again the validating hooks that must hold at the time of the commit ({@link AdmissionHook#atCommit()}). Call it
+     * from the store's commit guard with the object {@link #admit} returned.
+     *
+     * @throws AdmissionDeniedException when a hook rejects the write
+     */
+    public void recheck(AdmissionRequest request, ObjectNode admitted) {
+        for (AdmissionHook hook : validating) {
+            if (hook.atCommit()) {
+                AdmissionResponse response = review(hook, request, admitted);
+                if (!response.allowed()) {
+                    throw denied(hook, response);
+                }
+            }
+        }
+    }
+
     /** Waits for one decision and rethrows what the hook threw, so the caller sees the same exception as a sequential run. */
     private static AdmissionResponse await(CompletableFuture<AdmissionResponse> decision) {
         try {

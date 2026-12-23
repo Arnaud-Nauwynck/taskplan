@@ -34,8 +34,12 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The built-in scheduler operator (PRD.md, Scheduling cycle; Actors and execution modes). Each cycle reads a snapshot of
- * workspaces, workspace pools, tasks and taskruns, then binds every ready push task that has a {@code workspaceSelector}
- * to the best workspace that passes the filters, by a merge-patch of {@code workspace} with the task's {@code version}.
+ * workspaces, workspace pools, tasks and taskruns, then binds every ready push task that has a {@code shellCommand} and a
+ * {@code workspaceSelector} to the best workspace that passes the filters, by a merge-patch of {@code workspace} with the task's {@code version}.
+ *
+ * <p>Each cycle first releases the bindings no runner will ever start: a task with a {@code workspaceSelector} that is not
+ * started and has no {@code shellCommand} (bound before that rule, or its command cleared since) gets its {@code workspace}
+ * cleared, with its {@code version}, so that the workspace is offered again. A started task keeps its binding.
  *
  * <p>The snapshot covers every plan of the server. A task is only bound to a workspace of its own plan or of an ancestor.
  *
@@ -47,6 +51,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       offered.
  *   <li>A conflict on the bind (another writer changed the task) skips the task until the next cycle.
  *   <li>No candidate: the task gets {@code labels.scheduling=pending} and {@code labels.schedulingReason}.
+ *   <li>A ready, unbound, waiting task with a {@code workspaceSelector} and no {@code shellCommand} is not placed: it gets
+ *       the same labels with the reason {@code no-shell-command}, and a warning is logged when they are set.
  *   <li>Attempts: a task with {@code maxAttempts} failed taskruns gets {@code labels.schedule=exhausted} and is not bound
  *       again; a failed run delays the next bind by the backoff in {@link SchedulerRules#notBefore}.
  * </ul>
@@ -134,11 +140,13 @@ public final class SchedulerOperator implements AutoCloseable {
         workspaces.forEach(
                 ws -> views.put(Ref.of(ws, ws.id()), new Placement(ws.plan(), ws.isDeleting(), WorkspaceView.of(ws))));
 
+        Set<Ref> released = releaseUnrunnableBindings(tasks);
         // a workspace is taken by every open task bound to it, and by a read-write run
         Set<Ref> taken = new HashSet<>();
         for (Resource task : tasks) {
             String bound = SchedulerRules.text(task.body().path("workspace"));
             if (bound != null
+                    && !released.contains(Ref.of(task, task.id()))
                     && SchedulerRules.isOpen(SchedulerRules.text(task.body().path("status")))) {
                 taken.add(Ref.of(task, bound));
             }
@@ -157,6 +165,8 @@ public final class SchedulerOperator implements AutoCloseable {
             }
         }
 
+        tasks.stream().filter(this::lacksCommand).forEach(this::markNoShellCommand);
+
         List<Resource> ready = tasks.stream()
                 .filter(this::isCandidate)
                 .sorted(Comparator.<Resource>comparingInt(SchedulerRules::priority)
@@ -173,9 +183,11 @@ public final class SchedulerOperator implements AutoCloseable {
                 if (setLabels(task, Map.of(SchedulerRules.SCHEDULE_LABEL, SchedulerRules.EXHAUSTED))) {
                     commentExhausted(task, used.count());
                 }
+                clearNoShellCommandReason(task);
                 continue;
             }
             if (now.isBefore(SchedulerRules.notBefore(used.count(), used.lastEnd()))) {
+                clearNoShellCommandReason(task);
                 continue;
             }
 
@@ -217,7 +229,46 @@ public final class SchedulerOperator implements AutoCloseable {
         return bound;
     }
 
-    /** A task the scheduler may place: ready, open, with a selector, unbound, not exhausted. */
+    /** A ready runner task that waits for a workspace but has nothing for a runner to execute. */
+    private boolean lacksCommand(Resource task) {
+        return "true".equals(task.labels().get(READY_LABEL))
+                && SchedulerRules.isWaiting(SchedulerRules.text(task.body().path("status")))
+                && SchedulerRules.text(task.body().path("workspace")) == null
+                && !SchedulerRules.EXHAUSTED.equals(task.labels().get(SchedulerRules.SCHEDULE_LABEL))
+                && isRunnerTask(task)
+                && !SchedulerRules.hasShellCommand(task);
+    }
+
+    /** Labels the task pending for want of a command; patches and warns only when the labels change. */
+    private void markNoShellCommand(Resource task) {
+        String reason = Reason.NO_SHELL_COMMAND.wire();
+        if (reason.equals(task.labels().get(SchedulerRules.REASON_LABEL))
+                && "pending".equals(task.labels().get(SchedulerRules.PENDING_LABEL))) {
+            return;
+        }
+        if (setLabels(task, Map.of(SchedulerRules.PENDING_LABEL, "pending", SchedulerRules.REASON_LABEL, reason))) {
+            LOG.warn("task {} of plan {} has no shellCommand: it is not scheduled", task.id(), task.plan());
+        }
+    }
+
+    /**
+     * Removes the {@code no-shell-command} labels of a task that has got its command since, when this cycle does not look
+     * for a workspace for it (backoff, exhausted) and so would not replace the reason.
+     */
+    private void clearNoShellCommandReason(Resource task) {
+        if (!Reason.NO_SHELL_COMMAND.wire().equals(task.labels().get(SchedulerRules.REASON_LABEL))) {
+            return;
+        }
+        ObjectNode patch = JSON.createObjectNode();
+        patch.set("labels", clearedSchedulingLabels(task));
+        try {
+            api.patch(ResourceKey.of(task), patch, null);
+        } catch (ApiException e) {
+            LOG.warn("clearing scheduling labels on task {} failed: {}", task.id(), e.getMessage());
+        }
+    }
+
+    /** A task the scheduler may place: ready, open, with a command and a selector, unbound, not exhausted. */
     private boolean isCandidate(Resource task) {
         if (!"true".equals(task.labels().get(READY_LABEL))) {
             return false;
@@ -231,8 +282,48 @@ public final class SchedulerOperator implements AutoCloseable {
         if (SchedulerRules.EXHAUSTED.equals(task.labels().get(SchedulerRules.SCHEDULE_LABEL))) {
             return false;
         }
+        // without a command a runner leaves the task bound for ever, and it holds the workspace
+        if (!SchedulerRules.hasShellCommand(task)) {
+            return false;
+        }
+        return isRunnerTask(task);
+    }
+
+    /** A task with a non-empty {@code workspaceSelector}: one this operator binds. */
+    private static boolean isRunnerTask(Resource task) {
         return task.body().path("workspaceSelector").isObject()
                 && !task.body().path("workspaceSelector").isEmpty();
+    }
+
+    /**
+     * Clears {@code workspace} on the bound runner tasks that wait to start and have no command: a runner leaves them alone,
+     * so they would hold their workspace for ever. A binding of a task without a selector is not this operator's and stays.
+     *
+     * @return the tasks released
+     */
+    private Set<Ref> releaseUnrunnableBindings(List<Resource> tasks) {
+        Set<Ref> released = new HashSet<>();
+        for (Resource task : tasks) {
+            String workspace = SchedulerRules.text(task.body().path("workspace"));
+            if (workspace == null
+                    || !SchedulerRules.isWaiting(SchedulerRules.text(task.body().path("status")))
+                    || !isRunnerTask(task)
+                    || SchedulerRules.hasShellCommand(task)) {
+                continue;
+            }
+            ObjectNode patch = JSON.createObjectNode();
+            patch.putNull("workspace");
+            try {
+                api.patch(ResourceKey.of(task), patch, task.version());
+                released.add(Ref.of(task, task.id()));
+                LOG.info("task {} has no shellCommand: released workspace {}", task.id(), workspace);
+            } catch (VersionConflictException conflict) {
+                LOG.debug("task {} changed during the scheduling cycle; retrying next cycle", task.id());
+            } catch (ApiException e) {
+                LOG.warn("releasing workspace {} from task {} failed: {}", workspace, task.id(), e.getMessage());
+            }
+        }
+        return released;
     }
 
     /**

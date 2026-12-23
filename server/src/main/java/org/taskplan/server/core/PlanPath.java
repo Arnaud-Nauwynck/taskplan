@@ -34,6 +34,15 @@ public final class PlanPath {
     public static boolean isAncestorOrSelf(String ancestor, String plan) {
         ResourceNames.checkPlan(ancestor);
         ResourceNames.checkPlan(plan);
+        return isWithin(plan, ancestor);
+    }
+
+    /**
+     * True when {@code plan} is {@code ancestor} itself or one of its sub-plans: the one rule for plan subtrees, and so for
+     * visibility (an object is visible from its plan and every sub-plan). For names already validated; see
+     * {@link #isAncestorOrSelf} for input that is not.
+     */
+    public static boolean isWithin(String plan, String ancestor) {
         return plan.equals(ancestor) || plan.startsWith(ancestor + ".");
     }
 }

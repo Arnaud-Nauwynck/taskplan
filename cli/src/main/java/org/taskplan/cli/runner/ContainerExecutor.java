@@ -135,8 +135,8 @@ public final class ContainerExecutor {
             Duration timeout,
             OutputStream sink) {
         List<String> argv = argv(engine, containerName(context.run()), command, readOnly, options, dir, context);
-        ShellExecutor.Execution execution = shell.start(
-                argv, dir, env -> ShellExecutor.environment(env, context), new byte[0], timeout, sink, null);
+        ShellExecutor.Execution execution =
+                shell.start(argv, dir, env -> RunEnvironment.apply(env, context), new byte[0], timeout, sink, null);
         return new Execution(execution, engine, containerName(context.run()));
     }
 
@@ -183,11 +183,7 @@ public final class ContainerExecutor {
         argv.add("-w");
         argv.add(WORKDIR);
         // Passed by name: the engine reads the values from the environment it is started with.
-        List<String> names = new ArrayList<>(List.of("TASKPLAN_TASK", "TASKPLAN_PLAN", "TASKPLAN_URL", "TASKPLAN_RUN"));
-        if (context.token() != null) {
-            names.add("TASKPLAN_TOKEN");
-        }
-        for (String variable : names) {
+        for (String variable : RunEnvironment.variables(context).keySet()) {
             argv.add("-e");
             argv.add(variable);
         }

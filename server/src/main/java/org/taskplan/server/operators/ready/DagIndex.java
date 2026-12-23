@@ -124,9 +124,12 @@ public final class DagIndex {
         }
     }
 
-    /** The lease of the task with this id, expired or not, when present. */
-    public synchronized Optional<Resource> lease(String taskId) {
-        return Optional.ofNullable(leases.get(taskId));
+    /**
+     * The live lease of the task with this id: present and not expired at {@code now}. The index keeps expired leases
+     * until the reaper deletes them.
+     */
+    public synchronized Optional<Resource> liveLease(String taskId, Instant now) {
+        return Optional.ofNullable(leases.get(taskId)).filter(lease -> !lease.isExpired(now));
     }
 
     /** A snapshot of every task in the index. */

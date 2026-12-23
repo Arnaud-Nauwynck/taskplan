@@ -30,6 +30,7 @@ public record ApiKey(
         String prefix,
         String secretHash,
         Instant lastUsedTime,
+        List<String> roles,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {
 
     public ApiKey {

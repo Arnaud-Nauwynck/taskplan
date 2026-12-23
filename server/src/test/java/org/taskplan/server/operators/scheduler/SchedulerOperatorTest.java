@@ -176,6 +176,7 @@ class SchedulerOperatorTest {
     private static void task(FakeApi api, String id, int priority, Map<String, String> selector) {
         ObjectNode b = body().put("title", id)
                 .put("spec", "s")
+                .put("shellCommand", "true")
                 .put("status", "unstarted")
                 .put("priority", priority);
         ObjectNode sel = b.putObject("workspaceSelector");
@@ -186,6 +187,54 @@ class SchedulerOperatorTest {
 
     private static SchedulerOperator operator(FakeApi api) {
         return new SchedulerOperator(api, CLOCK, null, Duration.ofSeconds(5));
+    }
+
+    @Test
+    void aTaskWithoutAShellCommandIsNotBound() {
+        FakeApi api = new FakeApi();
+        workspace(api, "ws-1", "h1", Map.of("pool", "web"), "idle");
+        ObjectNode b = body().put("title", "t").put("spec", "s").put("status", "unstarted");
+        b.putObject("workspaceSelector").put("pool", "web");
+        api.put("task", "t", Map.of("ready", "true"), b);
+
+        assertThat(operator(api).runCycle()).isZero();
+        assertThat(api.get("task", "t").body().has("workspace")).isFalse();
+        assertThat(api.get("task", "t").labels())
+                .containsEntry(SchedulerRules.PENDING_LABEL, "pending")
+                .containsEntry(SchedulerRules.REASON_LABEL, Reason.NO_SHELL_COMMAND.wire());
+
+        // the labels are written once: a later cycle leaves the task untouched
+        long version = api.get("task", "t").version();
+        operator(api).runCycle();
+        assertThat(api.get("task", "t").version()).isEqualTo(version);
+
+        api.patch(ResourceKey.of(api.get("task", "t")), body().put("shellCommand", "true"), null);
+
+        assertThat(operator(api).runCycle()).isEqualTo(1);
+        assertThat(api.get("task", "t").labels())
+                .doesNotContainKeys(SchedulerRules.PENDING_LABEL, SchedulerRules.REASON_LABEL);
+    }
+
+    @Test
+    void theMissingCommandReasonIsDroppedDuringBackoffOnceTheCommandIsSet() {
+        FakeApi api = new FakeApi();
+        workspace(api, "ws-1", "h1", Map.of("pool", "web"), "idle");
+        task(api, "t", 2, Map.of("pool", "web"));
+        api.patch(ResourceKey.of(api.get("task", "t")), body().put("shellCommand", " "), null);
+        api.put(
+                "taskrun",
+                "run-1",
+                Map.of(),
+                body().put("task", "t").put("phase", "failed").put("endTime", NOW.toString()));
+        operator(api).runCycle();
+        assertThat(api.get("task", "t").labels())
+                .containsEntry(SchedulerRules.REASON_LABEL, Reason.NO_SHELL_COMMAND.wire());
+
+        api.patch(ResourceKey.of(api.get("task", "t")), body().put("shellCommand", "true"), null);
+
+        assertThat(operator(api).runCycle()).isZero();
+        assertThat(api.get("task", "t").labels())
+                .doesNotContainKeys(SchedulerRules.PENDING_LABEL, SchedulerRules.REASON_LABEL);
     }
 
     @Test
@@ -258,7 +307,7 @@ class SchedulerOperatorTest {
         // the same ids in two trees; only the pool of "beta" is a pull pool
         for (String tree : List.of("alpha", "beta")) {
             api.put(tree, "workspace", "ws-1", Map.of("pool", "web"), workspaceBody("h1", "idle"));
-            ObjectNode b = body().put("title", "t").put("spec", "s").put("status", "unstarted");
+            ObjectNode b = body().put("title", "t").put("shellCommand", "true").put("status", "unstarted");
             b.putObject("workspaceSelector").put("pool", "web");
             api.put(tree, "task", "t-" + tree, Map.of("ready", "true"), b);
         }
@@ -276,7 +325,7 @@ class SchedulerOperatorTest {
         FakeApi api = new FakeApi();
         api.put("alpha.other", "workspace", "ws-sibling", Map.of("pool", "web"), workspaceBody("h1", "idle"));
         api.put("beta", "workspace", "ws-foreign", Map.of("pool", "web"), workspaceBody("h1", "idle"));
-        ObjectNode b = body().put("title", "t").put("spec", "s").put("status", "unstarted");
+        ObjectNode b = body().put("title", "t").put("shellCommand", "true").put("status", "unstarted");
         b.putObject("workspaceSelector").put("pool", "web");
         api.put("alpha.web", "task", "t", Map.of("ready", "true"), b);
 
@@ -296,7 +345,7 @@ class SchedulerOperatorTest {
         ObjectNode sparse = workspaceBody("h1", "idle");
         sparse.putArray("sparsePaths").add("services/api");
         api.put("workspace", "ws-1", Map.of("pool", "web"), sparse);
-        ObjectNode b = body().put("title", "t").put("spec", "s").put("status", "unstarted");
+        ObjectNode b = body().put("title", "t").put("shellCommand", "true").put("status", "unstarted");
         b.putObject("workspaceSelector").put("pool", "web");
         b.putArray("paths").add("services/web/app.ts");
         api.put("task", "t", Map.of("ready", "true"), b);
@@ -304,6 +353,64 @@ class SchedulerOperatorTest {
         operator(api).runCycle();
 
         assertThat(api.get("task", "t").labels()).containsEntry("schedulingReason", Reason.PATHS_NOT_COVERED.wire());
+    }
+
+    @Test
+    void aShellCommandThatIsNotAStringIsNotBound() {
+        FakeApi api = new FakeApi();
+        workspace(api, "ws-1", "h1", Map.of("pool", "web"), "idle");
+        ObjectNode number = body().put("title", "t").put("shellCommand", 42).put("status", "unstarted");
+        ObjectNode bool = body().put("title", "t").put("shellCommand", true).put("status", "unstarted");
+        for (ObjectNode b : List.of(number, bool)) {
+            b.putObject("workspaceSelector").put("pool", "web");
+        }
+        api.put("task", "t-number", Map.of("ready", "true"), number);
+        api.put("task", "t-bool", Map.of("ready", "true"), bool);
+
+        assertThat(operator(api).runCycle()).isZero();
+        assertThat(api.get("task", "t-number").body().has("workspace")).isFalse();
+        assertThat(api.get("task", "t-bool").body().has("workspace")).isFalse();
+    }
+
+    @Test
+    void anUnstartedBoundTaskWithoutShellCommandReleasesItsWorkspace() {
+        FakeApi api = new FakeApi();
+        workspace(api, "ws-1", "h1", Map.of("pool", "web"), "idle");
+        ObjectNode stale = body().put("title", "t").put("status", "unstarted").put("workspace", "ws-1");
+        stale.putObject("workspaceSelector").put("pool", "web");
+        api.put("task", "stale", Map.of("ready", "true"), stale);
+        task(api, "next", 2, Map.of("pool", "web"));
+
+        // the released workspace is offered again in the same cycle
+        assertThat(operator(api).runCycle()).isEqualTo(1);
+        assertThat(api.get("task", "stale").body().path("workspace").isNull()).isTrue();
+        assertThat(api.get("task", "next").body().path("workspace").asString()).isEqualTo("ws-1");
+    }
+
+    @Test
+    void otherBindingsAreKept() {
+        FakeApi api = new FakeApi();
+        ObjectNode started = body().put("title", "t").put("status", "started").put("workspace", "ws-1");
+        started.putObject("workspaceSelector").put("pool", "web");
+        ObjectNode runnable = body().put("title", "t")
+                .put("status", "unstarted")
+                .put("shellCommand", "true")
+                .put("workspace", "ws-2");
+        runnable.putObject("workspaceSelector").put("pool", "web");
+        ObjectNode noSelector =
+                body().put("title", "t").put("status", "unstarted").put("workspace", "ws-3");
+        api.put("task", "started", Map.of(), started);
+        api.put("task", "runnable", Map.of(), runnable);
+        api.put("task", "no-selector", Map.of(), noSelector);
+
+        operator(api).runCycle();
+
+        assertThat(api.get("task", "started").body().path("workspace").asString())
+                .isEqualTo("ws-1");
+        assertThat(api.get("task", "runnable").body().path("workspace").asString())
+                .isEqualTo("ws-2");
+        assertThat(api.get("task", "no-selector").body().path("workspace").asString())
+                .isEqualTo("ws-3");
     }
 
     @Test
@@ -331,7 +438,7 @@ class SchedulerOperatorTest {
                         .put("status", "completed")
                         .put("workspace", "ws-b"));
         ObjectNode child = body().put("title", "c")
-                .put("spec", "s")
+                .put("shellCommand", "true")
                 .put("status", "unstarted")
                 .put("parent", "parent");
         child.putObject("workspaceSelector").put("pool", "web");
@@ -375,7 +482,7 @@ class SchedulerOperatorTest {
         FakeApi api = new FakeApi();
         workspace(api, "ws-1", "h1", Map.of("pool", "web"), "idle");
         ObjectNode b = body().put("title", "t")
-                .put("spec", "s")
+                .put("shellCommand", "true")
                 .put("status", "unstarted")
                 .put("maxAttempts", 2);
         b.putObject("workspaceSelector").put("pool", "web");

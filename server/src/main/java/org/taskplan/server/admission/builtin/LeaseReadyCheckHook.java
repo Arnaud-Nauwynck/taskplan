@@ -8,6 +8,7 @@ import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionRequest;
 import org.taskplan.server.admission.AdmissionResponse;
 import org.taskplan.server.core.ErrorCode;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
@@ -23,6 +24,11 @@ import tools.jackson.databind.JsonNode;
  * ready, is refused with 409 {@code not_ready}. The client then takes the next candidate, which closes the window where the
  * ready label is eventually consistent and a blocker reopened a moment ago.
  *
+ * <p>A lease that names a {@code workspace} must agree with the task's binding (PRD.md, Built-in type: lease): when
+ * {@code task.workspace} is set it must be that workspace; when it is not set, the workspace may not belong to a
+ * {@code push} pool, whose runners claim only tasks bound to them. A lease without a workspace (a self-driven agent) is not
+ * concerned.
+ *
  * <p>Only creates of leases with {@code resourceType: task} are checked. Renewals and releases are not: the holder check and
  * the lease id uniqueness guard them. Validating: it never changes the object.
  */
@@ -36,6 +42,10 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
 
     /** The {@code resourceType} of the leases this hook checks: the claims of tasks. */
     static final String TASK_TYPE = "task";
+
+    private static final String WORKSPACE_TYPE = "workspace";
+    private static final String POOL_TYPE = "workspace-pool";
+    private static final String POOL_LABEL = "pool";
 
     private final DagIndex index;
     private final ResourceStore store;
@@ -71,6 +81,11 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
             return AdmissionResponse.allow();
         }
         String taskId = request.id();
+        AdmissionResponse binding =
+                checkWorkspace(request.plan(), taskId, textOf(request.object().get("workspace")));
+        if (!binding.allowed()) {
+            return binding;
+        }
         Instant now = clock.instant();
         // The index is the graph the ready computation reads. A task it does not hold yet (its informer lags the store)
         // is
@@ -103,6 +118,40 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
                             + "', or it has a live claim, an unsatisfied blocker, or a notBefore in the future");
         }
         return AdmissionResponse.allow();
+    }
+
+    private AdmissionResponse checkWorkspace(String plan, String taskId, String workspace) {
+        if (workspace == null) {
+            return AdmissionResponse.allow();
+        }
+        Optional<Resource> task = store.get(new ResourceKey(TASK_TYPE, plan, taskId));
+        if (task.isEmpty()) {
+            return AdmissionResponse.allow(); // the readiness check refuses a missing task
+        }
+        String bound = textOf(task.get().body().get("workspace"));
+        if (bound != null) {
+            return bound.equals(workspace)
+                    ? AdmissionResponse.allow()
+                    : notReady(taskId, "it is bound to workspace '" + bound + "', not '" + workspace + "'");
+        }
+        boolean push = visible(WORKSPACE_TYPE, plan, workspace)
+                .map(found -> found.labels().get(POOL_LABEL))
+                .flatMap(pool -> visible(POOL_TYPE, plan, pool))
+                .map(pool -> !"pull".equals(textOf(pool.body().get("mode"))))
+                .orElse(false);
+        return push
+                ? notReady(taskId, "it is not bound to workspace '" + workspace + "' of a push pool")
+                : AdmissionResponse.allow();
+    }
+
+    private Optional<Resource> visible(String type, String plan, String id) {
+        for (String candidate : PlanPath.ancestorsOrSelf(plan)) {
+            Optional<Resource> found = store.get(new ResourceKey(type, candidate, id));
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+        return Optional.empty();
     }
 
     private static AdmissionResponse notReady(String taskId, String detail) {

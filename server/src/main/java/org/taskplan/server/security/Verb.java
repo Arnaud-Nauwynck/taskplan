@@ -14,12 +14,14 @@ public enum Verb {
     UPDATE("update"),
     PATCH("patch"),
     DELETE("delete"),
-    /** Writing {@code preprompt} and {@code contextCommands} on tasks. */
+    /** Writing {@code preprompt}, {@code contextCommands} and {@code shellCommand} on tasks. */
     SET_PRIVILEGED_FIELDS("set-privileged-fields"),
     /** Setting {@code task.workspace} (scheduler). */
     BIND("bind"),
     /** Writing role, role-binding, service-account, api-key and admission-hook resources. */
-    MANAGE_SECURITY("manage-security");
+    MANAGE_SECURITY("manage-security"),
+    /** Sending {@code Taskplan-As}: on every type, any principal; on {@code comment} only, the agent of an own taskrun. */
+    IMPERSONATE("impersonate");
 
     /** The wildcard that matches every verb (or every type) in a rule. */
     public static final String WILDCARD = "*";

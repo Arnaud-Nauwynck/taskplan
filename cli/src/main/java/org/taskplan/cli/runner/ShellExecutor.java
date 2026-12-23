@@ -172,7 +172,7 @@ public final class ShellExecutor {
         return start(
                 List.of("bash", "-lc", command),
                 dir,
-                env -> environment(env, context),
+                env -> RunEnvironment.apply(env, context),
                 new byte[0],
                 timeout,
                 sink,
@@ -218,23 +218,6 @@ public final class ShellExecutor {
         Execution execution = new Execution(process, new Capture(sink, maxOutput), errors);
         execution.supervise(timeout);
         return execution;
-    }
-
-    /** Replaces every {@code TASKPLAN_*} variable of {@code env} by those of the run. */
-    static void environment(Map<String, String> env, RunContext context) {
-        env.keySet().removeIf(name -> name.startsWith("TASKPLAN_"));
-        env.put("TASKPLAN_TASK", context.task());
-        env.put("TASKPLAN_PLAN", context.plan());
-        env.put("TASKPLAN_URL", context.url());
-        env.put("TASKPLAN_RUN", context.run());
-        if (context.token() != null) {
-            env.put("TASKPLAN_TOKEN", context.token());
-        }
-        // The command runs in the taskrun's span: its own requests to the API join the trace of the run.
-        env.remove(TraceContext.ENV);
-        if (context.trace() != null) {
-            env.put(TraceContext.ENV, context.trace().toHeader());
-        }
     }
 
     /**

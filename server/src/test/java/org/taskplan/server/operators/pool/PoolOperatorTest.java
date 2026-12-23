@@ -331,7 +331,7 @@ class PoolOperatorTest {
         pool("p", 0, 4, 0, null, null, Map.of(), "r1");
         workspace("h1/p/slot-1", "draining", PoolOperator.templateHash(template("r1")), 0, null);
         api.put("task", "bound", Map.of(), JSON.createObjectNode().put("workspace", "h1/p/slot-1"));
-        ObjectNode pending = JSON.createObjectNode();
+        ObjectNode pending = JSON.createObjectNode().put("shellCommand", "true");
         pending.putObject("workspaceSelector").put("pool", "p");
         api.put("task", "pending", Map.of("ready", "true"), pending);
 
@@ -556,7 +556,7 @@ class PoolOperatorTest {
     }
 
     private void task(String id, String status, String pool) {
-        ObjectNode body = JSON.createObjectNode().put("status", status);
+        ObjectNode body = JSON.createObjectNode().put("status", status).put("shellCommand", "true");
         body.putObject("workspaceSelector").put("pool", pool);
         api.put("task", id, Map.of("ready", "true"), body);
     }

@@ -13,14 +13,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
-import org.taskplan.cli.cmd.GitFiles;
 import org.taskplan.cli.runner.Runner.RunRef;
 import org.taskplan.cli.runner.ShellExecutor.Outcome;
 import org.taskplan.cli.runner.ShellExecutor.Result;
@@ -29,6 +30,7 @@ import org.taskplan.cli.runner.WorkspaceUsage.Access;
 import org.taskplan.cli.runner.WorkspaceUsage.Admission;
 import org.taskplan.cli.trace.SpanExporter;
 import org.taskplan.cli.trace.TraceContext;
+import org.taskplan.cli.vcs.GitFiles;
 import org.taskplan.client.Json;
 import org.taskplan.client.api.ApiClient;
 import org.taskplan.client.api.ApiClient.ListOptions;
@@ -46,8 +48,8 @@ import tools.jackson.databind.node.ObjectNode;
  * the runner's principal, its taskrun is created {@code pending}, then the task moves to {@code started}; in this order, so
  * that a task this runner started always has a run, by which {@link Runner} and the health operator find it when the runner
  * dies); admit the workspace
- * read-write and set the taskrun {@code running}; run the task's {@code spec} with {@code bash -lc} in the slot directory,
- * under the run timeout and the run context ({@code TASKPLAN_*}). While it runs the task lease is renewed every TTL/3, and
+ * read-write and set the taskrun {@code running}; run the task's {@code shellCommand} with {@code bash -lc} in the slot
+ * directory, under the run timeout and the run context ({@code TASKPLAN_*}). While it runs the task lease is renewed every TTL/3, and
  * the run is canceled when the task is set to {@code canceled}, when its taskrun is set to {@code canceled}, or when the
  * runner stops. Then it reports: the taskrun gets its phase, {@code exitCode} and {@code endTime}; a succeeded task is
  * completed with {@code closeReason} done, the output summary (the tail of the command output) and the files changed against
@@ -56,6 +58,10 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>In a {@code pull} pool, {@link #pullOne} claims the work instead: the first ready runner task whose workspace selector matches
  * the workspace labels, left unbound, with the workspace recorded on the lease. The rest of the run is the same.
+ *
+ * <p>Only {@code shellCommand} is executed: it is a privileged field, while {@code spec} can be written by any agent
+ * (PRD.md, Privileged task fields). A task without one is left alone, with a {@code task.skipped} warning the first time this
+ * runner passes over it.
  *
  * <p>Output is uploaded as {@code log} artifacts of the taskrun while the command runs ({@link OutputChunks}), and kept in
  * {@code <root>/runs/<taskrun-id>.log} on the runner's host; the taskrun's {@code outputRef} is the first chunk.
@@ -79,7 +85,7 @@ final class TaskRuns {
     private static final String WORKSPACE_FIELD = "workspace";
     private static final String WORKSPACE_SELECTOR = "workspaceSelector";
     private static final String READY_SELECTOR = "ready=true";
-    private static final String SPEC = "spec";
+    private static final String SHELL_COMMAND = "shellCommand";
     /** Candidates tried per pull round, shuffled first (as {@code next --claim} does). */
     static final int CANDIDATES = 5;
     /** Priority ascending, then age, then id: the order the tasks are offered in. */
@@ -110,6 +116,8 @@ final class TaskRuns {
     private final BooleanSupplier stopping;
     /** Where taskrun spans go, or null when no collector is configured (the trace id is still stored on the taskrun). */
     private final SpanExporter exporter;
+    /** The tasks already warned about for having no command, by plan and id; shared by the slot threads. */
+    private final Set<String> warnedNoCommand = ConcurrentHashMap.newKeySet();
 
     /**
      * @param shell runs the commands
@@ -218,8 +226,13 @@ final class TaskRuns {
         do {
             ListPage page = api.list(token == null ? options : options.withContinue(token));
             for (Resource task : page.items()) {
-                if (runnable(task) && filter.test(task)) {
+                if (!unstarted(task) || !filter.test(task)) {
+                    continue;
+                }
+                if (hasCommand(task)) {
                     tasks.add(task);
+                } else {
+                    warnNoCommand(task);
                 }
             }
             token = page.continueToken();
@@ -228,12 +241,29 @@ final class TaskRuns {
         return tasks;
     }
 
-    /** Unstarted (a task without a status is unstarted: the ready computation reads it so) and with a command to run. */
-    private static boolean runnable(Resource task) {
+    /** Warns, the first time only, that a task offered to this runner is skipped because it has nothing to run. */
+    private void warnNoCommand(Resource task) {
+        if (warnedNoCommand.add(task.plan() + "/" + task.id())) {
+            log.warn(
+                    "task.skipped",
+                    "task",
+                    task.id(),
+                    "plan",
+                    task.plan(),
+                    "message",
+                    "no shellCommand: the shell executor never runs spec");
+        }
+    }
+
+    /** A task without a status is unstarted: the ready computation reads it so. */
+    private static boolean unstarted(Resource task) {
         String status = text(task, STATUS);
-        boolean unstarted = status == null || UNSTARTED.equals(status);
-        String spec = text(task, SPEC);
-        return unstarted && spec != null && !spec.isBlank();
+        return status == null || UNSTARTED.equals(status);
+    }
+
+    private static boolean hasCommand(Resource task) {
+        String command = text(task, SHELL_COMMAND);
+        return command != null && !command.isBlank();
     }
 
     private static boolean isUnbound(Resource task) {
@@ -258,8 +288,8 @@ final class TaskRuns {
         return workspace.labels() == null ? Map.of() : workspace.labels();
     }
 
-    /** A claimed task: its {@code pending} taskrun and the trace of that run. */
-    private record Claim(Resource run, TraceContext trace) {}
+    /** A claimed task: the command to run, its {@code pending} taskrun and the trace of that run. */
+    private record Claim(String command, Resource run, TraceContext trace) {}
 
     /**
      * Takes the task: its lease, with the workspace recorded on it, then its {@code pending} taskrun, then its status
@@ -298,7 +328,13 @@ final class TaskRuns {
                 log.info("task.claim.refused", "task", task.id(), "workspace", workspace, "boundTo", bound);
                 return null;
             }
-            claim = createTaskrun(task, workspace);
+            // The command may have been cleared since the list.
+            if (!hasCommand(current)) {
+                releaseLease(task.plan(), task.id());
+                log.info("task.claim.refused", "task", task.id(), "workspace", workspace, "message", "no shellCommand");
+                return null;
+            }
+            claim = createTaskrun(current, workspace);
             ObjectNode patch = Json.mapper().createObjectNode();
             patch.put(STATUS, STARTED);
             api.patch(task.plan(), Runner.TASK, task.id(), patch, current.version());
@@ -324,14 +360,15 @@ final class TaskRuns {
         body.put("task", task.id());
         body.put(WORKSPACE_FIELD, workspace);
         body.put("executor", SHELL);
-        body.put("command", text(task, SPEC));
+        String command = text(task, SHELL_COMMAND);
+        body.put("command", command);
         body.put("access", "readWrite");
         body.put(PHASE, "pending");
         // One trace per taskrun: its id is stored on the taskrun and handed to the executors as TRACEPARENT.
         TraceContext trace = TraceContext.newRoot(exporter != null);
         body.put("traceId", trace.traceId());
         body.putArray("finalizers").add(CleanupFinalizer.NAME);
-        return new Claim(api.create(config.plan(), Runner.TASKRUN, body), trace);
+        return new Claim(command, api.create(config.plan(), Runner.TASKRUN, body), trace);
     }
 
     /** Ends a taskrun that never ran; a failure is logged, so that the rest of the claim is still undone. */
@@ -359,7 +396,7 @@ final class TaskRuns {
                 return;
             }
             recordRun.accept(workspace, new RunRef(config.plan(), runId, task.id()));
-            execute(task, run, workspace, dir, pool, claim.trace());
+            execute(task, claim, workspace, dir, pool);
         } catch (ApiException e) {
             log.error(
                     "task.run.failed",
@@ -378,8 +415,10 @@ final class TaskRuns {
     }
 
     /** Runs the command of a taskrun that is admitted, then reports and releases everything it holds. */
-    private void execute(Resource task, Resource run, String workspace, Path dir, JsonNode pool, TraceContext trace)
+    private void execute(Resource task, Claim claim, String workspace, Path dir, JsonNode pool)
             throws InterruptedException {
+        Resource run = claim.run();
+        TraceContext trace = claim.trace();
         String taskPlan = task.plan();
         String taskId = task.id();
         String runId = run.id();
@@ -408,7 +447,7 @@ final class TaskRuns {
                     artifactId -> setOutputRef(config.plan(), runId, artifactId),
                     Files.newOutputStream(output))) {
                 supervision = supervise(
-                        shell.start(text(task, SPEC), dir, context, timeout, sink),
+                        shell.start(claim.command(), dir, context, timeout, sink),
                         taskPlan,
                         taskId,
                         runId,

@@ -23,6 +23,7 @@ record TaskDraft(
         List<String> labels,
         String preprompt,
         List<String> contextCommands,
+        String shellCommand,
         String status,
         String size,
         String estimate) {
@@ -65,6 +66,9 @@ record TaskDraft(
         if (contextCommands != null && !contextCommands.isEmpty()) {
             var array = body.putArray("contextCommands");
             contextCommands.forEach(array::add);
+        }
+        if (shellCommand != null) {
+            body.put("shellCommand", shellCommand);
         }
         if (status != null) {
             body.put("status", status);

@@ -11,6 +11,7 @@ import java.util.concurrent.Callable;
 import org.taskplan.cli.TaskplanCommand;
 import org.taskplan.cli.client.ApiResult;
 import org.taskplan.cli.client.ExitCodes;
+import org.taskplan.cli.importer.Jsonl;
 import org.taskplan.client.Json;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;

@@ -36,6 +36,15 @@ public interface AdmissionHook {
         return false;
     }
 
+    /**
+     * True when the decision depends on other resources in a way a concurrent write can invalidate. A validating hook
+     * that returns true is run again inside the store's write serialization, just before the commit, so it must be
+     * in-process, quick, and read the store rather than a cache.
+     */
+    default boolean atCommit() {
+        return false;
+    }
+
     /** Decides one request. Never null. */
     AdmissionResponse review(AdmissionRequest request);
 }

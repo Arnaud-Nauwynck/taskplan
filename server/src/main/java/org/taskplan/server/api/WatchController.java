@@ -126,11 +126,11 @@ public class WatchController {
             @RequestHeader(name = LAST_EVENT_ID, required = false) String lastEventId,
             @RequestHeader(name = HttpHeaders.ACCEPT, defaultValue = MediaType.ALL_VALUE) String accept,
             HttpServletResponse response) {
-        boolean inherit = ResourceController.inheritFor(inheritParam, subtree);
-        TypeDefinition definition = ResourceController.definitionFor(types, plan, type);
+        boolean inherit = QueryRules.inheritFor(inheritParam, subtree);
+        TypeDefinition definition = QueryRules.definitionFor(types, plan, type);
         authorizer.check(type, Verb.WATCH);
         Selectors.FieldSelector fields = Selectors.FieldSelector.parse(fieldSelector);
-        ResourceController.checkDeclared(definition, fields, List.of());
+        QueryRules.checkDeclared(definition, fields, List.of());
         plans.requireExists(plan);
         WatchFilter filter = new WatchFilter(
                 type,

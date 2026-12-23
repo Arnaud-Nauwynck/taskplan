@@ -12,7 +12,8 @@ import org.taskplan.server.operators.ready.DagIndex.TaskNode;
  *
  * <ul>
  *   <li>its status is open: {@code backlog}, {@code unstarted} or {@code started}, where an absent status counts as
- *       {@code unstarted}. A started task is ready again once its lease is gone or expired (PRD.md, Claim semantics);
+ *       {@code unstarted}. A started task is ready again once its lease is gone or expired (PRD.md, Claim semantics),
+ *       unless it carries the {@code review} label: it then waits for its reviewer (PRD.md, D8);
  *   <li>it has no live lease: a lease with its id that is not expired;
  *   <li>every {@code blockedBy} predecessor is satisfied. A predecessor is satisfied when it is {@code completed}, or
  *       {@code canceled} with {@code closeReason: duplicate} (UC8: a duplicate closed out of the DAG unblocks its
@@ -29,6 +30,9 @@ public final class ReadyRules {
 
     /** The label set to {@code "true"} on a task blocked by a canceled predecessor that does not satisfy the blocker rule. */
     public static final String BLOCKED_BY_CANCELED_LABEL = "blockedByCanceled";
+
+    /** The human review label (PRD.md, D8). */
+    private static final String REVIEW_LABEL = "review";
 
     private static final Set<String> OPEN = Set.of("backlog", "unstarted", "started");
 
@@ -67,15 +71,17 @@ public final class ReadyRules {
                 blockedByCanceled = true;
             }
         }
-        boolean leased =
-                index.lease(node.id()).map(lease -> !lease.isExpired(now)).orElse(false);
+        boolean leased = index.liveLease(node.id(), now).isPresent();
         Duration wakeAfter = Duration.ZERO;
         if (node.notBefore() != null && now.isBefore(node.notBefore())) {
             wakeAfter = Duration.between(now, node.notBefore());
         }
         // a task with a DAG error (dangling reference or cycle, see the DAG validator) is never ready
         boolean dagBroken = node.resource().labels().containsKey(DagValidation.LABEL);
-        boolean ready = satisfied && !leased && wakeAfter.isZero() && !dagBroken;
+        // D8: a started task under review is finished work, not abandoned work
+        boolean inReview =
+                "started".equals(node.status()) && node.resource().labels().containsKey(REVIEW_LABEL);
+        boolean ready = satisfied && !leased && wakeAfter.isZero() && !dagBroken && !inReview;
         return new Decision(ready, blockedByCanceled, wakeAfter);
     }
 }

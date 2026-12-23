@@ -1,46 +1,31 @@
 package org.taskplan.server.store.file;
 
-import static java.nio.file.StandardOpenOption.APPEND;
 import static java.nio.file.StandardOpenOption.CREATE;
-import static java.nio.file.StandardOpenOption.READ;
-import static java.nio.file.StandardOpenOption.TRUNCATE_EXISTING;
 import static java.nio.file.StandardOpenOption.WRITE;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.FileTime;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.taskplan.server.core.ApiExceptions.GoneException;
@@ -53,20 +38,19 @@ import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.Mutation;
 import org.taskplan.server.core.Resource;
-import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.TypeDefinition;
 import org.taskplan.server.store.StoreSupport;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
  * File backend (PRD-technical.md, "Alternative: file-based store"): the current state lives in memory and every write is
  * appended to a JSON Lines event log before it is acknowledged. Periodic snapshots bound the replay time and let old log
  * segments be dropped.
+ *
+ * <p>This class holds the state and the order of operations. The parts are {@link EventLog} (segment files),
+ * {@link LogRecord} (their lines), {@link SnapshotFiles}, {@link LogRetention}, {@link GroupCommitSyncer} (fsync,
+ * pending writes, failure) and {@link WatchHistory} (events and listeners).
  *
  * <p>Layout under {@code dataDir}:
  * <ul>
@@ -82,10 +66,23 @@ import tools.jackson.databind.node.ObjectNode;
  *       and renamed, so a snapshot file is either complete or absent. Only the two newest snapshots are kept.
  * </ul>
  *
+ * <p>Lock discipline. There are three monitors, always taken in this order when nested:
+ * <ol>
+ *   <li>{@code snapshotLock}: one snapshot and pruning at a time;
+ *   <li>{@code publishLock}: the watch listeners and the publication of events, so that a new watch gets its replay and
+ *       then every later event, without gap or duplicate;
+ *   <li>{@code lock}: everything else (state, index, audit, event history, log files, sync queue, failure).
+ * </ol>
+ * Never take {@code publishLock} while holding {@code lock}, and never wait for durability while holding {@code lock}:
+ * the syncer needs both. A snapshot waits for its barrier holding {@code snapshotLock} only.
+ *
  * <p>Durability: a write returns only after its line is fsynced. A single syncer thread forces the log once for all
  * lines written since its last pass (group commit). Events are published to watchers only after they are durable, so
- * a watcher never sees a write that a crash could undo. Reads serve the in-memory state, which can already contain
- * writes that are still waiting for their fsync; those writes are not acknowledged yet.
+ * a watcher never sees a write that a crash could undo. The in-memory state can already contain writes that are still
+ * waiting for their fsync, so a read whose answer involves such a write (the resource itself for a lookup by key, any
+ * resource of the type for a list) returns only once the write is durable, and fails when the fsync fails. Reads made
+ * inside a commit guard or a watch listener do not wait: a guard must see every accepted write to keep its check atomic,
+ * and waiting there would deadlock the syncer.
  *
  * <p>Snapshots: a snapshot captures the state under the lock, then waits for the log to be durable up to that point
  * (a barrier), then serializes and writes the file without holding the lock, so writers are only paused for the copy of
@@ -116,14 +113,8 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
 
     static final String LOCK_FILE = "LOCK";
     static final String LOG_DIR = "log";
-    static final int SNAPSHOT_FORMAT = 1;
     /** Snapshots kept on disk; the older one is the fallback and the coverage bound for log deletion. */
     static final int SNAPSHOTS_KEPT = 2;
-
-    private static final Pattern SEGMENT_NAME = Pattern.compile("\\d{8}\\.jsonl");
-    private static final Pattern SNAPSHOT_NAME = Pattern.compile("snapshot-(\\d{12})\\.json");
-    private static final Pattern SNAPSHOT_TEMP_NAME = Pattern.compile("snapshot-\\d{12}\\.json\\.tmp");
-    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     /**
      * Tuning of the file backend.
@@ -171,7 +162,6 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
     private final Clock clock;
     private final Options options;
     private final Path dataDir;
-    private final Path logDir;
     private final Path auditDir;
 
     private final Object lock = new Object();
@@ -183,12 +173,12 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
     /** The audit log, in revision order, mirrored from the audit files. Guarded by {@code lock}. */
     private final List<AuditRecord> audit = new ArrayList<>();
 
-    private final List<Event> log = new ArrayList<>();
     private final Map<String, Long> dayCounters = new HashMap<>();
-    private final List<Listener> listeners = new ArrayList<>();
-    private final ArrayDeque<Ticket> queue = new ArrayDeque<>();
-    /** Revision at the end of each closed segment (the current one once rotated): an upper bound of its events. */
-    private final TreeMap<Integer, Long> segmentRevisions = new TreeMap<>(); // guarded by lock
+    private final EventLog eventLog;
+    private final SnapshotFiles snapshots;
+    private final LogRetention retention;
+    private final WatchHistory history = new WatchHistory();
+    private final GroupCommitSyncer syncer = new GroupCommitSyncer(lock, publishLock, history::publish);
 
     private final ExecutorService snapshotExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "taskplan-snapshot");
@@ -198,83 +188,13 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
 
     private FileChannel lockChannel;
     private FileLock fileLock;
-    private FileChannel segment;
-    private int segmentNumber;
-    private long segmentSize;
     private long revision; // guarded by lock
-    private long compactedRevision; // guarded by lock
-    private long durableRevision; // guarded by publishLock
-    private long lastSnapshotRevision; // guarded by lock
     private long appendsSinceSnapshot; // guarded by lock
     private boolean snapshotScheduled; // guarded by lock
-    private IOException failure; // guarded by lock
+    private boolean guarding; // guarded by lock: a commit guard is running
     private boolean closed; // guarded by lock
     private long baseRevision; // set during recovery only: state at or below it came from the snapshot
     private long replayedRecords; // set during recovery only
-    private final Thread syncer;
-
-    /** A registered watch listener. */
-    private static final class Listener {
-        final Consumer<Event> consumer;
-
-        Listener(Consumer<Event> consumer) {
-            this.consumer = consumer;
-        }
-    }
-
-    /** A written but not yet durable record; its caller waits on {@code durable}. */
-    private static final class Ticket {
-        final long revision;
-        final List<Event> events;
-        final FileChannel channel;
-        final CompletableFuture<Void> durable = new CompletableFuture<>();
-
-        Ticket(long revision, List<Event> events, FileChannel channel) {
-            this.revision = revision;
-            this.events = events;
-            this.channel = channel;
-        }
-
-        void await() {
-            try {
-                durable.join();
-            } catch (CompletionException e) {
-                if (e.getCause() instanceof RuntimeException re) {
-                    throw re;
-                }
-                throw e;
-            }
-        }
-    }
-
-    /** One replayed record. */
-    private sealed interface LogRecord permits Batch, Counter, Compact {}
-
-    private record Batch(List<Event> events) implements LogRecord {}
-
-    private record Counter(String day, long n) implements LogRecord {}
-
-    private record Compact(long upTo) implements LogRecord {}
-
-    /** A snapshot file found on disk, by the revision in its name. */
-    private record SnapshotFile(long revision, Path path) {}
-
-    /** A loaded, validated snapshot. */
-    private record Snapshot(
-            long revision,
-            int segment,
-            long compactedRevision,
-            Map<String, Long> dayCounters,
-            Map<ResourceKey, Resource> objects) {}
-
-    /** The state copied under the lock for one snapshot. */
-    private record Capture(
-            long revision,
-            int segment,
-            long compactedRevision,
-            long appends,
-            List<Resource> objects,
-            Map<String, Long> dayCounters) {}
 
     /**
      * Opens the store in {@code dataDir} with log only (no snapshots), creating it when absent, and replays the log.
@@ -297,15 +217,17 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
         this.clock = clock;
         this.options = options;
         this.dataDir = dataDir;
-        this.logDir = dataDir.resolve(LOG_DIR);
         this.auditDir = dataDir.resolve(AuditFiles.AUDIT_DIR);
+        Path logDir = dataDir.resolve(LOG_DIR);
+        this.eventLog = new EventLog(logDir, options.segmentBytes());
+        this.snapshots = new SnapshotFiles(dataDir);
+        this.retention = new LogRetention(options.retainRevisions(), options.retainTime(), clock);
         try {
             Files.createDirectories(logDir);
             refuseNetworkFileSystem(dataDir);
             acquireLock(dataDir);
-            recover();
+            recover(logDir);
             audit.addAll(AuditFiles.readAll(auditDir));
-            durableRevision = revision;
         } catch (IOException e) {
             release();
             throw new UncheckedIOException("cannot open file store in " + dataDir, e);
@@ -313,52 +235,77 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
             release();
             throw e;
         }
-        syncer = new Thread(this::syncLoop, "taskplan-log-sync");
-        syncer.setDaemon(true);
-        syncer.start();
+        syncer.start(revision);
     }
+
+    // ---- reads ------------------------------------------------------------------------------------------------------
 
     @Override
     public Optional<Resource> get(ResourceKey key) {
+        GroupCommitSyncer.Ticket pending;
+        Optional<Resource> found;
         synchronized (lock) {
-            return Optional.ofNullable(StoreSupport.live(objects, key, clock.instant()));
+            found = Optional.ofNullable(StoreSupport.live(objects, key, clock.instant()));
+            pending = syncer.pending(key);
         }
+        awaitDurable(pending);
+        return found;
     }
 
     @Override
     public List<Resource> expired() {
+        GroupCommitSyncer.Ticket pending;
+        List<Resource> found;
         synchronized (lock) {
-            return StoreSupport.expired(objects, clock.instant());
+            found = StoreSupport.expired(objects, clock.instant());
+            pending = syncer.latestPending();
         }
+        awaitDurable(pending);
+        return found;
     }
 
     @Override
     public Optional<Resource> expiredUnder(ResourceKey key) {
+        GroupCommitSyncer.Ticket pending;
+        Optional<Resource> found;
         synchronized (lock) {
-            return Optional.ofNullable(StoreSupport.expiredAt(objects, key, clock.instant()));
+            found = Optional.ofNullable(StoreSupport.expiredAt(objects, key, clock.instant()));
+            pending = syncer.pending(key);
         }
+        awaitDurable(pending);
+        return found;
     }
 
     @Override
     public ListResult list(ListQuery query) {
+        GroupCommitSyncer.Ticket pending;
+        ListResult result;
         synchronized (lock) {
-            return StoreSupport.page(objects, query, clock.instant(), revision, index.candidates(query));
+            pending = syncer.pending(query.type());
+            // with nothing pending, no event of this type is newer than the durable revision
+            long at = mustNotWait() ? revision : pending == null ? syncer.durableRevision() : pending.revision();
+            result = StoreSupport.page(objects, query, clock.instant(), at, index.candidates(query));
         }
+        awaitDurable(pending);
+        return result;
     }
 
     @Override
     public List<Resource> withId(String type, String id) {
+        GroupCommitSyncer.Ticket pending;
+        List<Resource> found = new ArrayList<>();
         synchronized (lock) {
             Instant now = clock.instant();
-            List<Resource> found = new ArrayList<>();
             for (ResourceKey key : index.withId(type, id)) {
                 Resource live = StoreSupport.live(objects, key, now);
                 if (live != null) {
                     found.add(live);
                 }
             }
-            return found;
+            pending = syncer.pending(type);
         }
+        awaitDurable(pending);
+        return found;
     }
 
     @Override
@@ -380,47 +327,119 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
      * The field must be declared in the type's {@code references}; an undeclared field has no index and yields none.
      */
     public List<Resource> referrers(String type, String field, String targetId) {
+        GroupCommitSyncer.Ticket pending;
+        List<Resource> found = new ArrayList<>();
         synchronized (lock) {
             Instant now = clock.instant();
-            List<Resource> found = new ArrayList<>();
             for (ResourceKey key : index.referrers(type, field, targetId)) {
                 Resource resource = StoreSupport.live(objects, key, now);
                 if (resource != null) {
                     found.add(resource);
                 }
             }
-            found.sort((a, b) -> StoreSupport.ORDER.compare(ResourceKey.of(a), ResourceKey.of(b)));
-            return found;
+            pending = syncer.pending(type);
+        }
+        awaitDurable(pending);
+        found.sort((a, b) -> StoreSupport.ORDER.compare(ResourceKey.of(a), ResourceKey.of(b)));
+        return found;
+    }
+
+    @Override
+    public long currentRevision() {
+        synchronized (lock) {
+            return mustNotWait() ? revision : syncer.durableRevision();
+        }
+    }
+
+    /** Records of writes that are not durable yet are left out. */
+    @Override
+    public AuditPage audit(AuditQuery query) {
+        synchronized (lock) {
+            int end = audit.size();
+            while (end > 0 && !mustNotWait() && audit.get(end - 1).revision() > syncer.durableRevision()) {
+                end--;
+            }
+            return StoreSupport.audit(audit.subList(0, end), query);
         }
     }
 
     @Override
+    public Subscription watch(long fromRevision, Consumer<Event> listener) {
+        WatchHistory.Listener registered = new WatchHistory.Listener(listener);
+        synchronized (publishLock) {
+            List<Event> replay;
+            synchronized (lock) {
+                if (fromRevision < history.compactedRevision()) {
+                    throw new GoneException("revision " + fromRevision + " is compacted; oldest retained is "
+                            + history.compactedRevision());
+                }
+                replay = history.between(fromRevision, syncer.durableRevision());
+            }
+            for (Event event : replay) {
+                listener.accept(event);
+            }
+            history.register(registered);
+        }
+        return () -> {
+            synchronized (publishLock) {
+                history.remove(registered);
+            }
+        };
+    }
+
+    /**
+     * True on a thread that reads the latest state at once: inside a commit guard, which must see every accepted write,
+     * or inside a watch listener, where waiting would block the syncer that has to publish.
+     */
+    private boolean mustNotWait() {
+        // guarding is only true while the thread that holds the lock runs a guard
+        return Thread.holdsLock(lock) && guarding || Thread.holdsLock(publishLock);
+    }
+
+    /** Waits for a pending write that a read saw; throws when its fsync failed. A null ticket is already durable. */
+    private void awaitDurable(GroupCommitSyncer.Ticket pending) {
+        if (pending != null && !mustNotWait()) {
+            pending.await();
+        }
+    }
+
+    // ---- writes -----------------------------------------------------------------------------------------------------
+
+    /** Replaces the probe that runs before each fsync; for tests. */
+    void syncProbe(GroupCommitSyncer.SyncProbe probe) {
+        syncer.probe(probe);
+    }
+
+    @Override
     public List<Resource> commit(List<Mutation> mutations) {
-        Ticket ticket;
+        return commit(mutations, () -> {});
+    }
+
+    @Override
+    public List<Resource> commit(List<Mutation> mutations, Runnable guard) {
+        GroupCommitSyncer.Ticket ticket;
         List<Resource> results;
         synchronized (lock) {
             checkUsable();
+            guarding = true;
+            try {
+                guard.run();
+            } finally {
+                guarding = false;
+            }
             StoreSupport.Plan plan = StoreSupport.plan(objects, mutations, revision, clock.instant());
             results = plan.results();
             if (plan.events().isEmpty()) {
                 return results;
             }
-            append(batchLine(plan.events()));
+            append(new LogRecord.Batch(plan.events()));
             appendAudit(plan.audit());
             for (Map.Entry<ResourceKey, Resource> change : plan.changes().entrySet()) {
-                Resource previous = change.getValue() == null
-                        ? objects.remove(change.getKey())
-                        : objects.put(change.getKey(), change.getValue());
-                if (previous != null) {
-                    index.remove(previous);
-                }
-                if (change.getValue() != null) {
-                    index.add(change.getValue());
-                }
+                apply(change.getKey(), change.getValue());
             }
-            log.addAll(plan.events());
+            plan.events().forEach(history::add);
             revision = plan.revision();
-            ticket = enqueue(revision, plan.events());
+            ticket = enqueue(plan.events());
             scheduleSnapshotIfDue();
         }
         ticket.await();
@@ -428,199 +447,64 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
     }
 
     @Override
-    public long currentRevision() {
-        synchronized (lock) {
-            return revision;
-        }
-    }
-
-    @Override
-    public AuditPage audit(AuditQuery query) {
-        synchronized (lock) {
-            return StoreSupport.audit(audit, query);
-        }
-    }
-
-    @Override
-    public Subscription watch(long fromRevision, Consumer<Event> listener) {
-        Listener registered = new Listener(listener);
-        synchronized (publishLock) {
-            List<Event> replay;
-            synchronized (lock) {
-                if (fromRevision < compactedRevision) {
-                    throw new GoneException(
-                            "revision " + fromRevision + " is compacted; oldest retained is " + compactedRevision);
-                }
-                replay = log.stream()
-                        .filter(e -> e.version() > fromRevision && e.version() <= durableRevision)
-                        .toList();
-            }
-            for (Event event : replay) {
-                listener.accept(event);
-            }
-            listeners.add(registered);
-        }
-        return () -> {
-            synchronized (publishLock) {
-                listeners.remove(registered);
-            }
-        };
-    }
-
-    @Override
     public void compact(long upToRevision) {
-        Ticket ticket;
+        GroupCommitSyncer.Ticket ticket;
         synchronized (lock) {
             checkUsable();
             if (upToRevision > revision) {
                 throw new IllegalArgumentException("cannot compact beyond current revision " + revision);
             }
-            append(compactLine(upToRevision));
-            log.removeIf(event -> event.version() <= upToRevision);
-            compactedRevision = Math.max(compactedRevision, upToRevision);
-            ticket = enqueue(revision, List.of());
+            append(new LogRecord.Compact(upToRevision));
+            history.compact(upToRevision);
+            ticket = enqueue(List.of());
         }
         ticket.await();
     }
 
     @Override
     public String nextDayId(LocalDate day) {
-        Ticket ticket;
+        GroupCommitSyncer.Ticket ticket;
         String id;
         synchronized (lock) {
             checkUsable();
             String prefix = day.toString();
             long n = dayCounters.getOrDefault(prefix, 0L) + 1;
-            append(counterLine(prefix, n));
+            append(new LogRecord.Counter(prefix, n));
             dayCounters.put(prefix, n);
-            ticket = enqueue(revision, List.of());
+            ticket = enqueue(List.of());
             id = prefix + ":" + n;
         }
         ticket.await();
         return id;
     }
 
-    /**
-     * Writes a snapshot of the current state and then drops the log segments that the retention rules allow. Returns
-     * without writing when nothing was appended since the last snapshot. Writers are not blocked while the file is
-     * written. Snapshots are serialized: a concurrent call waits for the running one.
-     *
-     * @return the revision the newest snapshot covers after this call; a copy of the directory taken afterwards restores at
-     *     least this revision
-     * @throws UncheckedIOException when the snapshot file cannot be written; the log is unaffected
-     */
-    @Override
-    public long snapshot() {
-        synchronized (snapshotLock) {
-            Capture capture;
-            Ticket barrier;
-            synchronized (lock) {
-                checkUsable();
-                if (appendsSinceSnapshot == 0) {
-                    return revision;
-                }
-                capture = new Capture(
-                        revision,
-                        segmentNumber,
-                        compactedRevision,
-                        appendsSinceSnapshot,
-                        new ArrayList<>(objects.values()),
-                        Map.copyOf(dayCounters));
-                // every line behind the capture must be durable before the file claims to cover it
-                barrier = enqueue(revision, List.of());
-            }
-            barrier.await();
-            writeSnapshotFile(capture);
-            synchronized (lock) {
-                appendsSinceSnapshot -= capture.appends();
-                lastSnapshotRevision = capture.revision();
-            }
-            pruneLog();
-            return capture.revision();
+    /** Sets or, for a null resource, removes one object, keeping the index in step. Caller holds {@code lock}. */
+    private void apply(ResourceKey key, Resource resource) {
+        Resource previous = resource == null ? objects.remove(key) : objects.put(key, resource);
+        if (previous != null) {
+            index.remove(previous);
+        }
+        if (resource != null) {
+            index.add(resource);
         }
     }
-
-    /**
-     * Stops the background snapshots, takes a final snapshot when enabled and something was written since the last one,
-     * then stops the syncer after it has made every accepted write durable and releases the segment and the lock.
-     * Further writes fail. Calling it twice is harmless.
-     */
-    @Override
-    public void close() {
-        synchronized (lock) {
-            if (closed) {
-                return;
-            }
-        }
-        snapshotExecutor.shutdown();
-        awaitSnapshotExecutor();
-        if (options.snapshotOnClose()) {
-            try {
-                snapshot();
-            } catch (RuntimeException e) {
-                LOG.warn("snapshot on close failed; the log still holds every acknowledged write", e);
-            }
-        }
-        boolean interrupted = false;
-        synchronized (lock) {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            lock.notifyAll();
-        }
-        while (syncer.isAlive()) {
-            try {
-                syncer.join();
-            } catch (InterruptedException e) {
-                interrupted = true;
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
-        synchronized (lock) {
-            release();
-        }
-    }
-
-    private void awaitSnapshotExecutor() {
-        boolean interrupted = false;
-        while (!snapshotExecutor.isTerminated()) {
-            try {
-                snapshotExecutor.awaitTermination(1, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                interrupted = true;
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    // ---- writing ----------------------------------------------------------------------------------------------------
 
     private void checkUsable() {
         if (closed) {
             throw new IllegalStateException("file store is closed");
         }
-        if (failure != null) {
-            throw new UncheckedIOException("file store failed on an earlier write; restart the server", failure);
+        if (syncer.failure() != null) {
+            throw new UncheckedIOException(
+                    "file store failed on an earlier write; restart the server", syncer.failure());
         }
     }
 
-    /** Writes one record to the current segment, rotating first when it is full. Caller holds {@code lock}. */
-    private void append(byte[] line) {
-        if (segmentSize >= options.segmentBytes()) {
-            rotate();
-        }
+    /** Writes one record to the log. Caller holds {@code lock}. */
+    private void append(LogRecord record) {
         try {
-            ByteBuffer buffer = ByteBuffer.wrap(line);
-            while (buffer.hasRemaining()) {
-                segmentSize += segment.write(buffer);
-            }
+            eventLog.append(record.encode(), revision);
         } catch (IOException e) {
-            throw fail(e);
+            throw syncer.fail(e);
         }
         appendsSinceSnapshot++;
     }
@@ -634,36 +518,55 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
         try {
             AuditFiles.append(auditDir, records);
         } catch (IOException e) {
-            throw fail(e);
+            throw syncer.fail(e);
         }
         audit.addAll(records);
     }
 
-    /** Forces and closes the full segment, then opens the next one. Caller holds {@code lock}. */
-    private void rotate() {
-        try {
-            segment.force(true);
-            segment.close();
-            segmentRevisions.put(segmentNumber, revision);
-            openSegment(segmentNumber + 1);
-        } catch (IOException e) {
-            throw fail(e);
-        }
-    }
-
-    private UncheckedIOException fail(IOException e) {
-        if (failure == null) {
-            failure = e;
-        }
-        return new UncheckedIOException("log write failed; restart the server", e);
-    }
-
     /** Queues a durable-wait for the record just written. Caller holds {@code lock}. */
-    private Ticket enqueue(long rev, List<Event> events) {
-        Ticket ticket = new Ticket(rev, events, segment);
-        queue.add(ticket);
-        lock.notifyAll();
-        return ticket;
+    private GroupCommitSyncer.Ticket enqueue(List<Event> events) {
+        return syncer.enqueue(revision, events, eventLog.channel());
+    }
+
+    // ---- snapshots and retention ------------------------------------------------------------------------------------
+
+    /**
+     * Writes a snapshot of the current state and then drops the log segments that the retention rules allow. Returns
+     * without writing when nothing was appended since the last snapshot. Writers are not blocked while the file is
+     * written. Snapshots are serialized: a concurrent call waits for the running one.
+     *
+     * @return the revision the newest snapshot covers after this call; a copy of the directory taken afterwards restores at
+     *     least this revision
+     * @throws UncheckedIOException when the snapshot file cannot be written; the log is unaffected
+     */
+    @Override
+    public long snapshot() {
+        synchronized (snapshotLock) {
+            SnapshotFiles.Capture capture;
+            GroupCommitSyncer.Ticket barrier;
+            synchronized (lock) {
+                checkUsable();
+                if (appendsSinceSnapshot == 0) {
+                    return revision;
+                }
+                capture = new SnapshotFiles.Capture(
+                        revision,
+                        eventLog.number(),
+                        history.compactedRevision(),
+                        appendsSinceSnapshot,
+                        new ArrayList<>(objects.values()),
+                        Map.copyOf(dayCounters));
+                // every line behind the capture must be durable before the file claims to cover it
+                barrier = enqueue(List.of());
+            }
+            barrier.await();
+            snapshots.write(capture);
+            synchronized (lock) {
+                appendsSinceSnapshot -= capture.appends();
+            }
+            pruneLog();
+            return capture.revision();
+        }
     }
 
     /** Starts a background snapshot when enough records were written. Caller holds {@code lock}. */
@@ -694,207 +597,24 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
     }
 
     /**
-     * The syncer: takes every queued record, fsyncs the segments they went to once, then publishes their events in
-     * revision order and releases their callers.
-     */
-    private void syncLoop() {
-        while (true) {
-            List<Ticket> batch;
-            IOException error;
-            synchronized (lock) {
-                while (queue.isEmpty() && !closed) {
-                    waitQuietly();
-                }
-                if (queue.isEmpty()) {
-                    return;
-                }
-                batch = List.copyOf(queue);
-                queue.clear();
-                error = failure;
-            }
-            if (error == null) {
-                error = forceAll(batch);
-            }
-            if (error != null) {
-                synchronized (lock) {
-                    if (failure == null) {
-                        failure = error;
-                    }
-                }
-                UncheckedIOException cause = new UncheckedIOException("log write failed; restart the server", error);
-                batch.forEach(t -> t.durable.completeExceptionally(cause));
-                continue;
-            }
-            synchronized (publishLock) {
-                for (Ticket ticket : batch) {
-                    for (Event event : ticket.events) {
-                        publish(event);
-                    }
-                    durableRevision = Math.max(durableRevision, ticket.revision);
-                }
-            }
-            batch.forEach(t -> t.durable.complete(null));
-        }
-    }
-
-    /**
-     * Forces each distinct segment of the batch. A segment closed by rotation was forced just before it closed, so a
-     * closed channel counts as durable.
-     */
-    private static IOException forceAll(List<Ticket> batch) {
-        for (FileChannel channel : batch.stream().map(t -> t.channel).distinct().toList()) {
-            try {
-                channel.force(false);
-            } catch (ClosedChannelException e) {
-                // rotated after the write: already forced
-            } catch (IOException e) {
-                return e;
-            }
-        }
-        return null;
-    }
-
-    /** Waits for new work or close. The caller holds {@code lock}; interrupts are ignored, close ends the loop. */
-    private void waitQuietly() {
-        try {
-            lock.wait();
-        } catch (InterruptedException ignored) {
-            // the syncer only stops through close()
-        }
-    }
-
-    private void publish(Event event) {
-        for (Listener listener : List.copyOf(listeners)) {
-            try {
-                listener.consumer.accept(event);
-            } catch (RuntimeException e) {
-                LOG.warn(
-                        "watch listener failed on {} at revision {}; it still received the event",
-                        event.key(),
-                        event.version(),
-                        e);
-            }
-        }
-    }
-
-    // ---- snapshots and retention ------------------------------------------------------------------------------------
-
-    private void writeSnapshotFile(Capture capture) {
-        Path path = snapshotPath(capture.revision());
-        Path temp = path.resolveSibling(path.getFileName() + ".tmp");
-        try {
-            try (FileChannel channel = FileChannel.open(temp, CREATE, TRUNCATE_EXISTING, WRITE)) {
-                ByteBuffer buffer = ByteBuffer.wrap(snapshotBytes(capture));
-                while (buffer.hasRemaining()) {
-                    channel.write(buffer);
-                }
-                channel.force(true);
-            }
-            Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            fsyncDirectory(dataDir);
-        } catch (IOException e) {
-            try {
-                Files.deleteIfExists(temp);
-            } catch (IOException suppressed) {
-                e.addSuppressed(suppressed);
-            }
-            throw new UncheckedIOException("cannot write snapshot " + path, e);
-        }
-    }
-
-    private static byte[] snapshotBytes(Capture capture) {
-        ObjectNode header = JSON.createObjectNode();
-        header.put("format", SNAPSHOT_FORMAT);
-        header.put("revision", capture.revision());
-        header.put("segment", capture.segment());
-        header.put("compactedRevision", capture.compactedRevision());
-        ObjectNode counters = header.putObject("dayCounters");
-        capture.dayCounters().forEach((day, n) -> counters.put(day, n.longValue()));
-        // the header is a complete object; reopen it to append the resources as one array
-        String head = JSON.writeValueAsString(header);
-        StringBuilder text = new StringBuilder(head.length() + capture.objects().size() * 128);
-        text.append(head, 0, head.length() - 1).append(",\"objects\":[");
-        boolean first = true;
-        for (Resource resource : capture.objects()) {
-            if (!first) {
-                text.append(',');
-            }
-            first = false;
-            text.append(ResourceCodec.toJson(resource));
-        }
-        text.append("]}\n");
-        return text.toString().getBytes(StandardCharsets.UTF_8);
-    }
-
-    /** Loads and validates a snapshot file; throws when it is incomplete or inconsistent with its name. */
-    private static Snapshot readSnapshot(Path path, long expectedRevision) throws IOException {
-        JsonNode root = JSON.readTree(Files.readAllBytes(path));
-        if (root == null || !root.isObject()) {
-            throw new IllegalStateException("snapshot " + path + " is not a JSON object");
-        }
-        if (root.get("format") == null || root.get("format").intValue() != SNAPSHOT_FORMAT) {
-            throw new IllegalStateException("snapshot " + path + " has an unsupported format");
-        }
-        long revision = root.get("revision").longValue();
-        if (revision != expectedRevision) {
-            throw new IllegalStateException("snapshot " + path + " holds revision " + revision + ", not its name's");
-        }
-        Map<String, Long> counters = new HashMap<>();
-        for (Map.Entry<String, JsonNode> entry : root.get("dayCounters").properties()) {
-            counters.put(entry.getKey(), entry.getValue().longValue());
-        }
-        Map<ResourceKey, Resource> state = new HashMap<>();
-        for (JsonNode item : root.get("objects")) {
-            Resource resource = ResourceCodec.fromJson(JSON.writeValueAsBytes(item));
-            if (state.put(ResourceKey.of(resource), resource) != null) {
-                throw new IllegalStateException("snapshot " + path + " holds a resource twice: " + resource.id());
-            }
-        }
-        return new Snapshot(
-                revision,
-                root.get("segment").intValue(),
-                root.get("compactedRevision").longValue(),
-                counters,
-                state);
-    }
-
-    /** Snapshot files on disk, newest first. */
-    private List<SnapshotFile> listSnapshots() {
-        try (Stream<Path> files = Files.list(dataDir)) {
-            return files.map(p -> {
-                        var matcher = SNAPSHOT_NAME.matcher(p.getFileName().toString());
-                        return matcher.matches() ? new SnapshotFile(Long.parseLong(matcher.group(1)), p) : null;
-                    })
-                    .filter(f -> f != null)
-                    .sorted(Comparator.comparingLong(SnapshotFile::revision).reversed())
-                    .toList();
-        } catch (IOException e) {
-            throw new UncheckedIOException("cannot list snapshots in " + dataDir, e);
-        }
-    }
-
-    /**
-     * Deletes the log segments that are covered by the second-newest snapshot and outside every retention window, then
-     * makes the new watch floor durable before deleting. Caller holds {@code snapshotLock}.
+     * Deletes the log segments that are covered by the second-newest snapshot and outside every retention window, after
+     * making the new watch floor durable. Caller holds {@code snapshotLock}.
      */
     private void pruneLog() {
-        List<SnapshotFile> snapshots = listSnapshots();
-        for (SnapshotFile old : snapshots.subList(Math.min(SNAPSHOTS_KEPT, snapshots.size()), snapshots.size())) {
+        List<SnapshotFiles.SnapshotFile> found = snapshots.list();
+        for (var old : found.subList(Math.min(SNAPSHOTS_KEPT, found.size()), found.size())) {
             try {
                 Files.deleteIfExists(old.path());
             } catch (IOException e) {
                 LOG.warn("cannot delete old snapshot {}", old.path(), e);
             }
         }
-        if (snapshots.size() < SNAPSHOTS_KEPT) {
+        if (found.size() < SNAPSHOTS_KEPT) {
             return;
         }
         int coverSegment;
         try {
-            coverSegment = readSnapshot(
-                            snapshots.get(SNAPSHOTS_KEPT - 1).path(),
-                            snapshots.get(SNAPSHOTS_KEPT - 1).revision())
-                    .segment();
+            coverSegment = snapshots.read(found.get(SNAPSHOTS_KEPT - 1)).segment();
         } catch (IOException | RuntimeException e) {
             LOG.warn("second-newest snapshot is unreadable; keeping every log segment", e);
             return;
@@ -906,91 +626,91 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
             if (closed) {
                 return;
             }
-            stamps = new TreeMap<>(segmentRevisions);
+            stamps = eventLog.stamps();
             now = revision;
-            current = segmentNumber;
+            current = eventLog.number();
         }
-        List<Integer> victims = new ArrayList<>();
-        long watchFloor = compactedRevision;
-        for (Map.Entry<Integer, Long> stamp : stamps.entrySet()) {
-            int number = stamp.getKey();
-            if (number >= coverSegment || number >= current || !outsideRetention(number, stamp.getValue(), now)) {
-                break; // deletable segments form a prefix: stop at the first one to keep
-            }
-            victims.add(number);
-            watchFloor = Math.max(watchFloor, stamp.getValue());
-        }
+        List<Integer> victims = retention.victims(stamps, coverSegment, current, now, eventLog::path);
         if (victims.isEmpty()) {
             return;
         }
-        Ticket durable;
+        GroupCommitSyncer.Ticket durable;
         synchronized (lock) {
             checkUsable();
-            long floor = watchFloor;
-            if (floor > compactedRevision) {
-                append(compactLine(floor));
-                compactedRevision = floor;
-                log.removeIf(event -> event.version() <= floor);
+            long floor = victims.stream().mapToLong(stamps::get).max().orElse(0);
+            if (floor > history.compactedRevision()) {
+                append(new LogRecord.Compact(floor));
+                history.compact(floor);
             }
-            durable = enqueue(revision, List.of());
+            durable = enqueue(List.of());
         }
         durable.await();
         for (int number : victims) {
-            Path path = segmentPath(number);
+            Path path = eventLog.path(number);
             if (options.archiveHook() != null) {
                 options.archiveHook().accept(path);
             }
             try {
                 Files.deleteIfExists(path);
                 synchronized (lock) {
-                    segmentRevisions.remove(number);
+                    eventLog.forget(number);
                 }
             } catch (IOException e) {
                 LOG.warn("cannot delete log segment {}; it is kept and retried after the next snapshot", path, e);
                 return;
             }
         }
-        try {
-            fsyncDirectory(logDir);
-        } catch (IOException e) {
-            LOG.debug("cannot fsync log directory {}", logDir, e);
-        }
+        eventLog.fsyncDirectory();
     }
+
+    // ---- lifecycle --------------------------------------------------------------------------------------------------
 
     /**
-     * True when the segment is outside every enabled retention criterion. A segment with no criteria enabled is never
-     * outside retention.
+     * Stops the background snapshots, takes a final snapshot when enabled and something was written since the last one,
+     * then stops the syncer after it has made every accepted write durable and releases the segment and the lock.
+     * Further writes fail. Calling it twice is harmless.
      */
-    private boolean outsideRetention(int number, long stampRevision, long currentRevision) {
-        boolean enabled = false;
-        boolean outside = true;
-        if (options.retainRevisions() > 0) {
-            enabled = true;
-            outside &= stampRevision <= currentRevision - options.retainRevisions();
-        }
-        if (options.retainTime() != null) {
-            enabled = true;
-            try {
-                FileTime modified = Files.getLastModifiedTime(segmentPath(number));
-                outside &= modified.toInstant().isBefore(clock.instant().minus(options.retainTime()));
-            } catch (IOException e) {
-                return false; // unknown age: keep it
+    @Override
+    public void close() {
+        synchronized (lock) {
+            if (closed) {
+                return;
             }
         }
-        return enabled && outside;
-    }
-
-    private Path snapshotPath(long rev) {
-        return dataDir.resolve(String.format("snapshot-%012d.json", rev));
-    }
-
-    private static void fsyncDirectory(Path dir) throws IOException {
-        try (FileChannel channel = FileChannel.open(dir, READ)) {
-            channel.force(true);
+        snapshotExecutor.shutdown();
+        awaitSnapshotExecutor();
+        if (options.snapshotOnClose()) {
+            try {
+                snapshot();
+            } catch (RuntimeException e) {
+                LOG.warn("snapshot on close failed; the log still holds every acknowledged write", e);
+            }
+        }
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+        }
+        syncer.stop();
+        synchronized (lock) {
+            release();
         }
     }
 
-    // ---- files ------------------------------------------------------------------------------------------------------
+    private void awaitSnapshotExecutor() {
+        boolean interrupted = false;
+        while (!snapshotExecutor.isTerminated()) {
+            try {
+                snapshotExecutor.awaitTermination(1, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
 
     private static void refuseNetworkFileSystem(Path dataDir) throws IOException {
         FileStore store = Files.getFileStore(dataDir);
@@ -1020,10 +740,7 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
 
     private void release() {
         try {
-            if (segment != null && segment.isOpen()) {
-                segment.force(true);
-                segment.close();
-            }
+            eventLog.close();
             if (fileLock != null && fileLock.isValid()) {
                 fileLock.release();
             }
@@ -1031,241 +748,53 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
                 lockChannel.close();
             }
         } catch (IOException e) {
-            LOG.warn("error while closing the file store in {}", logDir, e);
+            LOG.warn("error while closing the file store in {}", dataDir, e);
         }
-    }
-
-    private void openSegment(int number) throws IOException {
-        segment = FileChannel.open(segmentPath(number), CREATE, WRITE, APPEND);
-        segmentNumber = number;
-        segmentSize = segment.size();
-        try {
-            fsyncDirectory(logDir);
-        } catch (IOException e) {
-            LOG.debug("cannot fsync log directory {}", logDir, e);
-        }
-    }
-
-    private Path segmentPath(int number) {
-        return logDir.resolve(String.format("%08d.jsonl", number));
-    }
-
-    private List<Path> listSegments() throws IOException {
-        try (Stream<Path> files = Files.list(logDir)) {
-            return files.filter(p ->
-                            SEGMENT_NAME.matcher(p.getFileName().toString()).matches())
-                    .sorted(Comparator.comparing(p -> p.getFileName().toString()))
-                    .toList();
-        }
-    }
-
-    private static int segmentNumber(Path path) {
-        return Integer.parseInt(path.getFileName().toString().substring(0, 8));
     }
 
     // ---- recovery ---------------------------------------------------------------------------------------------------
 
-    private void recover() throws IOException {
-        try (Stream<Path> files = Files.list(dataDir)) {
-            for (Path p : files.filter(p -> SNAPSHOT_TEMP_NAME
-                            .matcher(p.getFileName().toString())
-                            .matches())
-                    .toList()) {
-                LOG.warn("removing unfinished snapshot {}", p);
-                Files.deleteIfExists(p);
-            }
-        }
-        Snapshot base = loadNewestValidSnapshot();
-        List<Path> segments = listSegments();
+    private void recover(Path logDir) throws IOException {
+        snapshots.deleteUnfinished();
+        SnapshotFiles.Snapshot base = snapshots.newestValid();
         if (base == null) {
-            if (!segments.isEmpty() && segmentNumber(segments.getFirst()) != 1) {
-                throw corrupt(
+            List<Path> segments = eventLog.segments();
+            if (!segments.isEmpty() && EventLog.numberOf(segments.getFirst()) != 1) {
+                throw EventLog.corrupt(
                         logDir,
-                        "log starts at segment " + segmentNumber(segments.getFirst())
+                        "log starts at segment " + EventLog.numberOf(segments.getFirst())
                                 + " but no valid snapshot covers the earlier segments",
                         null);
             }
         } else {
             revision = base.revision();
-            compactedRevision = base.compactedRevision();
-            base.objects().forEach((key, resource) -> {
-                objects.put(key, resource);
-                index.add(resource);
-            });
-            base.dayCounters().forEach(dayCounters::put);
+            history.compact(base.compactedRevision());
+            base.objects().forEach(this::apply);
+            dayCounters.putAll(base.dayCounters());
             baseRevision = base.revision();
-            lastSnapshotRevision = base.revision();
         }
-        if (segments.isEmpty()) {
-            openSegment(base == null ? 1 : base.segment());
-            return;
-        }
-        for (Path segment : segments) {
-            replaySegment(segment, segment == segments.getLast());
-            segmentRevisions.put(segmentNumber(segment), revision);
-        }
-        openSegment(segmentNumber(segments.getLast()));
+        eventLog.recover(this::replay, () -> revision, base == null ? 1 : base.segment());
         appendsSinceSnapshot = replayedRecords;
-    }
-
-    /** The newest snapshot that loads and validates; corrupt ones are skipped with a warning. */
-    private Snapshot loadNewestValidSnapshot() {
-        for (SnapshotFile file : listSnapshots()) {
-            try {
-                return readSnapshot(file.path(), file.revision());
-            } catch (IOException | RuntimeException e) {
-                LOG.warn("ignoring unreadable snapshot {}: {}", file.path(), e.getMessage());
-            }
-        }
-        return null;
-    }
-
-    private void replaySegment(Path path, boolean last) throws IOException {
-        byte[] bytes = Files.readAllBytes(path);
-        int pos = 0;
-        while (pos < bytes.length) {
-            int nl = indexOfNewline(bytes, pos);
-            if (nl < 0) {
-                if (!last) {
-                    throw corrupt(path, "unterminated line at byte " + pos, null);
-                }
-                truncateTail(path, pos, "unterminated last line");
-                return;
-            }
-            LogRecord record;
-            try {
-                record = parse(Arrays.copyOfRange(bytes, pos, nl));
-            } catch (RuntimeException e) {
-                if (last && nl + 1 == bytes.length) {
-                    truncateTail(path, pos, "unparseable last line");
-                    return;
-                }
-                throw corrupt(path, "unparseable line at byte " + pos, e);
-            }
-            apply(record);
-            pos = nl + 1;
-        }
-    }
-
-    private static int indexOfNewline(byte[] bytes, int from) {
-        for (int i = from; i < bytes.length; i++) {
-            if (bytes[i] == '\n') {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private void truncateTail(Path path, long size, String reason) throws IOException {
-        LOG.warn("truncating {} at byte {}: {}", path, size, reason);
-        try (FileChannel channel = FileChannel.open(path, WRITE)) {
-            channel.truncate(size);
-            channel.force(true);
-        }
-    }
-
-    private static IllegalStateException corrupt(Path path, String detail, Throwable cause) {
-        return new IllegalStateException("corrupt event log " + path + ": " + detail, cause);
     }
 
     /**
      * Applies one replayed record. Events at or below the snapshot revision are already in the state and only restore
      * the watch history; events at or below the compacted revision are dropped from it, as they were before the restart.
      */
-    private void apply(LogRecord record) {
+    private void replay(LogRecord record) {
         replayedRecords++;
         switch (record) {
-            case Batch batch -> {
+            case LogRecord.Batch batch -> {
                 for (Event event : batch.events()) {
                     if (event.version() > baseRevision) {
-                        Resource previous = event.type() == EventType.DELETED
-                                ? objects.remove(event.key())
-                                : objects.put(event.key(), event.object());
-                        if (previous != null) {
-                            index.remove(previous);
-                        }
-                        if (event.type() != EventType.DELETED) {
-                            index.add(event.object());
-                        }
+                        apply(event.key(), event.type() == EventType.DELETED ? null : event.object());
                     }
-                    if (event.version() > compactedRevision) {
-                        log.add(event);
-                    }
+                    history.add(event);
                     revision = Math.max(revision, event.version());
                 }
             }
-            case Counter counter -> dayCounters.merge(counter.day(), counter.n(), Math::max);
-            case Compact compact -> {
-                log.removeIf(event -> event.version() <= compact.upTo());
-                compactedRevision = Math.max(compactedRevision, compact.upTo());
-            }
+            case LogRecord.Counter counter -> dayCounters.merge(counter.day(), counter.n(), Math::max);
+            case LogRecord.Compact compact -> history.compact(compact.upTo());
         }
-    }
-
-    private static LogRecord parse(byte[] line) {
-        JsonNode root = JSON.readTree(line);
-        String kind = root.get("kind").stringValue();
-        return switch (kind) {
-            case "batch" -> {
-                List<Event> events = new ArrayList<>();
-                for (JsonNode item : root.get("events")) {
-                    EventType type = EventType.valueOf(item.get("op").stringValue());
-                    long rev = item.get("rev").longValue();
-                    Resource object = ResourceCodec.fromJson(JSON.writeValueAsBytes(item.get("object")));
-                    Map<String, String> previousLabels = null;
-                    JsonNode labels = item.get("previousLabels"); // absent in logs written before it existed
-                    if (labels != null) {
-                        previousLabels = new HashMap<>();
-                        for (Map.Entry<String, JsonNode> label : labels.properties()) {
-                            previousLabels.put(label.getKey(), label.getValue().stringValue());
-                        }
-                    }
-                    events.add(new Event(type, ResourceKey.of(object), rev, object, previousLabels));
-                }
-                yield new Batch(events);
-            }
-            case "counter" ->
-                new Counter(root.get("day").stringValue(), root.get("n").longValue());
-            case "compact" -> new Compact(root.get("upTo").longValue());
-            default -> throw new IllegalStateException("unknown record kind '" + kind + "'");
-        };
-    }
-
-    // ---- record encoding --------------------------------------------------------------------------------------------
-
-    private static byte[] batchLine(List<Event> events) {
-        ObjectNode root = JSON.createObjectNode();
-        root.put("kind", "batch");
-        ArrayNode array = root.putArray("events");
-        for (Event event : events) {
-            ObjectNode item = array.addObject();
-            item.put("op", event.type().name());
-            item.put("rev", event.version());
-            item.set("object", JSON.readTree(ResourceCodec.toJson(event.object())));
-            if (event.previousLabels() != null) {
-                ObjectNode labels = item.putObject("previousLabels");
-                event.previousLabels().forEach(labels::put);
-            }
-        }
-        return line(root);
-    }
-
-    private static byte[] counterLine(String day, long n) {
-        ObjectNode root = JSON.createObjectNode();
-        root.put("kind", "counter");
-        root.put("day", day);
-        root.put("n", n);
-        return line(root);
-    }
-
-    private static byte[] compactLine(long upTo) {
-        ObjectNode root = JSON.createObjectNode();
-        root.put("kind", "compact");
-        root.put("upTo", upTo);
-        return line(root);
-    }
-
-    private static byte[] line(JsonNode root) {
-        return (JSON.writeValueAsString(root) + "\n").getBytes(StandardCharsets.UTF_8);
     }
 }

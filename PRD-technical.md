@@ -15,11 +15,11 @@ Proposed: Java (current LTS) for the server and operators, and a native single-f
 | Component | Proposal | Alternatives | Rationale |
 | --- | --- | --- | --- |
 | API server + built-in operators | Java LTS, Spring Boot (WebFlux or virtual threads on MVC) | Quarkus, Micronaut; Go | Mature JSON/HTTP/OpenAPI tooling, Spring AI MCP server support, existing team expertise. Virtual threads make long-lived watch connections cheap without reactive code. |
-| CLI (`taskplan`) | Go, static binary | Java + GraalVM native-image; Rust | Agents call it hundreds of times: needs \~10 ms startup and zero runtime dependency. Go gives trivial cross-compilation; native-image keeps one language but slows builds. |
-| Runner (`taskplan runner`) | Same binary as the CLI (Go) | Separate JVM service | Runs on every workspace host; process supervision, git, containers are idiomatic in Go; one artifact to install. |
+| CLI (`taskplan`) | Java, picocli, GraalVM native-image | Go; Rust | Agents call it hundreds of times: needs \~10 ms startup and zero runtime dependency. native-image gives both and keeps one language; builds are slower. |
+| Runner (`taskplan runner`) | Same binary as the CLI | Separate JVM service | Runs on every workspace host; one artifact to install. |
 | Web UI | Angular, AG Grid Community, Apache ECharts, dagre | AG Grid Enterprise, Highcharts | Fixed by the PRD. Open-source licences only, because the UI ships inside a server that users install themselves. |
 
-Code generation: OpenAPI is the contract; generate the Go client for the CLI and TypeScript client for the UI from it.
+Code generation: OpenAPI is the contract; generate the Java client models (`client/`, used by the CLI and runner) and the TypeScript client for the UI from it.
 
 **Decided stack** (Dec 21, 2026)
 
@@ -28,10 +28,10 @@ Code generation: OpenAPI is the contract; generate the Go client for the CLI and
 | Server | Spring Boot (latest 4.x GA at scaffolding time), Spring MVC with virtual threads (`spring.threads.virtual.enabled=true`); no WebFlux |
 | Java | JDK 25 (current LTS); `maven.compiler.release=25` |
 | Server build | Maven 3.9+, with the Maven Wrapper (`mvnw`) committed so builds do not depend on a system Maven |
-| CLI + runner | Go, one static binary `taskplan` (`CGO_ENABLED=0`), latest stable Go (1.24 or newer); cobra for commands |
-| Identifiers | Java base package `org.taskplan` (server: `org.taskplan.server`); Go module path `taskplan/cli` (changed to the repository URL once a remote exists) |
+| CLI + runner | Java, one binary `taskplan` (`cli/` module): picocli for commands, no Spring, GraalVM native-image (`-Pnative`), portable fat jar as fallback (decided Dec 23, 2026, replacing the earlier Go choice) |
+| Identifiers | Java base package `org.taskplan` (server: `org.taskplan.server`; CLI and runner: `org.taskplan.cli`; shared client: `org.taskplan.client`) |
 
-Rejected: Quarkus and Micronaut (smaller ecosystem for Spring AI MCP, no team expertise gain), WebFlux (virtual threads give cheap long-lived watches without reactive code), Java + GraalVM native-image for the CLI (slow builds, harder cross-compilation, two build paths for one language), Rust (no team expertise).
+Rejected: Quarkus and Micronaut (smaller ecosystem for Spring AI MCP, no team expertise gain), WebFlux (virtual threads give cheap long-lived watches without reactive code), Go for the CLI and runner (a second language and toolchain, with no code shared with the server), Rust (no team expertise).
 
 ## Storage
 
@@ -43,7 +43,7 @@ Decided (Dec 21, 2026): storage sits behind a small SPI with two backends. v1 sh
 | --- | --- | --- |
 | `resource` | `type`, `plan` (ltree), `id`, `version` bigint, `created_time`, `updated_time`, `created_by`, `updated_by`, `labels` jsonb, `body` jsonb | PK (`type`, `plan`, `id`); the only table holding current state |
 | `event` | `revision` bigint PK, `type`, `plan`, `id`, `event_type`, `object` jsonb, `time` | Outbox and watch log; compacted after the retention window |
-| `audit` | `revision`, actor, verb, resource key, patch or diff, time | Append-only, monthly partitions, never compacted |
+| `audit` | `revision`, actor, `impersonatedBy` (with `Taskplan-As`), verb, resource key, patch or diff, time | Append-only, monthly partitions, never compacted |
 | `type_def` | `type` (PK, name), `plan` (root), `builtin` bool, `id_strategy`, `scope`, `schema` jsonb, `indexed_fields` text[], `text_fields` text[], `printer_columns` jsonb, `references` jsonb, `version` bigint | Derived cache of the root-plan `type` resources (the source of truth is the `resource` table with `type` = `type`); reloaded on each change of a `type` resource (CRD analogue, see PRD.md Built-in type: type) |
 | `id_counter` | day, next | Day-based ids: `UPDATE ... SET next = next + 1 RETURNING` in the create transaction |
 
@@ -126,7 +126,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 | `admission_denied` | hook's choice | A write-time hook rejected the request; `hook` names it |
 | `too_many_requests` | 429 | Rate limit |
 | `internal` | 500 | Unexpected error; details are logged, not returned |
-| Paging | Opaque `continue` token (revision + last key), `limit` max 500 |
+| Paging | Opaque `continue` token (last sort key + `id`, plus a hash of the query; no revision, no expiry), keyset paging, `limit` max 500. Not snapshot-consistent across pages (decided, taskplan-m1u) |
 | Selectors | `labelSelector=ready=true,pool=x`, `fieldSelector=status=unstarted` (declared fields only) |
 | Ids in paths | Canonical `2026-12-19:123` as is (`:` legal in path segments) |
 
@@ -197,9 +197,9 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 - Rate-limited work queue keyed by resource (client-go workqueue analogue): dedup, exponential requeue on error.
 - Set: ready-label, DAG validator (dangling ids after deletes, cycle backstop; labels `dagError=dangling|cycle`), pool, scheduler, workspace health, webhook dispatcher. No lease reaper operator: expiry is the core `expireTime` reaper.
 - Ready-label: in-memory DAG built from the task cache; on a task change, recompute only its dependants; on a lease change for a task (create, delete, or the reaper's `DELETED` for an expired lease), recompute that task; write `ready` via merge-patch.
-- Operator SDKs for plugins: Java (same library as built-ins) and Go (shared with the runner).
+- Operator SDKs for plugins: Java (`operator-sdk/`). A Go SDK is a later, separate deliverable.
 
-**Runner (`taskplan runner`, Go)**
+**Runner (`taskplan runner`, Java)**
 
 Invocation: `taskplan runner --pool taskplan-backend --slots 4 --root /var/lib/taskplan`.
 
@@ -209,7 +209,7 @@ Invocation: `taskplan runner --pool taskplan-backend --slots 4 --root /var/lib/t
 | Provision a slot | `git worktree add --detach --no-checkout <path> origin/<baseRef>`, `git sparse-checkout set --cone <sparsePaths>`, `git checkout --detach origin/<baseRef>`, then for each submodule inside the cone `git submodule init` and `update --force --reference <submodule mirror>`, then `setupCommands` |
 | Clean a slot | `git fetch --prune` on the shared repository, `git reset --hard`, `git checkout --detach origin/<baseRef>`, submodule update as above, `git reset --hard` in submodules, then `git clean -ffdx` excluding `cachePaths`, also in submodules (clean comes last) |
 | Keep work before cleaning | Push `taskplan/<task-id>` branch (or store the diff as an artifact) |
-| `shell` executor | `bash -lc` in the slot, own process group, timeout, kill group on cancel; env `TASKPLAN_TASK`, `TASKPLAN_PLAN`, `TASKPLAN_URL`, scoped token; `TASKPLAN_SLOT` marks its processes, so that a restarted runner kills those a killed one left (Linux `/proc`) |
+| `shell` executor | `bash -lc` of the task's `shellCommand` (a privileged field; never `spec`) in the slot, own process group, timeout, kill group on cancel; env `TASKPLAN_TASK`, `TASKPLAN_PLAN`, `TASKPLAN_URL`, scoped token; `TASKPLAN_SLOT` marks its processes, so that a restarted runner kills those a killed one left (Linux `/proc`) |
 | `prompt` executor | Non-interactive agent CLI (e.g. `claude -p` with JSON output); prompt = `preprompt` + task `spec` + output of `contextCommands`, each wrapped in `<task-data>` delimiters (PRD.md, Prompt composition); capture transcript, tokens, cost into the taskrun |
 | `container` executor | Docker/Podman, slot bind-mounted (`:ro` for `readOnly` runs), network policy per pool |
 | Logs and output | Chunked upload to the API (artifact resource; blob files on the server's disk in v1, object storage later); live tail via the taskrun |
@@ -280,9 +280,9 @@ Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the lic
   - `viewer`: `*`: READ. The security types are excluded by the authorizer, not by the rule: a read of `role`, `role-binding`, `service-account`, `api-key` or `admission-hook` also needs `manage-security`, so a wildcard read grant does not expose them.
   - Binding `bootstrap-admin` (`roleRef: admin`) grants the bootstrap admin principal `user:admin`. The break-glass principals bypass the table anyway, so the binding is the visible record, not the only grant.
   - `runner` also holds `impersonate`, limited by its admission check to the agent of its taskrun and to comment create (see Security and permissions in PRD.md).
-  - Not yet enforced: `runner` may patch only `task.status`, and `agent` only its held tasks. Both are admission hooks (holder check and a status-only rule for runners), not field-level RBAC (decided in PRD.md). `set-privileged-fields` and `bind` have no enforcement point until taskplan-iac.10 and taskplan-iac.11.
+  - The admission hook `task-field-limit` limits a `runner` patch to the status, outputs and workspace release, and an `agent` patch to the tasks it holds (not field-level RBAC, decided in PRD.md). `set-privileged-fields` is enforced by `privileged-fields` and `bind` by `binding-owner`.
 - Runner tokens can only write taskruns, leases and workspaces of their own pool.
-- `contextCommands` and `preprompt`: only principals with a dedicated permission may set them; runners execute them inside the slot sandbox (container executor or OS user per slot), never on the host as root.
+- `contextCommands`, `preprompt` and `shellCommand`: only principals with a dedicated permission may set them. Runners execute context commands inside the slot sandbox (container executor or OS user per slot), never on the host as root; `shellCommand` runs on the runner host as the runner's user.
 - Secrets never stored in task bodies; executors receive them from the runner host (env or secret store reference).
 
 **Deployment**
@@ -325,7 +325,7 @@ Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the lic
   Decided: Spring Boot 4.x on JDK 25, Spring MVC + virtual threads, Maven with wrapper. Rejected: Quarkus, Micronaut, WebFlux.
 - [x] CLI and runner language: Go (proposed) vs Java native-image.
 
-  Decided: Go (latest stable, 1.24+), cobra, single static binary for CLI and runner. Rejected: Java native-image, Rust.
+  Decided (Dec 23, 2026, replacing the earlier Go choice): Java with picocli and GraalVM native-image, a single binary for CLI and runner. Rejected: Go, Rust.
 - [x] Revision ordering: single-row counter (proposed for v1) vs snapshot tracking vs logical decoding.
 
   Decided: single-row revision counter for the PostgreSQL backend (the file backend gets strict order from its single writer). Rejected for now: snapshot tracking, logical decoding; revisit only if write throughput requires it.

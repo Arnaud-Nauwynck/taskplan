@@ -13,6 +13,7 @@ import java.util.concurrent.Callable;
 import org.taskplan.cli.client.ApiResult;
 import org.taskplan.cli.cmd.ResourceVerbs.Context;
 import org.taskplan.cli.ids.ShortIds;
+import org.taskplan.cli.vcs.VcsEvents;
 import org.taskplan.client.Json;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;

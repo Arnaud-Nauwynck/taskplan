@@ -209,7 +209,8 @@ class AuthorizerTest {
     void verbsUseTheirWireNames() {
         assertThat(Verb.fromWire("set-privileged-fields")).contains(Verb.SET_PRIVILEGED_FIELDS);
         assertThat(Verb.isKnown("*")).isTrue();
-        assertThat(Verb.isKnown("impersonate")).isFalse();
+        assertThat(Verb.fromWire("impersonate")).contains(Verb.IMPERSONATE);
+        assertThat(Verb.isKnown("sudo")).isFalse();
         assertThat(Verb.CREATE.isWrite()).isTrue();
         assertThat(Verb.WATCH.isWrite()).isFalse();
     }

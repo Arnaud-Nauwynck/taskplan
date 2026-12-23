@@ -20,6 +20,7 @@ import org.taskplan.cli.client.ApiClient;
 import org.taskplan.cli.client.ApiResult;
 import org.taskplan.cli.cmd.ResourceVerbs.Context;
 import org.taskplan.cli.ids.ShortIds;
+import org.taskplan.cli.vcs.GitFiles;
 import org.taskplan.client.Json;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;

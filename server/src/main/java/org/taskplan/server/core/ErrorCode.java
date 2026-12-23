@@ -21,6 +21,8 @@ public enum ErrorCode {
     CLAIMED_BY_OTHER("claimed_by_other", 409, "Conflict"),
     NOT_READY("not_ready", 409, "Conflict"),
     INVALID("invalid", 400, "Bad Request"),
+    PAYLOAD_TOO_LARGE("payload_too_large", 413, "Payload Too Large"),
+    FIELD_NOT_INDEXED("field_not_indexed", 400, "Bad Request"),
     INVALID_TYPE("invalid_type", 422, "Unprocessable Content"),
     SCHEMA_VIOLATION("schema_violation", 422, "Unprocessable Content"),
     CYCLE("cycle", 422, "Unprocessable Content"),

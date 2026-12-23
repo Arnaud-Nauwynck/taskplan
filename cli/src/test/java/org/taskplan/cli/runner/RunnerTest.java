@@ -353,7 +353,7 @@ class RunnerTest {
                         .createObjectNode()
                         .put("id", "task-1")
                         .put("status", "unstarted")
-                        .put("spec", "touch running; sleep 60")
+                        .put("shellCommand", "touch running; sleep 60")
                         .put("workspace", SLOT_1));
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         runner = new Runner(

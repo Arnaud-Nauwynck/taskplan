@@ -12,8 +12,8 @@ import org.taskplan.server.security.Verb;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Built-in hook {@code privileged-fields} (PRD.md, Privileged task fields; spec-d6): {@code preprompt} and
- * {@code contextCommands} of a task are prompt and command injection vectors, so only principals holding the
+ * Built-in hook {@code privileged-fields} (PRD.md, Privileged task fields; spec-d6): {@code preprompt},
+ * {@code contextCommands} and {@code shellCommand} of a task are prompt and command injection vectors, so only principals holding the
  * {@link Verb#SET_PRIVILEGED_FIELDS} verb on {@code task} may set or change them. The check applies to every principal,
  * the task holder included.
  *
@@ -34,7 +34,7 @@ public final class PrivilegedFieldsHook implements AdmissionHook {
     static final String TASK_TYPE = "task";
 
     /** The fields only principals with {@link Verb#SET_PRIVILEGED_FIELDS} may set. */
-    static final List<String> FIELDS = List.of("preprompt", "contextCommands");
+    static final List<String> FIELDS = List.of("preprompt", "contextCommands", "shellCommand");
 
     private final Authorizer authorizer;
 

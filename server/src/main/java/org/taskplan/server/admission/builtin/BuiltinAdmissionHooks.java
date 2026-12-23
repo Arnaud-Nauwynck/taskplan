@@ -41,6 +41,18 @@ public final class BuiltinAdmissionHooks {
         // tasks: blockedBy and parent may not close a cycle (decision taskplan-hde.6)
         createIfMissing(store, DagCycleCheckHook.NAME, now, "task");
         createIfMissing(store, PrivilegedFieldsHook.NAME, now, PrivilegedFieldsHook.TASK_TYPE);
+        // tasks and comments: no shell syntax in context commands, byte limits, and no credentials in texts
+        createIfMissing(store, TaskContentCheckHook.NAME, now, TaskContentCheckHook.TASK_TYPE);
+        createIfMissing(
+                store,
+                "comment-content-check",
+                TaskContentCheckHook.NAME,
+                now,
+                TaskContentCheckHook.COMMENT_TYPE,
+                "validating",
+                "create",
+                "update",
+                "patch");
         // tasks: only the bind verb (scheduler) sets or changes task.workspace; a runner may clear its own binding
         createIfMissing(store, BindingOwnerHook.NAME, now, BindingOwnerHook.TASK_TYPE);
         // workspaces: at most one read-write run in usage, never together with readers
@@ -52,6 +64,16 @@ public final class BuiltinAdmissionHooks {
                 TaskHolderCheckHook.NAME,
                 now,
                 TaskHolderCheckHook.TASK_TYPE,
+                "validating",
+                "update",
+                "patch");
+        // tasks: a runner reports status and outputs only, an agent writes only the tasks it holds
+        createIfMissing(
+                store,
+                TaskFieldLimitHook.NAME,
+                TaskFieldLimitHook.NAME,
+                now,
+                TaskFieldLimitHook.TASK_TYPE,
                 "validating",
                 "update",
                 "patch");

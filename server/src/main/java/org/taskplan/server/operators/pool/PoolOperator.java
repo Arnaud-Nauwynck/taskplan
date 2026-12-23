@@ -27,6 +27,7 @@ import org.taskplan.server.core.ApiException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
 import org.taskplan.server.core.ApiExceptions.VersionConflictException;
 import org.taskplan.server.core.ListResult;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.operators.client.ApiClient;
@@ -438,22 +439,26 @@ public final class PoolOperator implements AutoCloseable {
         Set<String> bound = new HashSet<>();
         for (Resource task : tasks) {
             String workspace = text(task.body(), "workspace");
-            if (workspace != null && isUnder(task.plan(), plan) && isOpen(task)) {
+            if (workspace != null && PlanPath.isWithin(task.plan(), plan) && isOpen(task)) {
                 bound.add(workspace);
             }
         }
         return bound;
     }
 
-    /** The ready tasks of the plan or of a sub-plan that select this pool and that no workspace is bound to. */
+    /**
+     * The ready tasks of the plan or of a sub-plan that have a {@code shellCommand}, select this pool and that no workspace is
+     * bound to.
+     */
     private static int demand(List<Resource> tasks, String plan, String pool) {
         int demand = 0;
         for (Resource task : tasks) {
-            if (isUnder(task.plan(), plan)
+            if (PlanPath.isWithin(task.plan(), plan)
                     && isOpen(task)
                     && text(task.body(), "workspace") == null
                     && "true".equals(task.labels().get(READY_LABEL))
                     && !SchedulerRules.EXHAUSTED.equals(task.labels().get(SchedulerRules.SCHEDULE_LABEL))
+                    && SchedulerRules.hasShellCommand(task)
                     && pool.equals(text(task.body().path("workspaceSelector"), "pool"))) {
                 demand++;
             }
@@ -530,11 +535,6 @@ public final class PoolOperator implements AutoCloseable {
 
     private static String slotId(String host, String pool, int slot) {
         return host + "/" + pool + "/slot-" + slot;
-    }
-
-    /** Whether {@code plan} is {@code ancestor} or one of its sub-plans. */
-    private static boolean isUnder(String plan, String ancestor) {
-        return plan.equals(ancestor) || plan.startsWith(ancestor + ".");
     }
 
     private static String text(JsonNode node, String field) {

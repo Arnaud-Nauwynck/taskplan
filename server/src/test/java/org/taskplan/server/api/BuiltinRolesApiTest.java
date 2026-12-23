@@ -74,24 +74,38 @@ class BuiltinRolesApiTest extends HttpApiTest {
         String secret = keyWithRole("builtin-agent", "agent");
 
         assertThat(call("GET", TASKS, secret, null, null).statusCode()).isEqualTo(200);
-        String etag = admin("GET", TASKS + "/" + taskId, null, null)
-                .headers()
-                .firstValue("ETag")
-                .orElseThrow();
-        HttpResponse<String> patched = HttpClient.newHttpClient()
-                .send(
-                        HttpRequest.newBuilder(URI.create("http://localhost:" + port + TASKS + "/" + taskId))
-                                .method("PATCH", BodyPublishers.ofString("{\"title\":\"x\"}"))
-                                .header("Authorization", "Bearer " + secret)
-                                .header("Content-Type", PATCH_TYPE)
-                                .header("If-Match", etag)
-                                .build(),
-                        BodyHandlers.ofString());
-        assertThat(patched.statusCode()).isEqualTo(200);
+        // an agent writes only the tasks it holds
+        HttpResponse<String> unheld = call("PATCH", TASKS + "/" + taskId, secret, PATCH_TYPE, "{\"title\":\"x\"}");
+        assertThat(unheld.statusCode()).isEqualTo(403);
+        assertThat(unheld.body()).contains("task-field-limit");
+        assertThat(call(
+                                "POST",
+                                "/api/v1/plans/root/lease",
+                                secret,
+                                JSON_TYPE,
+                                "{\"id\":\"" + taskId + "\",\"resourceType\":\"task\"}")
+                        .statusCode())
+                .isEqualTo(201);
+        assertThat(call("PATCH", TASKS + "/" + taskId, secret, PATCH_TYPE, "{\"title\":\"x\"}")
+                        .statusCode())
+                .isEqualTo(200);
         assertThat(call("POST", ROLES, secret, JSON_TYPE, "{\"id\":\"builtin-agent-role\",\"rules\":[]}")
                         .statusCode())
                 .isEqualTo(403);
         assertThat(call("GET", API_KEYS, secret, null, null).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void runnerReportsStatusButCannotRewriteATask() throws Exception {
+        String taskId = createDay("root", "task", "{\"title\":\"builtin-runner\",\"spec\":\"s\"}");
+        String secret = keyWithRole("builtin-runner", "runner");
+
+        HttpResponse<String> rewrite = call("PATCH", TASKS + "/" + taskId, secret, PATCH_TYPE, "{\"spec\":\"mine\"}");
+        assertThat(rewrite.statusCode()).isEqualTo(403);
+        assertThat(rewrite.body()).contains("task-field-limit");
+        assertThat(call("PATCH", TASKS + "/" + taskId, secret, PATCH_TYPE, "{\"status\":\"started\"}")
+                        .statusCode())
+                .isEqualTo(200);
     }
 
     @Test
@@ -139,6 +153,18 @@ class BuiltinRolesApiTest extends HttpApiTest {
                         BodyHandlers.ofString());
         assertThat(denied.statusCode()).isEqualTo(403);
         assertThat(denied.body()).contains("privileged-fields");
+
+        HttpResponse<String> command = HttpClient.newHttpClient()
+                .send(
+                        HttpRequest.newBuilder(URI.create("http://localhost:" + port + TASKS + "/" + taskId))
+                                .method("PATCH", BodyPublishers.ofString("{\"shellCommand\":\"id\"}"))
+                                .header("Authorization", "Bearer " + agentSecret)
+                                .header("Content-Type", PATCH_TYPE)
+                                .header("If-Match", etag)
+                                .build(),
+                        BodyHandlers.ofString());
+        assertThat(command.statusCode()).isEqualTo(403);
+        assertThat(command.body()).contains("shellCommand");
 
         HttpResponse<String> planned = call(
                 "POST",

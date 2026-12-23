@@ -61,6 +61,14 @@ public interface ResourceStore {
      */
     List<Resource> commit(List<Mutation> mutations);
 
+    /**
+     * Like {@link #commit(List)}, with a precondition evaluated inside the write serialization: {@code guard} runs after
+     * every earlier write is committed and before this one is applied, and no other write commits in between. It may read
+     * this store (from the calling thread only) but must not write to it, and should be quick. What it throws aborts the
+     * batch, which then writes nothing.
+     */
+    List<Resource> commit(List<Mutation> mutations, Runnable guard);
+
     /** Shorthand for a single create. */
     default Resource create(Resource resource) {
         return commit(List.of(new Mutation.Create(resource))).getFirst();

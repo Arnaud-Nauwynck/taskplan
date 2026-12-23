@@ -32,8 +32,10 @@ class SchedulerApiTest extends HttpApiTest {
                         + "\"lastHeartbeatTime\":\"2026-12-22T10:00:00Z\",\"labels\":{\"pool\":\"web\"}}");
         // keeps the workspace health operator from marking the workspace broken
         post("lease", "{\"id\":\"ws-1\",\"resourceType\":\"workspace\",\"ttl\":\"PT10M\"}");
-        String task =
-                createDay(PLAN, "task", "{\"title\":\"t\",\"spec\":\"s\",\"workspaceSelector\":{\"pool\":\"web\"}}");
+        String task = createDay(
+                PLAN,
+                "task",
+                "{\"title\":\"t\",\"spec\":\"s\",\"shellCommand\":\"true\",\"workspaceSelector\":{\"pool\":\"web\"}}");
 
         // ready label + one scheduling period, with margin
         Instant deadline = Instant.now().plus(Duration.ofSeconds(30));

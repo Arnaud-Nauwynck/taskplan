@@ -22,6 +22,7 @@ public record TaskCreate(
         Object status,
         String preprompt,
         List<String> contextCommands,
+        String shellCommand,
         String outputSummary,
         List<String> outputFiles,
         List<OutputRefsItem> outputRefs,

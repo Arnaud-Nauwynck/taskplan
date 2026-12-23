@@ -741,11 +741,8 @@ final class WorkspaceProvisioner implements Provisioner {
     }
 
     private void prepare(Map<String, String> env) {
-        env.keySet()
-                .removeIf(name -> name.startsWith("TASKPLAN_")
-                        || name.equals("GIT_DIR")
-                        || name.equals("GIT_WORK_TREE")
-                        || name.equals("GIT_INDEX_FILE"));
+        RunEnvironment.scrub(env);
+        env.keySet().removeAll(List.of("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"));
         env.put("GIT_TERMINAL_PROMPT", "0");
         env.putAll(environment);
     }

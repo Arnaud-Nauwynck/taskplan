@@ -370,6 +370,12 @@ public final class ResourceVerbs {
                 description = "Command whose output is context for the agent; repeatable.")
         List<String> contextCommands;
 
+        @Option(
+                names = "--shell-command",
+                paramLabel = "<cmd|->",
+                description = "Command a runner executes for the task (privileged); - reads stdin.")
+        String shellCommand;
+
         @Option(names = "--status", paramLabel = "backlog|unstarted", description = "Initial status.")
         String status;
 
@@ -438,6 +444,7 @@ public final class ResourceVerbs {
                                 labels,
                                 readTextOrStdin(preprompt),
                                 contextCommands,
+                                readTextOrStdin(shellCommand),
                                 status,
                                 size,
                                 estimate)

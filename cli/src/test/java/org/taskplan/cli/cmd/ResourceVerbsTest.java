@@ -313,6 +313,8 @@ class ResourceVerbsTest {
                 "be brief",
                 "--context-command",
                 "git log -1",
+                "--shell-command",
+                "make test",
                 "--status",
                 "unstarted",
                 "--size",
@@ -334,6 +336,7 @@ class ResourceVerbsTest {
                 .containsEntry("labels", Map.of("area", "api", "ready", "true"))
                 .containsEntry("preprompt", "be brief")
                 .containsEntry("contextCommands", List.of("git log -1"))
+                .containsEntry("shellCommand", "make test")
                 .containsEntry("status", "unstarted")
                 .containsEntry("size", "S")
                 .containsEntry("estimatedDuration", "PT2H");

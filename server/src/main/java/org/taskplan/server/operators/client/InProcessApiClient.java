@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.springframework.http.ResponseEntity;
+import org.taskplan.server.api.QueryRules;
 import org.taskplan.server.api.ResourceController;
 import org.taskplan.server.core.ApiExceptions.GoneException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
@@ -136,7 +137,7 @@ public final class InProcessApiClient implements ApiClient {
             TypeDefinition definition = types.get(options.type());
             authorizer.checkList(options.type(), null);
             Selectors.FieldSelector fields = Selectors.FieldSelector.parse(options.fieldSelector());
-            ResourceController.checkDeclared(definition, fields, List.of());
+            QueryRules.checkDeclared(definition, fields, List.of());
             ListResult page = plans.listEveryPlan(new ListQuery(
                     options.type(),
                     Set.of(),
@@ -158,10 +159,10 @@ public final class InProcessApiClient implements ApiClient {
             // every plan (plan == null) is the whole server: the watch filter with no plans sees all of them
             TypeDefinition definition = options.plan() == null
                     ? types.get(options.type())
-                    : ResourceController.definitionFor(types, options.plan(), options.type());
+                    : QueryRules.definitionFor(types, options.plan(), options.type());
             authorizer.check(options.type(), Verb.WATCH);
             Selectors.FieldSelector fields = Selectors.FieldSelector.parse(options.fieldSelector());
-            ResourceController.checkDeclared(definition, fields, List.of());
+            QueryRules.checkDeclared(definition, fields, List.of());
             if (options.plan() != null) {
                 plans.requireExists(options.plan());
             }

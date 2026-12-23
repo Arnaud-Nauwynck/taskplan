@@ -14,6 +14,7 @@ import org.taskplan.cli.client.ApiResult;
 import org.taskplan.cli.client.ExitCodes;
 import org.taskplan.cli.client.ResultPrinter;
 import org.taskplan.cli.ids.ShortIds;
+import org.taskplan.cli.vcs.VcsTrailers;
 import org.taskplan.client.Json;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;

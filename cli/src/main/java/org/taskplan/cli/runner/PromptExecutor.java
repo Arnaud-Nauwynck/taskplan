@@ -355,7 +355,7 @@ public final class PromptExecutor {
                     (name, path) -> Arrays.stream(path.split(":"))
                             .filter(dir -> dir.startsWith("/"))
                             .collect(Collectors.joining(":")));
-            ShellExecutor.environment(env, request.context());
+            RunEnvironment.apply(env, request.context());
         }
 
         private Result agent(String prompt) throws InterruptedException {
@@ -368,7 +368,7 @@ public final class PromptExecutor {
                 run = track(agent.start(
                                 request.config().command(),
                                 request.dir(),
-                                env -> ShellExecutor.environment(env, request.context()),
+                                env -> RunEnvironment.apply(env, request.context()),
                                 input,
                                 remaining(),
                                 transcript.alsoTo(stdout),

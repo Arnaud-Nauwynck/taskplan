@@ -20,6 +20,12 @@ public final class ResourceNames {
 
     static final int MAX_LABELS = 64;
 
+    /**
+     * Labels a write may give a resource (PRD.md, Limits). Lower than what the model accepts, so that resources stored
+     * before this limit still load.
+     */
+    public static final int MAX_RESOURCE_LABELS = 50;
+
     private static final String SEGMENT = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
     private static final String LABEL_NAME = "[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?";
     private static final String DNS_LABEL = "[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?";

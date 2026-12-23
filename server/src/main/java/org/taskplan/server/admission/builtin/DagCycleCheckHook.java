@@ -16,6 +16,10 @@ import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionRequest;
 import org.taskplan.server.admission.AdmissionResponse;
 import org.taskplan.server.core.ErrorCode;
+import org.taskplan.server.core.PlanPath;
+import org.taskplan.server.core.Resource;
+import org.taskplan.server.core.ResourceKey;
+import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.operators.ready.DagIndex;
 import org.taskplan.server.operators.ready.DagIndex.TaskNode;
 import tools.jackson.databind.JsonNode;
@@ -27,13 +31,10 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code parent} it sets must not lead back to the task through the parent chain. A self-reference is a cycle of length one.
  * A rejection is 422 {@code cycle} and names the cycle path, such as {@code a -> b -> a}.
  *
- * <p>The graph is read from the in-memory {@link DagIndex} that the ready-label operator keeps, so the check costs no storage
- * query. Only the edges the write adds are checked, as for {@link ReferenceVisibilityHook}: a cycle that already exists is not
- * blamed on an unrelated edit.
- *
- * <p>Residual race: the index is fed by informers and may lag the store by a few milliseconds. Two writes that close a cycle
- * together can both pass if each one misses the other's edge. A task or blocker that is not in the index yet has no outgoing
- * edges here, so a cycle through it is not seen. The DAG validator operator catches what this hook misses.
+ * <p>The graph is read from the store, from the task's plan and its ancestors (the only plans a reference may point to),
+ * never from an informer cache. Only the edges the write adds are checked, as for {@link ReferenceVisibilityHook}: a cycle
+ * that already exists is not blamed on an unrelated edit. The hook runs again inside the store's write serialization
+ * ({@link AdmissionHook#atCommit()}), so two concurrent writes cannot close a cycle together.
  *
  * <p>Validating: it never changes the object.
  */
@@ -48,13 +49,18 @@ public final class DagCycleCheckHook implements AdmissionHook {
     private static final String BLOCKED_BY = "blockedBy";
     private static final String PARENT = "parent";
 
-    private final DagIndex index;
+    private final ResourceStore store;
 
     /**
-     * @param index the task graph, fed by the ready-label operator's informers
+     * @param store holds the task graph the check walks
      */
-    public DagCycleCheckHook(DagIndex index) {
-        this.index = Objects.requireNonNull(index, "index");
+    public DagCycleCheckHook(ResourceStore store) {
+        this.store = Objects.requireNonNull(store, "store");
+    }
+
+    @Override
+    public boolean atCommit() {
+        return true;
     }
 
     @Override
@@ -79,7 +85,7 @@ public final class DagCycleCheckHook implements AdmissionHook {
             if (oldBlockers.contains(blocker)) {
                 continue;
             }
-            Optional<List<String>> path = findPath(blocker, id, this::blockersOf);
+            Optional<List<String>> path = findPath(blocker, id, task -> blockersOf(request.plan(), task));
             if (path.isPresent()) {
                 return cycle(BLOCKED_BY, id, path.get());
             }
@@ -87,7 +93,7 @@ public final class DagCycleCheckHook implements AdmissionHook {
 
         String parent = textOf(request.object(), PARENT);
         if (parent != null && !parent.equals(textOf(request.oldObject(), PARENT))) {
-            Optional<List<String>> path = findPath(parent, id, this::parentOf);
+            Optional<List<String>> path = findPath(parent, id, task -> parentOf(request.plan(), task));
             if (path.isPresent()) {
                 return cycle(PARENT, id, path.get());
             }
@@ -154,12 +160,23 @@ public final class DagCycleCheckHook implements AdmissionHook {
         return ordered;
     }
 
-    private List<String> blockersOf(String taskId) {
-        return index.task(taskId).map(TaskNode::blockedBy).orElse(List.of());
+    private List<String> blockersOf(String plan, String taskId) {
+        return task(plan, taskId).map(TaskNode::blockedBy).orElse(List.of());
     }
 
-    private List<String> parentOf(String taskId) {
-        return index.parent(taskId).map(List::of).orElse(List.of());
+    private List<String> parentOf(String plan, String taskId) {
+        return task(plan, taskId).map(TaskNode::parent).map(List::of).orElse(List.of());
+    }
+
+    /** The stored task with this id as seen from {@code plan}: its own or an ancestor's. */
+    private Optional<TaskNode> task(String plan, String taskId) {
+        for (String candidate : PlanPath.ancestorsOrSelf(plan)) {
+            Optional<Resource> found = store.get(new ResourceKey(TASK_TYPE, candidate, taskId));
+            if (found.isPresent()) {
+                return found.map(DagIndex::toNode);
+            }
+        }
+        return Optional.empty();
     }
 
     /** The ids a list field holds in a wire-form object, in order. Empty when the object or the field is absent. */

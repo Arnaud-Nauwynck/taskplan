@@ -11,8 +11,10 @@ import java.util.Set;
  * @param name name within the kind, without the kind prefix
  * @param groups groups from the identity provider's group claim; empty when none
  * @param scope the narrowing of a scoped token (see {@link TokenScope}); null when the principal is not a scoped token
+ * @param roles the roles an API key is restricted to: only bindings of these roles count; null when unrestricted, empty
+ *     when no binding counts
  */
-public record Principal(PrincipalKind kind, String name, Set<String> groups, TokenScope scope) {
+public record Principal(PrincipalKind kind, String name, Set<String> groups, TokenScope scope, Set<String> roles) {
 
     public Principal {
         Objects.requireNonNull(kind, "kind");
@@ -20,6 +22,12 @@ public record Principal(PrincipalKind kind, String name, Set<String> groups, Tok
             throw new IllegalArgumentException("principal name must not be blank");
         }
         groups = Set.copyOf(groups == null ? Set.of() : groups);
+        roles = roles == null ? null : Set.copyOf(roles);
+    }
+
+    /** A principal with no role restriction. */
+    public Principal(PrincipalKind kind, String name, Set<String> groups, TokenScope scope) {
+        this(kind, name, groups, scope, null);
     }
 
     /** A principal that is not a scoped token. */
@@ -28,11 +36,11 @@ public record Principal(PrincipalKind kind, String name, Set<String> groups, Tok
     }
 
     /**
-     * The principal the scope narrows: the same kind, name and groups, without the scope. Bindings and break-glass are
-     * decided on it, so a token is judged against the rights of the account it was issued to.
+     * The principal the scope narrows: the same kind, name, groups and role restriction, without the scope. Bindings and
+     * break-glass are decided on it, so a token is judged against the rights of the credential it was issued to.
      */
     public Principal subject() {
-        return scope == null ? this : new Principal(kind, name, groups, null);
+        return scope == null ? this : new Principal(kind, name, groups, null, roles);
     }
 
     /** A human user without groups. */

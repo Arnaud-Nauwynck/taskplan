@@ -7034,6 +7034,8 @@
               "claimed_by_other",
               "not_ready",
               "invalid",
+              "payload_too_large",
+              "field_not_indexed",
               "invalid_type",
               "schema_violation",
               "cycle",
@@ -7746,8 +7748,18 @@
           "lastUsedTime" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "roles" : {
+            "type" : "array",
+            "uniqueItems" : true,
+            "items" : {
+              "type" : "string",
+              "minLength" : 1,
+              "maxLength" : 253
+            }
           }
-        }
+        },
+        "additionalProperties" : false
       },
       "ApiKey" : {
         "type" : "object",
@@ -7827,6 +7839,15 @@
           "lastUsedTime" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "roles" : {
+            "type" : "array",
+            "uniqueItems" : true,
+            "items" : {
+              "type" : "string",
+              "minLength" : 1,
+              "maxLength" : 253
+            }
           }
         },
         "required" : [
@@ -7839,7 +7860,8 @@
           "createdBy",
           "updatedBy",
           "serviceAccount"
-        ]
+        ],
+        "additionalProperties" : false
       },
       "ApiKey_Create" : {
         "type" : "object",
@@ -7888,12 +7910,22 @@
           "lastUsedTime" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "roles" : {
+            "type" : "array",
+            "uniqueItems" : true,
+            "items" : {
+              "type" : "string",
+              "minLength" : 1,
+              "maxLength" : 253
+            }
           }
         },
         "required" : [
           "id",
           "serviceAccount"
-        ]
+        ],
+        "additionalProperties" : false
       },
       "ApiKey_Replace" : {
         "type" : "object",
@@ -7943,11 +7975,21 @@
           "lastUsedTime" : {
             "type" : "string",
             "format" : "date-time"
+          },
+          "roles" : {
+            "type" : "array",
+            "uniqueItems" : true,
+            "items" : {
+              "type" : "string",
+              "minLength" : 1,
+              "maxLength" : 253
+            }
           }
         },
         "required" : [
           "serviceAccount"
-        ]
+        ],
+        "additionalProperties" : false
       },
       "ApiKey_List" : {
         "type" : "object",
@@ -10101,13 +10143,20 @@
             ]
           },
           "preprompt" : {
-            "type" : "string"
+            "type" : "string",
+            "maxLength" : 16384
           },
           "contextCommands" : {
             "type" : "array",
+            "maxItems" : 20,
             "items" : {
-              "type" : "string"
+              "type" : "string",
+              "maxLength" : 512
             }
+          },
+          "shellCommand" : {
+            "type" : "string",
+            "maxLength" : 16384
           },
           "outputSummary" : {
             "type" : "string"
@@ -10331,13 +10380,20 @@
             ]
           },
           "preprompt" : {
-            "type" : "string"
+            "type" : "string",
+            "maxLength" : 16384
           },
           "contextCommands" : {
             "type" : "array",
+            "maxItems" : 20,
             "items" : {
-              "type" : "string"
+              "type" : "string",
+              "maxLength" : 512
             }
+          },
+          "shellCommand" : {
+            "type" : "string",
+            "maxLength" : 16384
           },
           "outputSummary" : {
             "type" : "string"
@@ -10532,13 +10588,20 @@
             ]
           },
           "preprompt" : {
-            "type" : "string"
+            "type" : "string",
+            "maxLength" : 16384
           },
           "contextCommands" : {
             "type" : "array",
+            "maxItems" : 20,
             "items" : {
-              "type" : "string"
+              "type" : "string",
+              "maxLength" : 512
             }
+          },
+          "shellCommand" : {
+            "type" : "string",
+            "maxLength" : 16384
           },
           "outputSummary" : {
             "type" : "string"
@@ -10730,13 +10793,20 @@
             ]
           },
           "preprompt" : {
-            "type" : "string"
+            "type" : "string",
+            "maxLength" : 16384
           },
           "contextCommands" : {
             "type" : "array",
+            "maxItems" : 20,
             "items" : {
-              "type" : "string"
+              "type" : "string",
+              "maxLength" : 512
             }
+          },
+          "shellCommand" : {
+            "type" : "string",
+            "maxLength" : 16384
           },
           "outputSummary" : {
             "type" : "string"

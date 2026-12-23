@@ -12,6 +12,7 @@ import org.taskplan.server.admission.AdmissionRequest;
 import org.taskplan.server.admission.AdmissionResponse;
 import org.taskplan.server.core.ErrorCode;
 import org.taskplan.server.core.Resource;
+import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.operators.ready.DagIndex;
 import org.taskplan.server.store.memory.InMemoryResourceStore;
@@ -159,6 +160,66 @@ class LeaseReadyCheckHookTest {
     @Test
     void leasesOfOtherResourceTypesAreNotChecked() {
         assertThat(create(TASK_ID, claim("workspace")).allowed()).isTrue();
+    }
+
+    @Test
+    void leaseWorkspaceMustBeTheOneTheTaskIsBoundTo() {
+        storeTask(TASK_ID, "unstarted");
+        bind(TASK_ID, "ws-1");
+
+        assertThat(create(TASK_ID, claim("task").put("workspace", "ws-1")).allowed())
+                .isTrue();
+        AdmissionResponse other = create(TASK_ID, claim("task").put("workspace", "ws-2"));
+        assertThat(other.allowed()).isFalse();
+        assertThat(other.message()).contains("bound to workspace 'ws-1'");
+        // a self-driven agent names no workspace
+        assertThat(create(TASK_ID, claim("task")).allowed()).isTrue();
+    }
+
+    @Test
+    void unboundTaskIsClaimedForAWorkspaceOfAPullPoolOnly() {
+        storeTask(TASK_ID, "unstarted");
+        workspaceOfPool("push-ws", "pushing", "push");
+        workspaceOfPool("pull-ws", "pulling", "pull");
+
+        assertThat(create(TASK_ID, claim("task").put("workspace", "pull-ws")).allowed())
+                .isTrue();
+        assertThat(create(TASK_ID, claim("task").put("workspace", "push-ws")).allowed())
+                .isFalse();
+    }
+
+    private void bind(String taskId, String workspace) {
+        Resource task = store.get(new ResourceKey("task", PLAN, taskId)).orElseThrow();
+        ObjectNode body = task.body();
+        body.put("workspace", workspace);
+        store.update(new Resource("task", PLAN, taskId, 1, NOW, NOW, "u", "u", Map.of(), null, body), null);
+    }
+
+    private void workspaceOfPool(String workspace, String pool, String mode) {
+        store.create(new Resource(
+                "workspace-pool",
+                PLAN,
+                pool,
+                1,
+                NOW,
+                NOW,
+                "u",
+                "u",
+                Map.of(),
+                null,
+                JSON.createObjectNode().put("mode", mode)));
+        store.create(new Resource(
+                "workspace",
+                PLAN,
+                workspace,
+                1,
+                NOW,
+                NOW,
+                "u",
+                "u",
+                Map.of("pool", pool),
+                null,
+                JSON.createObjectNode()));
     }
 
     @Test

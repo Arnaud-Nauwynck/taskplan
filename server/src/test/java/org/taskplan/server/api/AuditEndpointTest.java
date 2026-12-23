@@ -23,11 +23,18 @@ class AuditEndpointTest extends HttpApiTest {
     void restWritesAppearInTheAuditLogWithVerbDiffAndRequestId() throws IOException, InterruptedException {
         String id = createDay("audited", "task", "{\"title\":\"first\",\"spec\":\"s\"}");
         String path = "/api/v1/plans/audited/task/" + id;
-        String etag =
-                send("GET", path, null, null, null).headers().firstValue("ETag").orElseThrow();
-        assertThat(send("PATCH", path, "application/merge-patch+json", etag, "{\"title\":\"second\"}")
-                        .statusCode())
-                .isEqualTo(200);
+        // the ready operator may label the new task between the read and the patch: read again on a version conflict
+        // (a rejected write leaves no audit record)
+        HttpResponse<String> response;
+        int attempts = 0;
+        do {
+            String etag = send("GET", path, null, null, null)
+                    .headers()
+                    .firstValue("ETag")
+                    .orElseThrow();
+            response = send("PATCH", path, "application/merge-patch+json", etag, "{\"title\":\"second\"}");
+        } while (response.statusCode() == 409 && ++attempts < 5);
+        assertThat(response.statusCode()).isEqualTo(200);
 
         // the ready operator also labels the task of this top-level plan: its own writes are not part of this check
         JsonNode page =

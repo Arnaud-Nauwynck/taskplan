@@ -296,7 +296,7 @@ final class TaskGraph {
 
     /** The live claim of the task ({@code holder}, {@code expireTime}), or null when it has none. */
     private ObjectNode claimed(String taskId) {
-        Optional<Resource> lease = index.lease(taskId).filter(live -> !live.isExpired(now));
+        Optional<Resource> lease = index.liveLease(taskId, now);
         if (lease.isEmpty()) {
             return null;
         }

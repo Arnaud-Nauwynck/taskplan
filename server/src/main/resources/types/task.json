@@ -29,8 +29,9 @@
       "title": { "type": "string", "minLength": 1, "pattern": "^[^\\r\\n]*$" },
       "spec": { "type": "string" },
       "status": { "enum": ["backlog", "unstarted", "started", "completed", "canceled"] },
-      "preprompt": { "type": "string" },
-      "contextCommands": { "type": "array", "items": { "type": "string" } },
+      "preprompt": { "type": "string", "maxLength": 16384 },
+      "contextCommands": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 512 } },
+      "shellCommand": { "type": "string", "maxLength": 16384 },
       "outputSummary": { "type": "string" },
       "outputFiles": {
         "type": "array",
