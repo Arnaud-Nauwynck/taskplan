@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
 import org.taskplan.server.core.ApiExceptions.GoneException;
+import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
 import org.taskplan.server.core.ApiExceptions.VersionConflictException;
 import org.taskplan.server.core.Event;
@@ -31,6 +32,7 @@ import org.taskplan.server.core.Mutation;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.Selectors;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -323,6 +325,51 @@ public abstract class ResourceStoreContract {
 
         assertThat(seen).containsExactly("a", "b", "c", "d", "e");
         assertThat(pages).isEqualTo(3);
+    }
+
+    @Test
+    void listSortsByKeysWithDescendingAndKeyTieBreak() {
+        ResourceStore store = newStore(new TestClock());
+        store.create(res("task", "proj", "a", "{\"priority\":1}"));
+        store.create(res("task", "proj", "b", "{\"priority\":3}"));
+        store.create(res("task", "proj", "c", "{\"priority\":3}"));
+        store.create(res("task", "proj", "d", "{}"));
+
+        List<String> byPriorityDesc = ids(store.list(new ListQuery(
+                "task", null, false, null, null, List.of(new Selectors.SortKey("priority", true)), 0, null)));
+        assertThat(byPriorityDesc).containsExactly("b", "c", "a", "d");
+
+        List<String> byId = ids(store.list(
+                new ListQuery("task", null, false, null, null, List.of(new Selectors.SortKey("id", true)), 0, null)));
+        assertThat(byId).containsExactly("d", "c", "b", "a");
+    }
+
+    @Test
+    void sortedPagesCoverEveryItemOnceAndRefuseAForeignToken() {
+        ResourceStore store = newStore(new TestClock());
+        for (int i = 0; i < 25; i++) {
+            store.create(res("task", "proj", "t" + i, "{\"rank\":" + (i % 4) + "}"));
+        }
+        List<Selectors.SortKey> sort = List.of(new Selectors.SortKey("rank", false));
+        List<String> seen = new ArrayList<>();
+        String token = null;
+        do {
+            var page = store.list(new ListQuery("task", null, false, null, null, sort, 4, token));
+            seen.addAll(ids(page));
+            token = page.continueToken();
+        } while (token != null);
+
+        assertThat(seen).hasSize(25).doesNotHaveDuplicates();
+        List<Integer> ranks = seen.stream()
+                .map(id -> store.get(new ResourceKey("task", "proj", id)).orElseThrow())
+                .map(r -> r.body().get("rank").intValue())
+                .toList();
+        assertThat(ranks).isSorted();
+
+        var first = store.list(new ListQuery("task", null, false, null, null, sort, 4, null));
+        assertThatThrownBy(() ->
+                        store.list(new ListQuery("task", null, false, null, null, List.of(), 4, first.continueToken())))
+                .isInstanceOf(InvalidException.class);
     }
 
     @Test

@@ -9,9 +9,15 @@ package org.taskplan.server.core;
  */
 public enum ErrorCode {
     NOT_FOUND("not_found", 404, "Not Found"),
+    UNKNOWN_TYPE("unknown_type", 404, "Not Found"),
+    INHERITED_OBJECT("inherited_object", 409, "Conflict"),
+    PLAN_NOT_EMPTY("plan_not_empty", 409, "Conflict"),
     ALREADY_EXISTS("already_exists", 409, "Conflict"),
+    TYPE_IN_USE("type_in_use", 409, "Conflict"),
+    BUILTIN_TYPE("builtin_type", 409, "Conflict"),
     VERSION_CONFLICT("version_conflict", 409, "Conflict"),
     INVALID("invalid", 400, "Bad Request"),
+    INVALID_TYPE("invalid_type", 422, "Unprocessable Content"),
     SCHEMA_VIOLATION("schema_violation", 422, "Unprocessable Content"),
     CYCLE("cycle", 422, "Unprocessable Content"),
     INVALID_REFERENCE("invalid_reference", 422, "Unprocessable Content"),

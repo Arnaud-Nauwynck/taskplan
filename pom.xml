@@ -29,6 +29,7 @@
     <git-commit-id-plugin.version>10.1.1</git-commit-id-plugin.version>
     <spotless.version>3.12.0</spotless.version>
     <palantir-java-format.version>2.103.0</palantir-java-format.version>
+    <json-schema-validator.version>3.0.1</json-schema-validator.version>
   </properties>
 
   <dependencyManagement>

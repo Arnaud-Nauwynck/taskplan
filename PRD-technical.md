@@ -44,7 +44,7 @@ Decided (Dec 21, 2026): storage sits behind a small SPI with two backends. v1 sh
 | `resource` | `type`, `plan` (ltree), `id`, `version` bigint, `created_time`, `updated_time`, `created_by`, `updated_by`, `labels` jsonb, `body` jsonb | PK (`type`, `plan`, `id`); the only table holding current state |
 | `event` | `revision` bigint PK, `type`, `plan`, `id`, `event_type`, `object` jsonb, `time` | Outbox and watch log; compacted after the retention window |
 | `audit` | `revision`, actor, verb, resource key, patch or diff, time | Append-only, monthly partitions, never compacted |
-| `type_def` | type name, schema jsonb, indexed fields, id strategy, scope | Backs the type registry (CRD analogue) |
+| `type_def` | `type` (PK, name), `plan` (root), `builtin` bool, `id_strategy`, `scope`, `schema` jsonb, `indexed_fields` text[], `text_fields` text[], `printer_columns` jsonb, `references` jsonb, `version` bigint | Derived cache of the root-plan `type` resources (the source of truth is the `resource` table with `type` = `type`); reloaded on each change of a `type` resource (CRD analogue, see PRD.md Built-in type: type) |
 | `id_counter` | day, next | Day-based ids: `UPDATE ... SET next = next + 1 RETURNING` in the create transaction |
 
 **Indexes**
@@ -97,7 +97,7 @@ Proposed: one generic resource handler for every type. With the v1 file backend 
 | --- | --- |
 | Base path | All REST endpoints under `/api/v1` (see PRD.md "API versioning and compatibility"); `/mcp`, `/` (UI) and `/actuator/*` outside it |
 | Routing | One generic handler for `/plans/{plan}/{type}[/{id}]`; built-in shortcuts are thin aliases |
-| Optimistic concurrency | `ETag` = `version`; writes require `If-Match` (or `version` in body); 409 on mismatch |
+| Optimistic concurrency | `ETag` = `version`; replace and compare-and-set writes require `If-Match` (or `version` in body); 409 on mismatch. Merge-patch without a precondition is applied atomically to the latest version (C10, per-field last-writer-wins) |
 | Partial update | JSON Merge Patch (RFC 7396), `Content-Type: application/merge-patch+json` |
 | Errors | Problem Details (RFC 9457), `application/problem+json`, stable `code` field mapped to CLI exit codes |
 
@@ -107,7 +107,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 | --- | --- | --- |
 | `not_found` | 404 | No such resource, or not visible to the caller |
 | `already_exists` | 409 | Create on an existing type + plan + id |
-| `version_conflict` | 409 | Optimistic concurrency check failed (`If-Match` or replace `version`) |
+| `version_conflict` | 409 | Optimistic concurrency check failed (`If-Match` or `version` on replace and compare-and-set writes) |
 | `invalid` | 400 | Malformed or invalid request body |
 | `schema_violation` | 422 | Body violates the type's JSON Schema |
 | `cycle` | 422 | Write would close a cycle in `parent` or `blockedBy` |
@@ -143,7 +143,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 
 1. Allocate the id if the type uses day counters (`id_counter` row update).
 2. Admission: JSON Schema validation of the body, then validating hooks (holder check, plan visibility of references, `dag-cycle-check`).
-3. Write `resource` with `UPDATE ... WHERE version = :expected` (create: `INSERT`, PK violation → 409).
+3. Write `resource`: replace and compare-and-set with `UPDATE ... WHERE version = :expected` (create: `INSERT`, PK violation → 409); merge-patch without a precondition reads the latest row under `SELECT ... FOR UPDATE`, applies the patch, then writes (C10).
 4. Bump the revision counter, set `version` = new revision.
 5. Insert `event` and `audit` rows; `NOTIFY` after commit.
 

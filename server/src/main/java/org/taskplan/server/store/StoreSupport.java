@@ -1,0 +1,290 @@
+package org.taskplan.server.store;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
+import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
+import org.taskplan.server.core.ApiExceptions.InvalidException;
+import org.taskplan.server.core.ApiExceptions.NotFoundException;
+import org.taskplan.server.core.ApiExceptions.VersionConflictException;
+import org.taskplan.server.core.ErrorCode;
+import org.taskplan.server.core.Event;
+import org.taskplan.server.core.Event.EventType;
+import org.taskplan.server.core.ListQuery;
+import org.taskplan.server.core.ListResult;
+import org.taskplan.server.core.Mutation;
+import org.taskplan.server.core.Resource;
+import org.taskplan.server.core.ResourceKey;
+import org.taskplan.server.core.Selectors;
+import org.taskplan.server.core.Selectors.SortKey;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Logic shared by the storage backends: storage order, expiry, list paging and the validation of an atomic batch.
+ * Backends differ only in how they persist the state; these rules are the ones the SPI contract states.
+ */
+public final class StoreSupport {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    /** Storage order: type, then plan, then id. Lists within one type are therefore ordered by (plan, id). */
+    public static final Comparator<ResourceKey> ORDER = Comparator.comparing(ResourceKey::type)
+            .thenComparing(ResourceKey::plan)
+            .thenComparing(ResourceKey::id);
+
+    private StoreSupport() {}
+
+    /**
+     * The effect of a validated batch, not yet applied.
+     *
+     * @param events one event per mutation, in batch order
+     * @param changes the final state per key touched by the batch; null means deleted
+     * @param results the stored resources of the create and update mutations, in batch order
+     * @param revision the revision after the batch
+     */
+    public record Plan(List<Event> events, Map<ResourceKey, Resource> changes, List<Resource> results, long revision) {}
+
+    /** The stored resource under {@code key} if it is live (present and not expired) at {@code now}, else null. */
+    public static Resource live(Map<ResourceKey, Resource> objects, ResourceKey key, Instant now) {
+        Resource resource = objects.get(key);
+        return resource == null || resource.isExpired(now) ? null : resource;
+    }
+
+    /**
+     * Validates the batch against the state, seeing the batch's own earlier writes, and returns its effect. Nothing is
+     * applied; a failing mutation fails the whole batch.
+     *
+     * @throws AlreadyExistsException create on a live key
+     * @throws NotFoundException update or delete of an absent key
+     * @throws VersionConflictException expected version mismatch
+     */
+    public static Plan plan(Map<ResourceKey, Resource> objects, List<Mutation> mutations, long revision, Instant now) {
+        Map<ResourceKey, Resource> changes = new HashMap<>();
+        List<Event> events = new ArrayList<>();
+        List<Resource> results = new ArrayList<>();
+        long next = revision;
+        for (Mutation mutation : mutations) {
+            next++;
+            switch (mutation) {
+                case Mutation.Create create -> {
+                    ResourceKey key = ResourceKey.of(create.resource());
+                    if (current(objects, changes, key, now) != null) {
+                        throw new AlreadyExistsException("resource already exists: " + key, key.toString());
+                    }
+                    Resource stored = create.resource().withVersion(next);
+                    changes.put(key, stored);
+                    events.add(new Event(EventType.ADDED, key, next, stored));
+                    results.add(stored);
+                }
+                case Mutation.Update update -> {
+                    ResourceKey key = ResourceKey.of(update.resource());
+                    Resource before = requireCurrent(objects, changes, key, now);
+                    checkVersion(before, update.expectedVersion(), key);
+                    Resource stored = update.resource().withVersion(next);
+                    changes.put(key, stored);
+                    events.add(new Event(EventType.MODIFIED, key, next, stored));
+                    results.add(stored);
+                }
+                case Mutation.Delete delete -> {
+                    ResourceKey key = delete.key();
+                    Resource before = requireCurrent(objects, changes, key, now);
+                    checkVersion(before, delete.expectedVersion(), key);
+                    changes.put(key, null);
+                    events.add(new Event(EventType.DELETED, key, next, before));
+                }
+            }
+        }
+        return new Plan(events, changes, results, next);
+    }
+
+    /**
+     * One page of resources matching {@code query}, in the query's sort order (default: {@code createdTime}, then plan and
+     * id). A continue token names the last item returned; the next page starts after it in the same order. The token
+     * carries a hash of the query, so it is refused for any other query.
+     *
+     * @param objects every stored resource, in {@link #ORDER}
+     * @throws InvalidException {@code invalid} (400) for a malformed or foreign continue token
+     */
+    public static ListResult page(
+            NavigableMap<ResourceKey, Resource> objects, ListQuery query, Instant now, long revision) {
+        List<SortKey> sort = query.sort().isEmpty() ? ListQuery.DEFAULT_SORT : query.sort();
+        List<Row> rows = new ArrayList<>();
+        for (Map.Entry<ResourceKey, Resource> entry : objects.entrySet()) {
+            ResourceKey key = entry.getKey();
+            if (!key.type().equals(query.type())) {
+                continue;
+            }
+            Resource resource = entry.getValue();
+            if (resource.isExpired(now) || !planMatches(query, key.plan())) {
+                continue;
+            }
+            if (!query.labelSelector().matches(resource.labels())
+                    || !query.fieldSelector().matches(resource)) {
+                continue;
+            }
+            List<JsonNode> values = new ArrayList<>(sort.size());
+            for (SortKey sortKey : sort) {
+                values.add(Selectors.sortValue(resource, sortKey.path()));
+            }
+            rows.add(new Row(key, resource, values));
+        }
+        rows.sort((a, b) -> compareRows(a, b, sort));
+
+        Cursor cursor = decodeCursor(query, sort);
+        int start = 0;
+        if (cursor != null) {
+            while (start < rows.size() && compareRows(rows.get(start), cursor, sort) <= 0) {
+                start++;
+            }
+        }
+        List<Resource> items = new ArrayList<>();
+        String next = null;
+        for (int i = start; i < rows.size(); i++) {
+            if (query.limit() > 0 && items.size() == query.limit()) {
+                next = encodeCursor(query, rows.get(i - 1));
+                break;
+            }
+            items.add(rows.get(i).resource());
+        }
+        return new ListResult(items, revision, next);
+    }
+
+    /** One resource of a list with its sort values. */
+    private record Row(ResourceKey key, Resource resource, List<JsonNode> values) {}
+
+    /** A position in the sort order: the sort values and key of the last item of the previous page. */
+    private record Cursor(List<JsonNode> values, ResourceKey key) {}
+
+    private static int compareRows(Row a, Row b, List<SortKey> sort) {
+        return compareTuples(a.values(), a.key(), b.values(), b.key(), sort);
+    }
+
+    private static int compareRows(Row a, Cursor b, List<SortKey> sort) {
+        return compareTuples(a.values(), a.key(), b.values(), b.key(), sort);
+    }
+
+    private static int compareTuples(
+            List<JsonNode> av, ResourceKey ak, List<JsonNode> bv, ResourceKey bk, List<SortKey> sort) {
+        for (int i = 0; i < sort.size(); i++) {
+            int c = Selectors.compareValues(av.get(i), bv.get(i));
+            if (c != 0) {
+                return sort.get(i).descending() ? -c : c;
+            }
+        }
+        return ORDER.compare(ak, bk);
+    }
+
+    private static boolean planMatches(ListQuery query, String candidate) {
+        if (query.plans().isEmpty()) {
+            return true;
+        }
+        for (String plan : query.plans()) {
+            if (candidate.equals(plan) || (query.includeSubPlans() && candidate.startsWith(plan + "."))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String encodeCursor(ListQuery query, Row last) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("f", fingerprintOf(query));
+        ArrayNode values = node.putArray("v");
+        for (JsonNode value : last.values()) {
+            if (value == null) {
+                values.addNull();
+            } else {
+                values.add(value);
+            }
+        }
+        node.put("p", last.key().plan());
+        node.put("i", last.key().id());
+        return Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(JSON.writeValueAsString(node).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static Cursor decodeCursor(ListQuery query, List<SortKey> sort) {
+        if (query.continueToken() == null) {
+            return null;
+        }
+        JsonNode node;
+        try {
+            String raw = new String(Base64.getUrlDecoder().decode(query.continueToken()), StandardCharsets.UTF_8);
+            node = JSON.readTree(raw);
+        } catch (IllegalArgumentException | JacksonException e) {
+            throw invalidToken("invalid continue token");
+        }
+        JsonNode fingerprint = node == null ? null : node.get("f");
+        JsonNode values = node == null ? null : node.get("v");
+        JsonNode plan = node == null ? null : node.get("p");
+        JsonNode id = node == null ? null : node.get("i");
+        if (fingerprint == null || values == null || !values.isArray() || plan == null || id == null) {
+            throw invalidToken("invalid continue token");
+        }
+        if (!fingerprint.isString() || !fingerprint.stringValue().equals(fingerprintOf(query))) {
+            throw invalidToken("continue token belongs to another query");
+        }
+        if (values.size() != sort.size()) {
+            throw invalidToken("continue token does not match the sort order");
+        }
+        List<JsonNode> sortValues = new ArrayList<>();
+        for (JsonNode value : values) {
+            sortValues.add(value.isNull() ? null : value);
+        }
+        return new Cursor(sortValues, new ResourceKey(query.type(), plan.stringValue(), id.stringValue()));
+    }
+
+    private static String fingerprintOf(ListQuery query) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(query.fingerprint().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private static InvalidException invalidToken(String detail) {
+        return new InvalidException(ErrorCode.INVALID, detail, List.of());
+    }
+
+    /** Like {@link #live} but sees the batch's staged state first. */
+    private static Resource current(
+            Map<ResourceKey, Resource> objects, Map<ResourceKey, Resource> changes, ResourceKey key, Instant now) {
+        if (changes.containsKey(key)) {
+            Resource staged = changes.get(key);
+            return staged == null || staged.isExpired(now) ? null : staged;
+        }
+        return live(objects, key, now);
+    }
+
+    private static Resource requireCurrent(
+            Map<ResourceKey, Resource> objects, Map<ResourceKey, Resource> changes, ResourceKey key, Instant now) {
+        Resource resource = current(objects, changes, key, now);
+        if (resource == null) {
+            throw new NotFoundException("no such resource: " + key, key.toString());
+        }
+        return resource;
+    }
+
+    private static void checkVersion(Resource current, Long expected, ResourceKey key) {
+        if (expected != null && expected != current.version()) {
+            throw new VersionConflictException(
+                    "version " + expected + " is stale, current version is " + current.version(), key.toString());
+        }
+    }
+}

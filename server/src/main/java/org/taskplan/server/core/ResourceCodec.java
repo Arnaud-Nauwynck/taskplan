@@ -128,7 +128,8 @@ public final class ResourceCodec {
         return MAPPER.writeValueAsString(out);
     }
 
-    private static Map<String, String> parseLabels(JsonNode value) {
+    /** Parses a client-sent labels object (string values only), checking the key and value rules. */
+    public static Map<String, String> parseLabels(JsonNode value) {
         if (value == null || value.isNull()) {
             return Map.of();
         }
@@ -145,7 +146,8 @@ public final class ResourceCodec {
         return ResourceNames.checkLabels(labels);
     }
 
-    private static Instant parseTime(JsonNode value, String field) {
+    /** Parses an ISO-8601 UTC string field such as {@code expireTime}. */
+    public static Instant parseTime(JsonNode value, String field) {
         if (value == null || !value.isString()) {
             throw new ResourceValidationException(field + " must be an ISO-8601 UTC string");
         }

@@ -1,0 +1,18 @@
+{
+  "id": "task",
+  "idStrategy": "day",
+  "scope": "plan",
+  "builtin": true,
+  "indexedFields": ["status", "priority", "parent", "blockedBy[]", "workspace"],
+  "textFields": ["title", "spec"],
+  "printerColumns": [
+    { "name": "ID", "jsonPath": "$.id", "type": "string" },
+    { "name": "STATUS", "jsonPath": "$.status", "type": "string" },
+    { "name": "PRIORITY", "jsonPath": "$.priority", "type": "integer" },
+    { "name": "TITLE", "jsonPath": "$.title", "type": "string" }
+  ],
+  "references": [
+    { "field": "parent", "targetType": "task", "many": false },
+    { "field": "blockedBy", "targetType": "task", "many": true }
+  ]
+}

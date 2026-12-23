@@ -11,6 +11,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.taskplan.server.core.IdGenerator;
+import org.taskplan.server.core.ResourceStore;
 
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -21,6 +22,9 @@ class InfoEndpointTest {
 
     @Autowired
     IdGenerator ids;
+
+    @Autowired
+    ResourceStore store;
 
     @Test
     void infoReportsTimezoneTodayAndRevision() {
@@ -35,7 +39,7 @@ class InfoEndpointTest {
                 .jsonPath("$.apiVersions[0]")
                 .isEqualTo("v1")
                 .jsonPath("$.revision")
-                .isEqualTo(0)
+                .isEqualTo(Math.toIntExact(store.currentRevision()))
                 .jsonPath("$.version")
                 .isNotEmpty()
                 .jsonPath("$.today")

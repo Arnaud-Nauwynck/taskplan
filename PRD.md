@@ -30,7 +30,7 @@ Every system centres on one entity, the issue, with the same minimal field set. 
 | ID | MUST | Stable, human-readable, short; immutable after creation |
 | Title | MUST | Single line, required |
 | Description | MUST | Markdown body |
-| Status | MUST | Configurable states mapped to fixed categories (see Workflow) |
+| Status | MUST | One of five fixed categories: backlog, unstarted, started, completed, canceled (see Workflow) |
 | Type | MUST | At least bug, feature, task, epic; extensible |
 | Priority | MUST | Ordered scale, \~5 levels including “none” |
 | Assignee | MUST | Zero or one in v1; multi-assignee optional (GitHub allows several) |
@@ -47,18 +47,18 @@ Every system centres on one entity, the issue, with the same minimal field set. 
 
 ## Workflow
 
-All four systems reduce to the same status categories: teams name and add statuses freely, but each maps to one fixed category. v1 must ship configurable statuses per container, each bound to one of these five categories, so that reports, the “ready” query and imports work across custom workflows.
+All four systems reduce to the same status categories. v1 has exactly these five categories and no custom status names: every task `status` is one of them, so that reports, the “ready” query and imports work the same way in every container. Custom status names per container (each bound to one category) are a later extension, to be added as an optional `statusName` field validated against a per-plan workflow resource that maps names to categories.
 
 *Diagram: Five status categories cover all four systems (status categories · 4 forward steps, 1 exit)*
 
-Custom statuses map onto these fixed categories\
+Every status belongs to one of these fixed categories (v1: no custom names)\
 Backlog · triage, backlog\
 Unstarted · todo, ready\
 Started · in progress, review\
 Completed · done, closed\
 Canceled · won't do, duplicate\
 abandoned\
-Blocked is derived from open blockers, not a category (Beads stores it as a status)
+Blocked is derived from open blockers, not a category (Beads stores it as a status); it is never stored in `status`
 
 Open and closed are the only states GitHub knows natively; Backlog, Unstarted and Started all map to open, Completed and Canceled to closed with a close reason.
 
@@ -171,7 +171,9 @@ taskplan is designed like Kubernetes: a minimal, generic API server over an inte
 - `expireTime` (optional, server time only): an expired resource is treated as absent: reads and lists skip it, a create on its key replaces it, and the core reaper deletes it later. Claims and heartbeats need no special code and no operator.
 - Body fields: anything the type needs (e.g. task: `title`, `status`, `priority`, `blockedBy`); the core stores and returns them without interpreting them, apart from validating them against the type's optional JSON Schema.
 - Generic verbs for every type: create, get, list (label selector + simple field filters), replace (with `version`), merge-patch, delete, watch.
+- Concurrency (C10): a merge-patch may be sent without a `version` precondition. The server applies it atomically to the latest version inside the write transaction, so writers that touch disjoint fields (agent fields, scheduler `workspace`, runner status, the ready operator's `labels.ready`) never conflict; for the same field, the last writer wins. Replace and compare-and-set writes (lease renew, workspace `usage` admission, the scheduler's task bind) must send the expected `version` and get 409 on mismatch.
 
+  Decided: option (b), per-field merge-patch with `version` required only for replace and compare-and-set. Rejected: a `/status` subresource with its own RBAC verb (a second write path for the same resource and a second resource to watch), and server-side-apply managed fields (ownership bookkeeping per field is more than the v1 generic core needs). The admission hooks still see the full merged result, so the guard rules stay on the resource.
 **Task semantics on top of a generic core**
 
 Tasks, comments, claims and the DAG are just types plus reconcilers; none are hardcoded in the API server.
@@ -302,7 +304,7 @@ taskplan is client-server: a single `taskplan` executable is the only client, a 
 **Server owns**
 
 - DAG integrity: cycle detection, hierarchy, cross-container links.
-- Ready computation for `next`, ordering, and atomic claim (`next --claim`).
+- Ready computation for `next`, ordering, and the atomic claim of each candidate (lease create). `next --claim` is a client loop over these (see Claim semantics), not a server endpoint.
 - Claim leases: compare-and-set, TTL expiry, holder checks.
 - Audit log, auth, permissions, webhooks.
 
@@ -319,7 +321,7 @@ taskplan is client-server: a single `taskplan` executable is the only client, a 
 | `claim` | `POST /tasks/{id}/claim` | 200 | 409 already claimed |
 | `unclaim` | `DELETE /tasks/{id}/claim` | 200 | 409 not the holder |
 | `next` | `GET /tasks/ready?limit=&label=&type=` | 200 | — |
-| `next --claim` | `POST /tasks/ready/claim` | 200 | 204 nothing ready |
+| `next --claim` | `GET /tasks/ready`, then `POST /tasks/{id}/claim` per candidate (client loop) | 200 | 204 nothing ready |
 
 **Exit codes**
 
@@ -392,7 +394,7 @@ The server also exposes every REST endpoint as an MCP tool, so agents can use ta
 | `claim_task` | `POST /tasks/{id}/claim` |
 | `unclaim_task` | `DELETE /tasks/{id}/claim` |
 | `list_ready` | `GET /tasks/ready` |
-| `claim_next` | `POST /tasks/ready/claim` |
+| `claim_next` | client loop: `GET /tasks/ready`, then `POST /tasks/{id}/claim` per candidate |
 | `get_graph` | `GET /graph` |
 | `search_tasks` | `GET /tasks` (filters, paging) |
 
@@ -404,7 +406,7 @@ Open points:
 
 ## Data model and storage
 
-A small set of built-in resource types defines the system; all other types are registered on top. Built-in types listed so far: `plan`, `task` and `workspace` (detailed below); others to follow.
+A small set of built-in resource types defines the system; all other types are registered on top. Built-in types listed so far: `plan`, `type`, `task` and `workspace` (detailed below); others to follow.
 
 ### Built-in type: plan
 
@@ -452,6 +454,59 @@ Open points:
 - [x] Plan moves / renames: allowed, given that ids embed the path?
 
   Decided: not supported in v1. The plan path is part of every resource's identity and REST path, and references written by clients and agents would silently break. Moving work means creating it in the new plan (an export / import tool can come later). Rejected: renames that rewrite every contained resource and reference (a large, non-atomic operation for little v1 value).
+
+### Built-in type: type
+
+A `type` resource registers a resource type at runtime, without a server change: the CRD analogue. The core reads the registry on startup and on every change of a `type` resource, and then serves the new type through the generic verbs and REST path `/plans/{plan}/{type}`.
+
+**Fields**
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `id` | yes | The type name: lowercase, `[a-z][a-z0-9-]{0,62}`, immutable. Unique across all types |
+| `schema` | no | JSON Schema 2020-12 for the body (see the schema decision). Absent means schemaless |
+| `idStrategy` | yes | `day` (server-generated `yyyy-mm-dd:N`) or `name` (client-provided id matching the type's `idPattern`, default `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`) |
+| `scope` | yes | `plan` (default in examples): resources belong to one plan and its sub-plans. `root`: resources live only in the server root plan and are visible server-wide, like `role` |
+| `indexedFields` | no | Body field paths usable in `fieldSelector` and `sort`, e.g. `status`, `priority`, `parent`; a path ending in `[]` indexes list membership, e.g. `blockedBy[]` |
+| `textFields` | no | Body fields searched by full-text search, e.g. `title`, `spec` |
+| `printerColumns` | no | `{name, jsonPath, type}` with `type` one of `string`, `integer`, `number`, `boolean`, `date`; used by the CLI table output and the UI generic grid |
+| `references` | no | `{field, targetType, many}`: body fields that hold ids of other resources, so the graph, the reference-visibility hook and garbage collection know them |
+| `builtin` | server | `true` for types shipped with the server; set by the server only, and such types are not deletable |
+
+The `type` resources live in the server root plan (the top of the plan tree, which is the only place server-wide types, roles and hooks are defined).
+
+**Example: the built-in task type**
+
+```json
+{
+  "type": "type",
+  "plan": "root",
+  "id": "task",
+  "builtin": true,
+  "idStrategy": "day",
+  "scope": "plan",
+  "schema": { "$ref": "urn:taskplan:schema:task" },
+  "indexedFields": ["status", "priority", "parent", "blockedBy[]", "workspace"],
+  "textFields": ["title", "spec"],
+  "printerColumns": [
+    { "name": "ID", "jsonPath": "$.id", "type": "string" },
+    { "name": "STATUS", "jsonPath": "$.status", "type": "string" },
+    { "name": "PRIORITY", "jsonPath": "$.priority", "type": "integer" },
+    { "name": "TITLE", "jsonPath": "$.title", "type": "string" }
+  ],
+  "references": [
+    { "field": "parent", "targetType": "task", "many": false },
+    { "field": "blockedBy", "targetType": "task", "many": true }
+  ]
+}
+```
+
+**Lifecycle rules**
+
+- Registration: a `type` create in the root plan is validated: the name pattern, a valid JSON Schema (when present), every `indexedFields`, `textFields`, `printerColumns` and `references` path must exist in that schema when the type has one, and every `targetType` must be an existing type. Invalid registrations return 422. Because the registry is a resource, it is itself subject to the generic write rules (`version`, admission, audit).
+- Update: `idStrategy`, `scope` and the name are immutable. The schema changes additively only (new optional fields, new types; removing, renaming, requiring or re-meaning a field is a breaking change and needs a new type name, see API versioning). Adding an index is allowed and builds it in the background; removing one is allowed and drops it.
+- Deletion: forbidden (409) while resources of the type exist; a built-in type is never deletable. Deleting an empty custom type removes it from the registry.
+- Versioning: a type has no version of its own in v1; compatibility is governed by the additive-only rule above.
 
 ### Built-in type: task
 
@@ -564,7 +619,9 @@ Open points:
 - [x] Unknown extra body fields: accepted as extensions, or rejected unless declared?
 
   Decided: accepted by default. Schemas use `additionalProperties: true` unless the type opts into strict mode with `additionalProperties: false`; built-in types, `task` included, stay open so extension fields work without a schema change. Unknown fields are stored and returned unchanged. Rejected: strict by default (every extension would need a type change).
-- [ ] Custom status names per plan mapped to the five categories, or categories only?
+- [x] Custom status names per plan mapped to the five categories, or categories only?
+
+  Decided: categories only in v1. The task `status` field takes exactly `backlog`, `unstarted`, `started`, `completed` or `canceled`; the Workflow section states this scope. Custom status names are a later extension: an optional `statusName` field validated against a per-plan workflow resource that maps names to categories, added without changing the category semantics. Rejected: configurable names per container in v1 (every consumer of status, including the ready query, reports and imports, would have to resolve per-plan workflows, which the generic core does not need).
 - [x] `blockedBy` stored on the task (one write) versus separate `link` resources (typed edges: blocks, relates, duplicates)?
 
   Decided: on the task. `blockedBy` and `parent` are body fields, written in the same call as the task, guarded by the same `version` and checked synchronously by `dag-cycle-check`; any further v1 relations are list fields on the task as well (the relation set is decided with C6). Reverse directions (blocks, children) are computed by the server from its edge index and never stored. Rejected: separate `link` resources (two or more writes per task with no transaction across them, a second resource to watch and garbage-collect, and the cycle check would span types).
@@ -775,7 +832,11 @@ Agents drive taskplan through seven minimal shell commands. Every command prints
 **`next` definition**
 
 - Ready = Unstarted or Backlog, unclaimed (or lease expired), all `blocks` predecessors closed.
-- Ordered by priority, then age; `next --claim` closes the race between listing and claiming.
+- Ordered by priority, then age.
+- `next --claim` (CLI and MCP) is a client loop, not a server endpoint: list the ready tasks, shuffle the first K (default 5) to reduce collisions between agents, try to create the lease for each in turn, and on 409 move to the next candidate. Exit code 2 if none could be claimed.
+- The lease create is validated on the server: an admission hook re-checks the task's readiness against the DAG index and rejects with 409 if it is no longer ready, which closes the race between listing and claiming.
+
+  Decided: client loop in v1, so the core stays generic and `next --claim` is composed from `list` and `lease create`. Rejected: a server endpoint `POST /tasks/ready/claim` (it would put task-specific ready and claim logic into the core, and the Architecture section named it while Differentiators described the loop).
 
 **Conventions**
 
@@ -898,7 +959,7 @@ The core design (generic API server, plans, informers, workspace pools, taskruns
 
 | # | Topic | Why it matters / proposal |
 | --- | --- | --- |
-| D1 | Type registration (`type` built-in resource, CRD analogue) | Extensibility claim depends on it: name, schema, scope (plan or global), id strategy (day counter or name), printer columns for CLI and UI grid, versioning. |
+| D1 | Resolved: type registration (`type` built-in resource, CRD analogue) | See Built-in type: type: fields, example task type, registration, update and deletion rules. |
 | D2 | Built-in types not yet specified: `comment`, `lease`, `host` (if kept), `artifact`/output | Each needs fields, id strategy, owner and lifecycle; `lease` is load-bearing for claims and heartbeats. |
 | D3 | Garbage collection: owner references, cascading delete, finalizers | Deleting a task (comments, leases, taskruns), a plan (whole subtree, only with `?cascade=true` by an admin, see Built-in type: plan), a busy workspace. Kubernetes `ownerReferences` + finalizers fit the generic core. |
 | D4 | Querying generic JSON | Filters on body fields, sort, paging, full-text search over opaque documents: define the query surface (label selectors + field selectors + text) and which fields are indexed (declared in the type). |
@@ -916,7 +977,7 @@ The core design (generic API server, plans, informers, workspace pools, taskruns
 ## Risks
 
 - Kubernetes-style generality adds conceptual load: users must learn plans, types, leases, operators. Mitigate with batteries-included defaults (built-in types and operators on by default, task-centric CLI shortcuts).
-- Eventual consistency of the `ready` label: `next` can return a task whose blocker reopened a moment ago. The claim path should re-check blockers at admission, or accept and document the race.
+- Eventual consistency of the `ready` label: `next` can return a task whose blocker reopened a moment ago. Mitigated: the lease create re-checks readiness at admission (see Claim semantics); the race between admission and write is accepted and documented.
 - Day-based ids reset at midnight: agents that persist short ids break; enforce canonical ids everywhere (already stated) and reject short forms in the API.
 - Scope breadth: tracker + scheduler + runner + workspace manager + web UI + MCP is several products. The milestone cut (M5) is the main risk control.
 

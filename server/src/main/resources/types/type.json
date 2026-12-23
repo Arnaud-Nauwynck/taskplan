@@ -1,0 +1,12 @@
+{
+  "id": "type",
+  "idStrategy": "name",
+  "scope": "root",
+  "builtin": true,
+  "indexedFields": ["scope", "idStrategy"],
+  "printerColumns": [
+    { "name": "NAME", "jsonPath": "$.id", "type": "string" },
+    { "name": "ID_STRATEGY", "jsonPath": "$.idStrategy", "type": "string" },
+    { "name": "SCOPE", "jsonPath": "$.scope", "type": "string" }
+  ]
+}

@@ -20,6 +20,61 @@ public final class ApiExceptions {
         }
     }
 
+    /** 404 {@code unknown_type}: the type is not registered (no built-in type of that name, and no registry entry). */
+    public static class UnknownTypeException extends ApiException {
+        private static final long serialVersionUID = 1L;
+
+        public UnknownTypeException(String type) {
+            super(ErrorCode.UNKNOWN_TYPE, "unknown resource type '" + type + "'");
+        }
+    }
+
+    /** 409 {@code inherited_object}: a write through a descendant plan to an object owned by an ancestor (PRD.md, Plan). */
+    public static class InheritedObjectException extends ApiException {
+        private static final long serialVersionUID = 1L;
+
+        public InheritedObjectException(String resourceKey, String owningPlan) {
+            super(
+                    ErrorCode.INHERITED_OBJECT,
+                    ErrorCode.INHERITED_OBJECT.status(),
+                    "object " + resourceKey + " is owned by plan '" + owningPlan + "'; write it through that plan",
+                    List.of(),
+                    resourceKey,
+                    Map.of("owningPlan", owningPlan));
+        }
+    }
+
+    /** 409 {@code plan_not_empty}: deleting a plan that still has sub-plans or resources (PRD.md, Plan). */
+    public static class PlanNotEmptyException extends ApiException {
+        private static final long serialVersionUID = 1L;
+
+        public PlanNotEmptyException(String plan) {
+            super(
+                    ErrorCode.PLAN_NOT_EMPTY,
+                    ErrorCode.PLAN_NOT_EMPTY.status(),
+                    "plan '" + plan + "' still has sub-plans or resources; delete them first",
+                    List.of(),
+                    null,
+                    Map.of());
+        }
+    }
+
+    /** 409 with one of the type-registry codes: {@code type_in_use} or {@code builtin_type}. */
+    public static class TypeConflictException extends ApiException {
+        private static final long serialVersionUID = 1L;
+
+        public TypeConflictException(ErrorCode code, String detail, String resourceKey) {
+            super(requireTypeConflict(code), code.status(), detail, List.of(), resourceKey, Map.of());
+        }
+
+        private static ErrorCode requireTypeConflict(ErrorCode code) {
+            return switch (code) {
+                case TYPE_IN_USE, BUILTIN_TYPE -> code;
+                default -> throw new IllegalArgumentException("not a type conflict code: " + code);
+            };
+        }
+    }
+
     /** 409 {@code already_exists}: create on an existing type + plan + id. */
     public static class AlreadyExistsException extends ApiException {
         private static final long serialVersionUID = 1L;
@@ -67,7 +122,7 @@ public final class ApiExceptions {
 
         private static ErrorCode requireInvalid(ErrorCode code) {
             return switch (code) {
-                case INVALID, SCHEMA_VIOLATION, CYCLE, INVALID_REFERENCE -> code;
+                case INVALID, INVALID_TYPE, SCHEMA_VIOLATION, CYCLE, INVALID_REFERENCE -> code;
                 default -> throw new IllegalArgumentException("not an invalid-request code: " + code);
             };
         }

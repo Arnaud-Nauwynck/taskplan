@@ -1,13 +1,20 @@
 package org.taskplan.server;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Clock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.taskplan.server.core.IdGenerator;
+import org.taskplan.server.core.Plans;
+import org.taskplan.server.core.Resource;
+import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.TypeCatalog;
 import org.taskplan.server.store.memory.InMemoryResourceStore;
+import org.taskplan.server.watch.WatchHub;
 
-/** Wires the generic core. The in-memory store is replaced by the file backend once it exists (taskplan-rxz.10). */
+/** Wires the generic core. The in-memory store is replaced by the file backend in taskplan-5mn. */
 @Configuration(proxyBeanMethods = false)
 class TaskplanConfiguration {
 
@@ -19,6 +26,41 @@ class TaskplanConfiguration {
     @Bean
     ResourceStore resourceStore(Clock clock) {
         return new InMemoryResourceStore(clock);
+    }
+
+    /**
+     * The type registry. Creates the root plan and the missing built-in definitions, then loads the registry from the
+     * store, so it starts with every type and keeps following writes to type resources.
+     */
+    @Bean
+    TypeCatalog typeCatalog(ResourceStore store, Clock clock) {
+        ResourceKey rootKey = ResourceKey.of(BuiltinTypes.rootPlan(clock));
+        if (store.get(rootKey).isEmpty()) {
+            store.create(BuiltinTypes.rootPlan(clock));
+        }
+        try {
+            for (Resource definition : BuiltinTypes.load(clock)) {
+                if (store.get(ResourceKey.of(definition)).isEmpty()) {
+                    store.create(definition);
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot read the built-in type definitions", e);
+        }
+        TypeCatalog catalog = new TypeCatalog(store);
+        catalog.load();
+        return catalog;
+    }
+
+    @Bean
+    Plans plans(ResourceStore store, TypeCatalog types) {
+        return new Plans(store, types);
+    }
+
+    /** The watch engine: follows the store and serves watches (see taskplan-rxz.8). Closed with the context. */
+    @Bean
+    WatchHub watchHub(ResourceStore store) {
+        return new WatchHub(store, WatchHub.DEFAULT_RING_CAPACITY);
     }
 
     @Bean
