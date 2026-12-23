@@ -18,6 +18,16 @@ management:
   info:
     build:
       enabled: true
+  tracing:
+    # Distributed tracing is off by default: no span is created or exported unless the sampling probability is raised
+    # (MANAGEMENT_TRACING_SAMPLING_PROBABILITY=1.0). A request that carries a sampled traceparent is traced regardless
+    # (parent-based sampling), so the CLI and runner traces reach the server's spans.
+    sampling:
+      probability: 0.0
+  otlp:
+    tracing:
+      # OTLP/HTTP collector, same base as OTEL_EXPORTER_OTLP_ENDPOINT. Only sampled spans are exported.
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
 
 logging:
   structured:

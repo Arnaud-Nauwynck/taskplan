@@ -1197,7 +1197,7 @@ Open point (not blocking v1): workspace ids such as `host/repo/slot-1` contain `
 
 ### Built-in type: artifact
 
-An artifact is a named output of a run or a task: a log, a transcript, a diff or a file. It is the storage behind `taskrun.outputRef` and the way a runner hands results to the API. Artifacts are write-once: the runner creates the artifact when the run has ended, so a partial log never becomes an artifact. Live output while the run is still going is out of scope here (taskrun tail, PRD-technical.md, Operators and runner).
+An artifact is a named output of a run or a task: a log, a transcript, a diff or a file. It is the storage behind `taskrun.outputRef` and the way a runner hands results to the API. Artifacts are write-once: each one is created in one request and never changed. A run's log is a series of `log` artifacts (chunks) created while the run goes on: the runner sends a chunk when it is full and publishes the partial chunk every few seconds, so `taskplan logs <taskrun-id> -f` follows the output live through a watch on the label `taskrun=<id>`. The taskrun's `outputRef` is the first chunk; the chunks are numbered by `chunk` from 0 (taskplan-98b.18).
 
 **Id and owner**
 
@@ -1211,6 +1211,7 @@ An artifact is a named output of a run or a task: a log, a transcript, a diff or
 | `taskrun` | no | runner | Taskrun that produced it; at least one of `taskrun` or `task` is required |
 | `task` | no | runner | Task the output belongs to (absent for ad-hoc runs without a task) |
 | `kind` | yes | runner | `log`, `transcript`, `diff` or `file` |
+| `chunk` | no | runner | Position of a `log` chunk of a run, from 0 |
 | `contentType` | yes | runner | MIME type, e.g. `text/plain`, `application/json`, `text/x-diff` |
 | `size` | yes | server | Content size in bytes |
 | `sha256` | yes | server | Hex digest of the content; checked by the runner on download |

@@ -33,7 +33,7 @@ public final class ArtifactContentHook implements AdmissionHook {
     static final int MAX_INLINE = 256 * 1024;
 
     private static final List<String> FIELDS =
-            List.of("taskrun", "task", "kind", "contentType", "contentEncoding", "content", "size", "sha256");
+            List.of("taskrun", "task", "kind", "chunk", "contentType", "contentEncoding", "content", "size", "sha256");
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Override

@@ -13,19 +13,26 @@ import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.taskplan.cli.config.ClientConfig;
+import org.taskplan.cli.trace.SpanExporter;
+import org.taskplan.cli.trace.TraceContext;
 
 /**
  * The HTTP layer every command uses: one call per request, JSON bodies, bearer auth, and a result that keeps the response
  * body as received. Paths are relative to the API base path {@value #BASE_PATH}.
  *
  * <p>Headers sent: {@code Authorization: Bearer} when a token is set, {@code Taskplan-Agent} when an agent is set,
- * {@code User-Agent: taskplan/<version>} always. Tracing ({@code traceparent}) is not implemented yet.
+ * {@code User-Agent: taskplan/<version>} always, and {@code traceparent} (W3C trace context) on every request: a child of the
+ * {@code TRACEPARENT} environment variable when set, else a new root trace when {@code OTEL_EXPORTER_OTLP_ENDPOINT} is set,
+ * else none. With a collector, each request exports one client span ({@link SpanExporter}).
  */
 public final class ApiClient {
 
@@ -46,13 +53,18 @@ public final class ApiClient {
     private final HttpClient http;
     private final Duration timeout;
     private final String userAgent;
+    private final TraceContext parentTrace;
+    private final SpanExporter exporter;
 
-    private ApiClient(ClientConfig config, Duration timeout, HttpClient http) {
+    private ApiClient(
+            ClientConfig config, Duration timeout, HttpClient http, TraceContext parentTrace, SpanExporter exporter) {
         this.config = config;
         this.baseUrl = stripTrailingSlashes(config.url()) + BASE_PATH;
         this.timeout = timeout;
         this.http = http;
         this.userAgent = "taskplan/" + version();
+        this.parentTrace = parentTrace;
+        this.exporter = exporter;
     }
 
     /**
@@ -66,7 +78,12 @@ public final class ApiClient {
                 .connectTimeout(timeout)
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
-        return new ApiClient(config, timeout, http);
+        return new ApiClient(
+                config,
+                timeout,
+                http,
+                TraceContext.fromEnv(env),
+                SpanExporter.fromEnv(env).orElse(null));
     }
 
     /** The request timeout in use. */
@@ -103,18 +120,52 @@ public final class ApiClient {
         if (jsonBody != null) {
             request.header("Content-Type", contentType);
         }
-        request.method(method.toUpperCase(Locale.ROOT), body);
-
+        String verb = method.toUpperCase(Locale.ROOT);
+        request.method(verb, body);
+        // One client span per request, a child of TRACEPARENT when set, else a root span when a collector is
+        // configured.
+        TraceContext span =
+                parentTrace != null ? parentTrace.child() : exporter != null ? TraceContext.newRoot(true) : null;
+        if (span != null) {
+            request.header(TraceContext.HEADER, span.toHeader());
+        }
+        Instant start = Instant.now();
+        ApiResult result;
         try {
             HttpResponse<String> response =
                     http.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            return new ApiResult(response.statusCode(), response.body());
+            result = new ApiResult(response.statusCode(), response.body());
         } catch (IOException e) {
-            return ApiResult.unavailable(describe(e));
+            result = ApiResult.unavailable(describe(e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return ApiResult.unavailable("interrupted");
+            result = ApiResult.unavailable("interrupted");
         }
+        if (span != null && exporter != null && span.sampled()) {
+            exportClientSpan(span, verb, path, start, result);
+        }
+        return result;
+    }
+
+    /** Exports the client span of a request; a failed export is not an error of the command, so it is not reported. */
+    private void exportClientSpan(TraceContext span, String verb, String path, Instant start, ApiResult result) {
+        Map<String, Object> attributes = new LinkedHashMap<>();
+        attributes.put("http.request.method", verb);
+        attributes.put("url.path", BASE_PATH + path.replaceAll("\\?.*", ""));
+        if (result.status() > 0) {
+            attributes.put("http.response.status_code", result.status());
+        }
+        boolean error = result.status() <= 0 || result.status() >= 500;
+        SpanExporter.Span client = new SpanExporter.Span(
+                "HTTP " + verb,
+                span,
+                parentTrace != null ? parentTrace.spanId() : null,
+                SpanExporter.KIND_CLIENT,
+                start,
+                Instant.now(),
+                attributes,
+                error);
+        exporter.export("taskplan-cli", List.of(client));
     }
 
     /**
@@ -130,6 +181,9 @@ public final class ApiClient {
             return ApiResult.unavailable("invalid server URL or path: " + path);
         }
         request.GET();
+        if (parentTrace != null) {
+            request.header(TraceContext.HEADER, parentTrace.child().toHeader());
+        }
         try {
             HttpResponse<InputStream> response = http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
             int status = response.statusCode();

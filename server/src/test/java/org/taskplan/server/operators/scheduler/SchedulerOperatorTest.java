@@ -16,6 +16,7 @@ import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.operators.client.ApiClient;
+import org.taskplan.server.operators.client.ApiClient.ListOptions;
 import org.taskplan.server.operators.scheduler.SchedulerRules.Reason;
 import org.taskplan.server.operators.scheduler.SchedulerRules.TaskView;
 import org.taskplan.server.operators.scheduler.SchedulerRules.WorkspaceView;
@@ -107,7 +108,9 @@ class SchedulerOperatorTest {
 
         @Override
         public Resource create(String plan, String type, ObjectNode body) {
-            throw new UnsupportedOperationException();
+            String id = "c" + revision;
+            put(plan, type, id, Map.of(), body);
+            return get(plan, type, id);
         }
 
         @Override
@@ -349,6 +352,18 @@ class SchedulerOperatorTest {
 
         assertThat(operator(api).runCycle()).isZero();
         assertThat(api.get("task", "t").labels()).containsEntry("schedule", "exhausted");
+        // a human gets a comment on the task, once
+        assertThat(commentsOn(api, "t")).hasSize(1);
+        assertThat(commentsOn(api, "t").get(0).body().path("body").asString()).contains("maxAttempts=2");
+
+        assertThat(operator(api).runCycle()).isZero();
+        assertThat(commentsOn(api, "t")).hasSize(1);
+    }
+
+    private static List<Resource> commentsOn(FakeApi api, String task) {
+        return api.list(ListOptions.everyPlan("comment", 100, null)).items().stream()
+                .filter(c -> task.equals(c.body().path("task").asString()))
+                .toList();
     }
 
     @Test

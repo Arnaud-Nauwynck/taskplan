@@ -468,6 +468,7 @@ export interface Lease {
   holder?: string;
   agent?: string;
   ttl?: string;
+  workspace?: string;
   acquiredTime?: string;
   renewTime?: string;
   /** Body fields of the type. */
@@ -485,6 +486,7 @@ export interface LeaseCreate {
   holder?: string;
   agent?: string;
   ttl?: string;
+  workspace?: string;
   acquiredTime?: string;
   renewTime?: string;
   /** Body fields of the type. */
@@ -502,6 +504,7 @@ export interface LeaseReplace {
   holder?: string;
   agent?: string;
   ttl?: string;
+  workspace?: string;
   acquiredTime?: string;
   renewTime?: string;
   /** Body fields of the type. */

@@ -110,9 +110,11 @@ class PlanVisibilityTest extends HttpApiTest {
         assertThat(refused.statusCode()).isEqualTo(409);
         assertThat(problemCode(refused)).isEqualTo("plan_not_empty");
 
-        HttpResponse<String> cascade = send("DELETE", "/api/v1/plans/vis.b?cascade=true", null, null, null);
-        assertThat(cascade.statusCode()).isEqualTo(403);
-        assertThat(problemCode(cascade)).isEqualTo("forbidden");
+        // The cascade is covered by PlanCascadeTest; here it runs on a plan no other test in this context uses.
+        ensurePlan("vis.gone");
+        ensureNote("vis.gone", "n-gone");
+        HttpResponse<String> cascade = send("DELETE", "/api/v1/plans/vis.gone?cascade=true", null, null, null);
+        assertThat(cascade.statusCode()).isEqualTo(202);
     }
 
     @Test

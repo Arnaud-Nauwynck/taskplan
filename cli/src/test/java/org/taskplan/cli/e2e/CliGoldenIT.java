@@ -483,7 +483,8 @@ class CliGoldenIT {
 
         record Result(int exit, String stdout, String stderr) {}
 
-        static Result run(List<String> args, Path home) throws IOException, InterruptedException {
+        /** The CLI invocation with {@code args}, not started yet. */
+        static ProcessBuilder builder(List<String> args, Path home) {
             List<String> command = new ArrayList<>();
             String binary = System.getProperty(CLI_BINARY_PROPERTY);
             if (binary != null && !binary.isBlank()) {
@@ -503,6 +504,11 @@ class CliGoldenIT {
             env.put("HOME", home.toString());
             env.put("XDG_CONFIG_HOME", home.resolve("config").toString());
             env.put("XDG_DATA_HOME", home.resolve("data-cli").toString());
+            return builder;
+        }
+
+        static Result run(List<String> args, Path home) throws IOException, InterruptedException {
+            ProcessBuilder builder = builder(args, home);
             Process process = builder.start();
             String stdout;
             String stderr;
@@ -513,7 +519,7 @@ class CliGoldenIT {
             }
             if (!process.waitFor(120, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
-                throw new IllegalStateException("taskplan did not exit: " + command);
+                throw new IllegalStateException("taskplan did not exit: " + builder.command());
             }
             return new Result(process.exitValue(), stdout, stderr);
         }

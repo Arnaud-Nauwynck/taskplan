@@ -20,6 +20,7 @@
       "holder": { "type": "string", "minLength": 1 },
       "agent": { "type": "string", "maxLength": 256 },
       "ttl": { "type": "string", "minLength": 2, "maxLength": 32 },
+      "workspace": { "type": "string", "minLength": 1, "maxLength": 253 },
       "acquiredTime": { "type": "string" },
       "renewTime": { "type": "string" }
     }

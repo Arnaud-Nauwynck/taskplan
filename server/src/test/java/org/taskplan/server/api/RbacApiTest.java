@@ -11,6 +11,7 @@ import java.net.http.HttpResponse.BodyHandlers;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.test.annotation.DirtiesContext;
 import org.taskplan.server.TestDataDir;
 import tools.jackson.databind.JsonNode;
 
@@ -148,7 +149,12 @@ class RbacApiTest extends HttpApiTest {
                 .isEqualTo(200);
     }
 
+    /**
+     * Deletes every role binding, so the context is discarded afterwards: otherwise the built-in operators lose their
+     * bindings and the tests sharing this context fail depending on their order.
+     */
     @Test
+    @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
     void breakGlassAdminKeepsAccessWithAllBindingsDeleted() throws Exception {
         String secret = keyFor("rbac-bystander");
         role("rbac-bystander-role", "[{\"types\":[\"*\"],\"verbs\":[\"*\"]}]");

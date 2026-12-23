@@ -6368,6 +6368,7 @@
               "unknown_type",
               "inherited_object",
               "plan_not_empty",
+              "plan_terminating",
               "already_exists",
               "type_in_use",
               "builtin_type",
@@ -7293,6 +7294,10 @@
           "content" : {
             "type" : "string"
           },
+          "chunk" : {
+            "type" : "integer",
+            "minimum" : 0
+          },
           "size" : {
             "type" : "integer",
             "minimum" : 0
@@ -7381,6 +7386,10 @@
           "content" : {
             "type" : "string"
           },
+          "chunk" : {
+            "type" : "integer",
+            "minimum" : 0
+          },
           "size" : {
             "type" : "integer",
             "minimum" : 0
@@ -7446,6 +7455,10 @@
           "content" : {
             "type" : "string"
           },
+          "chunk" : {
+            "type" : "integer",
+            "minimum" : 0
+          },
           "size" : {
             "type" : "integer",
             "minimum" : 0
@@ -7507,6 +7520,10 @@
           },
           "content" : {
             "type" : "string"
+          },
+          "chunk" : {
+            "type" : "integer",
+            "minimum" : 0
           },
           "size" : {
             "type" : "integer",
@@ -7864,6 +7881,11 @@
             "minLength" : 2,
             "maxLength" : 32
           },
+          "workspace" : {
+            "type" : "string",
+            "minLength" : 1,
+            "maxLength" : 253
+          },
           "acquiredTime" : {
             "type" : "string"
           },
@@ -7937,6 +7959,11 @@
             "minLength" : 2,
             "maxLength" : 32
           },
+          "workspace" : {
+            "type" : "string",
+            "minLength" : 1,
+            "maxLength" : 253
+          },
           "acquiredTime" : {
             "type" : "string"
           },
@@ -7995,6 +8022,11 @@
             "minLength" : 2,
             "maxLength" : 32
           },
+          "workspace" : {
+            "type" : "string",
+            "minLength" : 1,
+            "maxLength" : 253
+          },
           "acquiredTime" : {
             "type" : "string"
           },
@@ -8046,6 +8078,11 @@
             "type" : "string",
             "minLength" : 2,
             "maxLength" : 32
+          },
+          "workspace" : {
+            "type" : "string",
+            "minLength" : 1,
+            "maxLength" : 253
           },
           "acquiredTime" : {
             "type" : "string"
@@ -9901,6 +9938,10 @@
           "durationMs" : {
             "type" : "integer",
             "minimum" : 0
+          },
+          "traceId" : {
+            "type" : "string",
+            "pattern" : "^[0-9a-f]{32}$"
           }
         },
         "$defs" : {
@@ -10038,6 +10079,10 @@
           "durationMs" : {
             "type" : "integer",
             "minimum" : 0
+          },
+          "traceId" : {
+            "type" : "string",
+            "pattern" : "^[0-9a-f]{32}$"
           }
         },
         "required" : [
@@ -10154,6 +10199,10 @@
           "durationMs" : {
             "type" : "integer",
             "minimum" : 0
+          },
+          "traceId" : {
+            "type" : "string",
+            "pattern" : "^[0-9a-f]{32}$"
           }
         },
         "required" : [
@@ -10267,6 +10316,10 @@
           "durationMs" : {
             "type" : "integer",
             "minimum" : 0
+          },
+          "traceId" : {
+            "type" : "string",
+            "pattern" : "^[0-9a-f]{32}$"
           }
         },
         "required" : [

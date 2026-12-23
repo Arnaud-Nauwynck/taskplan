@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Set;
 import org.springframework.http.ResponseEntity;
 import org.taskplan.server.api.ResourceController;
+import org.taskplan.server.core.ApiExceptions.GoneException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
@@ -176,6 +177,12 @@ public final class InProcessApiClient implements ApiClient {
                     Selectors.LabelSelector.parse(options.labelSelector()),
                     fields,
                     authorizer.watchAccess(principal));
+            long current = hub.storeRevision();
+            if (options.sinceVersion() > current) {
+                // as REST: the store was reset or restored, and the caller's cache belongs to another history
+                throw new GoneException(
+                        "revision " + options.sinceVersion() + " is ahead of the current revision " + current);
+            }
             WatchSubscription subscription =
                     hub.subscribe(options.sinceVersion(), filter, WatchHub.DEFAULT_QUEUE_CAPACITY);
             return new ApiWatch() {

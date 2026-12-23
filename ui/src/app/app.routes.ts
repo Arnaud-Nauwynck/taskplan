@@ -4,7 +4,6 @@ import { Callback } from './login/callback';
 import { Login } from './login/login';
 import { Board } from './pages/board/board';
 import { Dag } from './pages/dag/dag';
-import { Placeholder } from './pages/placeholder';
 import { TaskDetail } from './pages/task-detail/task-detail';
 import { Shell } from './shell/shell';
 
@@ -18,14 +17,17 @@ export const routes: Routes = [
     canActivate: [authGuard],
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'plans/root/tasks' },
-      { path: 'plans/:plan/tasks', component: Placeholder, data: { title: 'Tasks' } },
+      // Lazy: AG Grid is large and only this page needs it.
+      { path: 'plans/:plan/tasks', loadComponent: () => import('./pages/tasks/task-grid').then((module) => module.TaskGrid) },
       { path: 'plans/:plan/board', component: Board },
       { path: 'plans/:plan/dag', component: Dag },
       { path: 'plans/:plan/task/:id', component: TaskDetail },
-      { path: 'dashboards', component: Placeholder, data: { title: 'Dashboards' } },
-      { path: 'agents', component: Placeholder, data: { title: 'Agents' } },
-      { path: 'workspaces', component: Placeholder, data: { title: 'Workspaces' } },
-      { path: 'resources/:type', component: Placeholder, data: { title: 'Resources' } },
+      { path: 'dashboards', loadComponent: () => import('./pages/dashboards/dashboards').then((module) => module.Dashboards) },
+      { path: 'agents', loadComponent: () => import('./pages/agents/agents').then((module) => module.Agents) },
+      { path: 'workspaces', loadComponent: () => import('./pages/workspaces/workspaces').then((module) => module.Workspaces) },
+      // Generic views of any registered type: grid from the printer columns, detail with the JSON editor.
+      { path: 'resources/:type', loadComponent: () => import('./pages/resources/resource-list').then((module) => module.ResourceList) },
+      { path: 'resources/:type/:id', loadComponent: () => import('./pages/resources/resource-detail').then((module) => module.ResourceDetail) },
       { path: '**', redirectTo: '' },
     ],
   },

@@ -19,6 +19,7 @@ public record LeaseCreate(
         String holder,
         String agent,
         String ttl,
+        String workspace,
         String acquiredTime,
         String renewTime,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {

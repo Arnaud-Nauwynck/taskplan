@@ -83,6 +83,9 @@ public final class Runner {
     /** The field of a task naming its bound workspace. */
     static final String TASK_WORKSPACE_FIELD = "workspace";
 
+    /** The pool {@code mode} in which runners claim their own work (PRD.md, Actors and execution modes, mode (c)). */
+    static final String MODE_PULL = "pull";
+
     /**
      * The runner's settings.
      *
@@ -150,16 +153,53 @@ public final class Runner {
      */
     record RunRef(String plan, String id, String task) {}
 
+    /** Runs the tasks bound to the workspaces; null when the runner does not run them (no server URL given). */
+    private final TaskRuns taskRuns;
+
+    /** A runner that only serves its workspaces: it runs no task. */
     public Runner(ApiClient api, Config config, RunnerLog log, Clock clock) {
-        this(api, config, log, clock, new WorkspaceProvisioner(config.root()));
+        this(api, config, log, clock, new WorkspaceProvisioner(config.root()), null, null);
+    }
+
+    /**
+     * A runner that also runs the tasks bound to its workspaces with the shell executor.
+     *
+     * @param serverUrl the server URL given to the runs as {@code TASKPLAN_URL}
+     * @param tokens issues the run tokens, or null to give the runs none
+     */
+    public Runner(ApiClient api, Config config, RunnerLog log, Clock clock, String serverUrl, RunTokens tokens) {
+        this(api, config, log, clock, new WorkspaceProvisioner(config.root()), serverUrl, tokens);
     }
 
     Runner(ApiClient api, Config config, RunnerLog log, Clock clock, Provisioner provisioner) {
+        this(api, config, log, clock, provisioner, null, null);
+    }
+
+    private Runner(
+            ApiClient api,
+            Config config,
+            RunnerLog log,
+            Clock clock,
+            Provisioner provisioner,
+            String serverUrl,
+            RunTokens tokens) {
         this.provisioner = Objects.requireNonNull(provisioner, "provisioner");
         this.api = Objects.requireNonNull(api, "api");
         this.config = Objects.requireNonNull(config, "config");
         this.log = Objects.requireNonNull(log, "log");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.taskRuns = serverUrl == null
+                ? null
+                : new TaskRuns(
+                        api,
+                        config,
+                        log,
+                        clock,
+                        new ShellExecutor(),
+                        serverUrl,
+                        tokens,
+                        this::recordRun,
+                        this::stopping);
         for (int n = 1; n <= config.slots(); n++) {
             workspaces.add(workspaceId(config.host(), config.pool(), n));
         }
@@ -262,6 +302,15 @@ public final class Runner {
             while (!stopping() && held.contains(workspace)) {
                 try {
                     reconcile(workspace);
+                    if (taskRuns != null && !stopping()) {
+                        JsonNode pool = readPool();
+                        Path dir = WorkspaceProvisioner.slotPath(config.root(), workspaces.indexOf(workspace) + 1);
+                        if (MODE_PULL.equals(Json.text(pool.get("mode")))) {
+                            taskRuns.pullOne(workspace, dir, pool);
+                        } else {
+                            taskRuns.runOne(workspace, dir, pool);
+                        }
+                    }
                 } catch (RuntimeException e) {
                     if (stopping()) {
                         return;
@@ -654,7 +703,8 @@ public final class Runner {
             stoppedInformers = List.copyOf(informers.values());
         }
         stoppedInformers.forEach(SharedInformer::close);
-        // No run executes yet, so nothing is left to finish before the workspaces are drained.
+        // A run in progress was canceled and reported by its reconcile thread, which the provisioning stop above waited
+        // for.
         for (String workspace : List.copyOf(held)) {
             drain(workspace);
         }
@@ -862,13 +912,25 @@ public final class Runner {
         }
     }
 
+    /**
+     * The executors the pool asks for, without {@code container} when this host has no container engine (the runner
+     * advertises only what it can run). The default is {@code shell}.
+     */
     private ArrayNode executors(JsonNode template) {
-        if (template.has("executors")) {
-            return (ArrayNode) template.get("executors");
+        ArrayNode out = Json.mapper().createArrayNode();
+        if (!template.has("executors")) {
+            out.add("shell");
+            return out;
         }
-        ArrayNode shell = Json.mapper().createArrayNode();
-        shell.add("shell");
-        return shell;
+        boolean engine = ContainerExecutor.detectEngine().isPresent();
+        for (JsonNode executor : template.get("executors")) {
+            if (!"container".equals(executor.asString()) || engine) {
+                out.add(executor);
+            } else {
+                log.warn("executor.unavailable", "executor", "container");
+            }
+        }
+        return out;
     }
 
     /** Pool labels, then the runner's own (pool, os, arch), then the labels given on the command line. */

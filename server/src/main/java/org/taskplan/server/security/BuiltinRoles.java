@@ -82,6 +82,12 @@ public final class BuiltinRoles {
     /** Id of the binding that gives the workspace health operator's system principal its role. */
     public static final String WORKSPACE_HEALTH_OPERATOR_BINDING = "workspace-health-binding";
 
+    /** Role of the built-in pool operator's system principal {@code system:pool} (PRD.md, Pool operator). */
+    public static final String POOL_OPERATOR = "pool-operator";
+
+    /** Id of the binding that gives the pool operator's system principal its role. */
+    public static final String POOL_OPERATOR_BINDING = "pool-operator-binding";
+
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private static final String[] READ = {"get", "list", "watch"};
@@ -156,6 +162,14 @@ public final class BuiltinRoles {
                 rules(
                         rule(new String[] {"workspace", "taskrun"}, new String[] {"get", "list", "watch", "patch"}),
                         rule(new String[] {"task"}, new String[] {"get", "list", "watch", "patch", "bind"}),
+                        rule(new String[] {"lease"}, new String[] {"get", "list", "watch", "create", "patch", "delete"
+                        })));
+        // Workspaces are created, drained (patch) and deleted (with their leases); the demand is read from the tasks.
+        ROLE_RULES.put(
+                POOL_OPERATOR,
+                rules(
+                        rule(new String[] {"workspace-pool", "task"}, READ),
+                        rule(new String[] {"workspace"}, concat(READ, new String[] {"create", "patch", "delete"})),
                         rule(new String[] {"lease"}, new String[] {"get", "list", "watch", "create", "patch", "delete"
                         })));
     }
@@ -252,6 +266,17 @@ public final class BuiltinRoles {
         if (createIfMissing(
                 store, PermissionTable.ROLE_BINDING_TYPE, WORKSPACE_HEALTH_OPERATOR_BINDING, healthBinding, now)) {
             created.add(WORKSPACE_HEALTH_OPERATOR_BINDING);
+        }
+        ObjectNode poolBinding = JSON.createObjectNode();
+        poolBinding.set(
+                "subjects",
+                JSON.createArrayNode()
+                        .add(JSON.createObjectNode()
+                                .put("kind", Principal.PrincipalKind.SYSTEM.prefix())
+                                .put("name", POOL_OPERATOR)));
+        poolBinding.put("roleRef", POOL_OPERATOR);
+        if (createIfMissing(store, PermissionTable.ROLE_BINDING_TYPE, POOL_OPERATOR_BINDING, poolBinding, now)) {
+            created.add(POOL_OPERATOR_BINDING);
         }
         return created;
     }

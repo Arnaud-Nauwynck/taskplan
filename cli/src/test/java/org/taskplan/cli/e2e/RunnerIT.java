@@ -235,6 +235,201 @@ class RunnerIT {
         assertThat(runner.waitFor(30, TimeUnit.SECONDS)).isTrue();
     }
 
+    /**
+     * A bound shell task runs in its slot: a succeeded task is completed with its output, and its workspace goes back to
+     * {@code idle}; a failing command puts the task back to {@code unstarted}, unbound, with a failed taskrun.
+     */
+    @Test
+    void runsABoundShellTaskAndReportsItsOutcome() throws Exception {
+        String pool = "pool-r";
+        String workspace = HOST + "/" + pool + "/slot-1";
+        createPool(pool, "");
+        Path log = tempDir.resolve("runner-r.log");
+        runner = startRunner(log, pool, 1, tempDir.resolve("root-r"));
+        await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
+        awaitIdle(log, List.of(workspace));
+
+        Resource done = create(PLAN, "task", "{\"title\":\"ok\",\"spec\":\"echo hello > made.txt; echo finished\"}");
+        bind(done.id(), workspace);
+        await("completed", log, () -> "completed".equals(field("task", done.id(), "status")));
+        // The runner releases the lease and the usage after the task is written: idle comes last.
+        awaitIdle(log, List.of(workspace));
+        assertThat(field("task", done.id(), "closeReason")).isEqualTo("done");
+        assertThat(field("task", done.id(), "outputSummary")).contains("finished");
+        assertThat(field("task", done.id(), "outputFiles")).contains("made.txt");
+        assertThat(find("lease", done.id())).isNull();
+        assertThat(taskrunOf(done.id()).additionalProperties())
+                .containsEntry("phase", "succeeded")
+                .containsEntry("exitCode", 0)
+                .containsEntry("executor", "shell")
+                .containsEntry("workspace", workspace);
+
+        Resource failing = create(PLAN, "task", "{\"title\":\"bad\",\"spec\":\"echo nope; exit 7\"}");
+        bind(failing.id(), workspace);
+        await("failed run", log, () -> "failed".equals(phaseOf(failing.id())));
+        awaitIdle(log, List.of(workspace));
+        assertThat(field("task", failing.id(), "status")).isEqualTo("unstarted");
+        assertThat(find("task", failing.id()).additionalProperties()).doesNotContainKey("workspace");
+        assertThat(find("lease", failing.id())).isNull();
+        assertThat(taskrunOf(failing.id()).additionalProperties())
+                .containsEntry("reason", "error")
+                .containsEntry("exitCode", 7);
+    }
+
+    @Test
+    void streamsALargeOutputAsChunkedArtifactsOfTheTaskrun() throws Exception {
+        String pool = "pool-c";
+        String workspace = HOST + "/" + pool + "/slot-1";
+        createPool(pool, "");
+        Path log = tempDir.resolve("runner-c.log");
+        runner = startRunner(log, pool, 1, tempDir.resolve("root-c"));
+        await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
+        awaitIdle(log, List.of(workspace));
+
+        // 5 MiB of "a\n" lines cut at 5 MiB, then "done\n": 5 MiB + 5 bytes of output.
+        Resource big = create(PLAN, "task", "{\"title\":\"big\",\"spec\":\"yes a | head -c 5242880; echo done\"}");
+        bind(big.id(), workspace);
+        await("completed", log, () -> "completed".equals(field("task", big.id(), "status")));
+        awaitIdle(log, List.of(workspace));
+
+        Resource run = taskrunOf(big.id());
+        List<Resource> chunks = admin.list(
+                        new ListOptions(PLAN, "artifact", true, "taskrun=" + run.id(), null, 0, null))
+                .items();
+        // 20 full chunks of 256 KiB, then the rest
+        assertThat(chunks).hasSize(21);
+        assertThat(chunks.stream()
+                        .mapToLong(c -> ((Number) c.additionalProperties().get("size")).longValue())
+                        .sum())
+                .isEqualTo(5242885L);
+        assertThat(chunks.stream()
+                        .map(c -> ((Number) c.additionalProperties().get("chunk")).intValue())
+                        .sorted()
+                        .toList())
+                .isEqualTo(java.util.stream.IntStream.range(0, 21).boxed().toList());
+        Resource first = chunks.stream()
+                .filter(c -> ((Number) c.additionalProperties().get("chunk")).intValue() == 0)
+                .findFirst()
+                .orElseThrow();
+        assertThat(run.additionalProperties()).containsEntry("outputRef", first.id());
+        assertThat(first.labels()).containsEntry("taskrun", run.id());
+    }
+
+    @Test
+    void logsFollowsTheOutputWhileTheRunGoes() throws Exception {
+        String pool = "pool-f";
+        String workspace = HOST + "/" + pool + "/slot-1";
+        createPool(pool, "");
+        Path log = tempDir.resolve("runner-f.log");
+        runner = startRunner(log, pool, 1, tempDir.resolve("root-f"));
+        await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
+        awaitIdle(log, List.of(workspace));
+
+        Resource slow = create(PLAN, "task", "{\"title\":\"slow\",\"spec\":\"echo first; sleep 15; echo second\"}");
+        bind(slow.id(), workspace);
+        await("running", log, () -> "running".equals(phaseOf(slow.id())));
+        Path out = tempDir.resolve("logs-f.out");
+        Process follow = startCli(out, "logs", taskrunOf(slow.id()).id(), "-f");
+        try {
+            // "first" is published while the command still sleeps: the task is not completed yet.
+            await(
+                    "first line while running",
+                    log,
+                    () -> read(out).contains("first") && "started".equals(field("task", slow.id(), "status")));
+            assertThat(follow.waitFor(60, TimeUnit.SECONDS)).isTrue();
+            assertThat(follow.exitValue()).isZero();
+            StringBuilder content = new StringBuilder();
+            for (String line : read(out).strip().split("\n")) {
+                content.append(Json.mapper().readTree(line).path("content").stringValue());
+            }
+            assertThat(content.toString()).isEqualTo("first\nsecond\n");
+        } finally {
+            follow.destroyForcibly();
+        }
+    }
+
+    /** Runs the CLI against the test server as the runner token; stdout goes to {@code stdout}, stderr next to it. */
+    private static Process startCli(Path stdout, String... args) throws IOException {
+        List<String> command = new ArrayList<>();
+        String binary = System.getProperty(CliGoldenIT.CLI_BINARY_PROPERTY);
+        if (binary != null && !binary.isBlank()) {
+            command.add(Path.of(binary).toAbsolutePath().toString());
+        } else {
+            command.add(LocalServer.javaExecutable(System.getenv()));
+            command.add("-jar");
+            command.add(Path.of(System.getProperty(CliGoldenIT.CLI_JAR_PROPERTY, "target/taskplan.jar"))
+                    .toAbsolutePath()
+                    .toString());
+        }
+        command.addAll(List.of("--server", serverUrl, "--token", runnerToken, "--plan", PLAN));
+        command.addAll(List.of(args));
+        ProcessBuilder builder = new ProcessBuilder(command)
+                .redirectOutput(stdout.toFile())
+                .redirectError(
+                        stdout.resolveSibling(stdout.getFileName() + ".err").toFile());
+        builder.environment().keySet().removeIf(k -> k.startsWith("TASKPLAN_"));
+        builder.environment().put("HOME", tempDir.toString());
+        builder.environment().put("XDG_CONFIG_HOME", tempDir.resolve("config").toString());
+        return builder.start();
+    }
+
+    @Test
+    void pullPoolRunnerClaimsItsOwnReadyTasksWithoutTheScheduler() throws Exception {
+        String pool = "pool-pull";
+        String workspace = HOST + "/" + pool + "/slot-1";
+        createPool(pool, "");
+        admin.patch(
+                PLAN, "workspace-pool", pool, Json.mapper().createObjectNode().put("mode", "pull"), null);
+        Path log = tempDir.resolve("runner-p.log");
+        runner = startRunner(log, pool, 1, tempDir.resolve("root-p"));
+        await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
+        awaitIdle(log, List.of(workspace));
+
+        Resource mine = create(
+                PLAN,
+                "task",
+                "{\"title\":\"mine\",\"spec\":\"echo pulled > pulled.txt; echo pulled-ok\","
+                        + "\"workspaceSelector\":{\"pool\":\"" + pool + "\"}}");
+        Resource other = create(
+                PLAN,
+                "task",
+                "{\"title\":\"other\",\"spec\":\"echo no\",\"workspaceSelector\":{\"pool\":\"elsewhere\"}}");
+        await("completed", log, () -> "completed".equals(field("task", mine.id(), "status")));
+        awaitIdle(log, List.of(workspace));
+        assertThat(field("task", mine.id(), "closeReason")).isEqualTo("done");
+        assertThat(field("task", mine.id(), "outputSummary")).contains("pulled-ok");
+        assertThat(field("task", mine.id(), "outputFiles")).contains("pulled.txt");
+        // Pulled work is not bound: the scheduler and the runner's bound-task informer never see it.
+        assertThat(find("task", mine.id()).additionalProperties()).doesNotContainKey("workspace");
+        assertThat(find("lease", mine.id())).isNull();
+        assertThat(taskrunOf(mine.id()).additionalProperties())
+                .containsEntry("phase", "succeeded")
+                .containsEntry("workspace", workspace);
+        // The task of another pool is never claimed here: it has no status and no lease.
+        assertThat(find("task", other.id()).additionalProperties()).doesNotContainKey("status");
+        assertThat(find("lease", other.id())).isNull();
+    }
+
+    private static void bind(String task, String workspace) {
+        ObjectNode binding = Json.mapper().createObjectNode().put("workspace", workspace);
+        admin.patch(PLAN, "task", task, binding, null);
+    }
+
+    private static Resource taskrunOf(String task) {
+        return admin.list(ListOptions.of(PLAN, "taskrun")).items().stream()
+                .filter(run -> task.equals(run.additionalProperties().get("task")))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static String phaseOf(String task) {
+        return admin.list(ListOptions.of(PLAN, "taskrun")).items().stream()
+                .filter(run -> task.equals(run.additionalProperties().get("task")))
+                .map(run -> String.valueOf(run.additionalProperties().get("phase")))
+                .findFirst()
+                .orElse(null);
+    }
+
     private static void patchTemplate(String pool, String fields) {
         ObjectNode patch = Json.mapper().createObjectNode();
         patch.set("template", Json.mapper().readTree(fields));

@@ -1,0 +1,304 @@
+package org.taskplan.cli.runner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.taskplan.client.Json;
+import org.taskplan.client.api.ApiClient.ListOptions;
+import org.taskplan.client.model.Resource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+class TaskRunsTest {
+
+    private static final String PLAN = "proj";
+    private static final String POOL = "pool-a";
+    private static final String WORKSPACE = "host1/pool-a/slot-1";
+    private static final Instant NOW = Instant.parse("2026-12-22T10:00:00Z");
+
+    @TempDir
+    Path root;
+
+    private RunnerTest.FakeApi api;
+    private ByteArrayOutputStream stderr;
+
+    @BeforeEach
+    void setUp() {
+        api = new RunnerTest.FakeApi();
+        api.putWorkspacePhase(WORKSPACE, "idle");
+        stderr = new ByteArrayOutputStream();
+    }
+
+    private TaskRuns taskRuns() {
+        Runner.Config config = new Runner.Config(PLAN, POOL, 1, root, "host1", Map.of(), Duration.ofSeconds(6));
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        return new TaskRuns(
+                api,
+                config,
+                new RunnerLog(new PrintStream(stderr, true, StandardCharsets.UTF_8), clock),
+                clock,
+                new ShellExecutor(),
+                "http://127.0.0.1:1",
+                null,
+                (workspace, run) -> {},
+                () -> false);
+    }
+
+    private Path slot() throws Exception {
+        Path dir = root.resolve("slots").resolve("1");
+        Files.createDirectories(dir);
+        return dir;
+    }
+
+    private static JsonNode pool() {
+        ObjectNode pool = Json.mapper().createObjectNode();
+        pool.putObject("template").put("baseRef", "main");
+        return pool;
+    }
+
+    /** A task bound to the workspace, waiting to start. */
+    private void createTask(String id, String status, String spec) {
+        createTask(id, status, spec, null);
+    }
+
+    private void createTask(String id, String status, String spec, String timeout) {
+        ObjectNode body = Json.mapper().createObjectNode();
+        body.put("id", id);
+        body.put("title", id);
+        body.put("spec", spec);
+        body.put("status", status);
+        body.put("workspace", WORKSPACE);
+        if (timeout != null) {
+            body.put("timeout", timeout);
+        }
+        api.create(PLAN, "task", body);
+    }
+
+    private Resource onlyTaskrun() {
+        return api.list(new ListOptions(PLAN, "taskrun", true, null, null, 0, null))
+                .items()
+                .get(0);
+    }
+
+    private long taskruns() {
+        return api.list(new ListOptions(PLAN, "taskrun", true, null, null, 0, null))
+                .items()
+                .size();
+    }
+
+    @Test
+    void runsTheBoundTaskAndCompletesIt() throws Exception {
+        createTask("t1", "unstarted", "echo hello; echo bye");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        Resource task = api.get(PLAN, "task", "t1");
+        assertThat(task.additionalProperties())
+                .containsEntry("status", "completed")
+                .containsEntry("closeReason", "done");
+        assertThat((String) task.additionalProperties().get("outputSummary"))
+                .contains("hello")
+                .contains("bye");
+        assertThat(task.additionalProperties().get("outputFiles")).isNotNull();
+        assertThat(api.exists("lease", "t1")).isFalse();
+
+        Resource run = onlyTaskrun();
+        assertThat(run.additionalProperties())
+                .containsEntry("phase", "succeeded")
+                .containsEntry("exitCode", 0)
+                .containsEntry("executor", "shell")
+                .containsEntry("access", "readWrite")
+                .containsEntry("workspace", WORKSPACE)
+                .containsEntry("task", "t1")
+                .containsEntry("command", "echo hello; echo bye");
+        assertThat(run.additionalProperties()).containsKeys("startTime", "endTime");
+        assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties().get("phase"))
+                .isEqualTo("cleaning");
+        assertThat(Files.readString(root.resolve("runs").resolve(run.id().replace(':', '-') + ".log")))
+                .contains("hello");
+    }
+
+    @Test
+    void outputFilesAreTheFilesChangedInTheSlotAgainstTheBaseRef() throws Exception {
+        Path dir = root.resolve("repo");
+        Files.createDirectories(dir);
+        git(dir, "init", "-q", "-b", "main");
+        Files.writeString(dir.resolve("README.md"), "base\n");
+        git(dir, "add", "README.md");
+        git(dir, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "base");
+        // As a slot is: detached at the base commit, with no local branch of the base ref.
+        git(dir, "checkout", "-q", "--detach");
+        git(dir, "branch", "-q", "-D", "main");
+        createTask("t1", "unstarted", "echo hello > made.txt");
+
+        taskRuns().runOne(WORKSPACE, dir, pool());
+
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "completed");
+        Object files = api.get(PLAN, "task", "t1").additionalProperties().get("outputFiles");
+        assertThat(String.valueOf(files)).contains("made.txt");
+    }
+
+    private static void git(Path dir, String... args) throws Exception {
+        List<String> command = new ArrayList<>(List.of("git", "-C", dir.toString()));
+        command.addAll(List.of(args));
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertThat(process.waitFor()).as("git %s: %s", List.of(args), output).isZero();
+    }
+
+    @Test
+    void aFailingCommandPutsTheTaskBackAndUnbindsIt() throws Exception {
+        createTask("t1", "unstarted", "echo nope; exit 3");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        Resource task = api.get(PLAN, "task", "t1");
+        assertThat(task.additionalProperties())
+                .containsEntry("status", "unstarted")
+                .doesNotContainKey("workspace");
+        assertThat(api.exists("lease", "t1")).isFalse();
+        assertThat(onlyTaskrun().additionalProperties())
+                .containsEntry("phase", "failed")
+                .containsEntry("reason", "error")
+                .containsEntry("exitCode", 3);
+        assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties().get("phase"))
+                .isEqualTo("cleaning");
+    }
+
+    @Test
+    void aRunPastItsTimeoutIsKilledAndFailsWithReasonTimeout() throws Exception {
+        createTask("t1", "unstarted", "sleep 60", "PT1S");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(onlyTaskrun().additionalProperties())
+                .containsEntry("phase", "failed")
+                .containsEntry("reason", "timeout");
+        Resource task = api.get(PLAN, "task", "t1");
+        assertThat(task.additionalProperties())
+                .containsEntry("status", "unstarted")
+                .doesNotContainKey("workspace");
+        assertThat(api.exists("lease", "t1")).isFalse();
+    }
+
+    @Test
+    void aBusyWorkspaceRunsNothing() throws Exception {
+        api.putWorkspacePhase(WORKSPACE, "cleaning");
+        createTask("t1", "unstarted", "echo hello");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "unstarted");
+        assertThat(api.exists("lease", "t1")).isFalse();
+        assertThat(taskruns()).isZero();
+    }
+
+    @Test
+    void aTaskLeasedByAnotherRunnerIsNotClaimed() throws Exception {
+        createTask("t1", "unstarted", "echo hello");
+        api.putLease("t1", "someone-else");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "unstarted");
+        assertThat(taskruns()).isZero();
+        assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties().get("phase"))
+                .isEqualTo("idle");
+    }
+
+    /** A runner task: unbound, with a command and a workspace selector. */
+    private void createRunnerTask(String id, String selectorPool, String boundTo) {
+        ObjectNode body = Json.mapper().createObjectNode();
+        body.put("id", id);
+        body.put("title", id);
+        body.put("spec", "echo " + id + " > " + id + ".txt; echo " + id);
+        body.putObject("workspaceSelector").put("pool", selectorPool);
+        if (boundTo != null) {
+            body.put("workspace", boundTo);
+        }
+        api.create(PLAN, "task", body);
+    }
+
+    @Test
+    void pullOneClaimsOnlyUnboundTasksWhoseSelectorMatchesTheWorkspaceLabels() throws Exception {
+        api = new RunnerTest.FakeApi();
+        ObjectNode workspace = Json.mapper().createObjectNode();
+        workspace.put("id", WORKSPACE);
+        workspace.put("phase", "idle");
+        workspace.putObject("labels").put("pool", POOL).put("os", "linux");
+        api.create(PLAN, "workspace", workspace);
+        createRunnerTask("mine", POOL, null);
+        createRunnerTask("elsewhere", "pool-b", null);
+        createRunnerTask("bound", POOL, "host2/pool-a/slot-1");
+
+        taskRuns().pullOne(WORKSPACE, slot(), pool());
+
+        Resource mine = api.get(PLAN, "task", "mine");
+        assertThat(mine.additionalProperties())
+                .containsEntry("status", "completed")
+                .containsEntry("closeReason", "done");
+        assertThat(mine.additionalProperties()).doesNotContainKey("workspace");
+        assertThat(api.exists("lease", "mine")).isFalse();
+        assertThat(onlyTaskrun().additionalProperties())
+                .containsEntry("task", "mine")
+                .containsEntry("workspace", WORKSPACE)
+                .containsEntry("phase", "succeeded");
+        assertThat(api.get(PLAN, "task", "elsewhere").additionalProperties()).doesNotContainKey("status");
+        assertThat(api.get(PLAN, "task", "bound").additionalProperties())
+                .containsEntry("workspace", "host2/pool-a/slot-1")
+                .doesNotContainKey("status");
+    }
+
+    @Test
+    void pullOneDoesNothingWhenTheWorkspaceIsNotIdle() throws Exception {
+        api = new RunnerTest.FakeApi();
+        ObjectNode workspace = Json.mapper().createObjectNode();
+        workspace.put("id", WORKSPACE);
+        workspace.put("phase", "busy");
+        workspace.putObject("labels").put("pool", POOL);
+        api.create(PLAN, "workspace", workspace);
+        createRunnerTask("mine", POOL, null);
+
+        taskRuns().pullOne(WORKSPACE, slot(), pool());
+
+        assertThat(api.get(PLAN, "task", "mine").additionalProperties()).doesNotContainKey("status");
+        assertThat(taskruns()).isZero();
+    }
+
+    @Test
+    void selectsNeedsANonEmptySelectorAllOfWhoseEntriesMatchTheLabels() {
+        Map<String, String> labels = Map.of("pool", POOL, "os", "linux");
+        assertThat(TaskRuns.selects(taskWithSelector(Map.of("pool", POOL)), labels))
+                .isTrue();
+        assertThat(TaskRuns.selects(taskWithSelector(Map.of("pool", POOL, "os", "linux")), labels))
+                .isTrue();
+        assertThat(TaskRuns.selects(taskWithSelector(Map.of("pool", "pool-b")), labels))
+                .isFalse();
+        assertThat(TaskRuns.selects(taskWithSelector(Map.of("pool", POOL, "arch", "x86_64")), labels))
+                .isFalse();
+        assertThat(TaskRuns.selects(taskWithSelector(Map.of()), labels)).isFalse();
+        assertThat(TaskRuns.selects(taskWithSelector(null), labels)).isFalse();
+    }
+
+    private static Resource taskWithSelector(Map<String, String> selector) {
+        Map<String, Object> fields = new java.util.LinkedHashMap<>();
+        if (selector != null) {
+            fields.put("workspaceSelector", selector);
+        }
+        return new Resource("task", PLAN, "t", null, null, null, null, null, null, null, fields);
+    }
+}

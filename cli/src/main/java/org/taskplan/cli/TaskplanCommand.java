@@ -10,6 +10,7 @@ import org.taskplan.cli.cmd.ConfigCommand;
 import org.taskplan.cli.cmd.ContextCommand;
 import org.taskplan.cli.cmd.ExportCommand;
 import org.taskplan.cli.cmd.ImportCommand;
+import org.taskplan.cli.cmd.LogsCommand;
 import org.taskplan.cli.cmd.McpCommand;
 import org.taskplan.cli.cmd.NextCommand;
 import org.taskplan.cli.cmd.ResourceVerbs;
@@ -44,6 +45,7 @@ import picocli.CommandLine.Spec;
             ResourceVerbs.Patch.class,
             ResourceVerbs.Delete.class,
             ResourceVerbs.Watch.class,
+            LogsCommand.class,
             ExportCommand.class,
             ImportCommand.class,
             ShowCommand.class,

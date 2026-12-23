@@ -127,6 +127,11 @@ public final class WatchHub implements AutoCloseable {
         }
     }
 
+    /** Revision of the last committed write of the store: no watch can resume from beyond it. */
+    public long storeRevision() {
+        return store.currentRevision();
+    }
+
     /** Revision of the last event the hub has seen: where a watch for new events only starts. */
     public long latestRevision() {
         synchronized (lock) {

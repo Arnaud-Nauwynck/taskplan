@@ -1,0 +1,19 @@
+<header class="grid-header">
+  <h1>Tasks</h1>
+  <p>Plan <code>{{ plan() }}</code> <span class="connection" [attr.data-status]="connection()">{{ connection() }}</span></p>
+  <label class="filter">
+    Filter
+    <input
+      type="search"
+      placeholder="id, title, label…"
+      [value]="filterText()"
+      (input)="setFilter($any($event.target).value)"
+    />
+  </label>
+</header>
+
+@if (editError(); as message) {
+  <p class="edit-error" role="alert">{{ message }}</p>
+}
+
+<div class="grid-host" #grid data-testid="task-grid"></div>

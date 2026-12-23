@@ -163,6 +163,7 @@ public class ResourceController {
         TypeDefinition definition = definitionFor(types, plan, type);
         authorizer.checkWrite(type, Verb.CREATE);
         plans.requireExists(plan);
+        plans.requireNotTerminating(plan);
         ObjectNode node = parseObject(body);
         authorizer.checkResource(type, Verb.CREATE, plan, null, node, true);
         // A dry run persists nothing, so it is not recorded under the idempotency key either.

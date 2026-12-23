@@ -1,0 +1,19 @@
+<header class="page-header">
+  <h1>Workspaces</h1>
+  <p>Plan <code>{{ plan() }}</code> <span class="connection" [attr.data-status]="connection()">{{ connection() }}</span></p>
+</header>
+
+<section class="panel">
+  <h2>Workspaces</h2>
+  <tp-live-grid [rows]="workspaceList()" [columns]="workspaceColumns" [rowId]="workspaceRowId" data-testid="workspaces-grid" />
+</section>
+
+<section class="panel">
+  <h2>Pools</h2>
+  <tp-live-grid [rows]="poolList()" [columns]="poolColumns" [rowId]="poolRowId" data-testid="pools-grid" />
+</section>
+
+<section class="panel">
+  <h2>Taskruns</h2>
+  <tp-live-grid [rows]="taskrunList()" [columns]="taskrunColumns" [rowId]="taskrunRowId" data-testid="taskruns-grid" />
+</section>

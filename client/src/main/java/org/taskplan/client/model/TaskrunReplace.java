@@ -32,6 +32,7 @@ public record TaskrunReplace(
         Integer outputTokens,
         Double costUsd,
         Integer durationMs,
+        String traceId,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {
 
     public TaskrunReplace {

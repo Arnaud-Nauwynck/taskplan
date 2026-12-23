@@ -11,6 +11,7 @@ import java.util.concurrent.CountDownLatch;
 import org.taskplan.cli.TaskplanCommand;
 import org.taskplan.cli.client.ExitCodes;
 import org.taskplan.cli.config.ClientConfig;
+import org.taskplan.cli.runner.RunTokens;
 import org.taskplan.cli.runner.Runner;
 import org.taskplan.cli.runner.RunnerLog;
 import org.taskplan.client.api.ApiException;
@@ -98,7 +99,8 @@ public final class RunnerCommand implements Callable<Integer> {
                 .token(config.token())
                 .userAgent("taskplan-runner")
                 .build()) {
-            Runner runner = new Runner(http, runnerConfig, log, Clock.systemUTC());
+            Runner runner = new Runner(
+                    http, runnerConfig, log, Clock.systemUTC(), config.url(), new RunTokens(http, config.token()));
             Runtime.getRuntime().addShutdownHook(new Thread(runner::shutdown, "runner-shutdown"));
             runner.start();
             // Runs until a signal: the shutdown hook drains the workspaces and releases the leases.

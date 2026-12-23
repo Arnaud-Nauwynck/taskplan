@@ -5,6 +5,7 @@ import java.util.Set;
 import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
 import org.taskplan.server.core.ApiExceptions.InheritedObjectException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
+import org.taskplan.server.core.ApiExceptions.PlanTerminatingException;
 
 /**
  * The plan rules the core enforces on every read and write (PRD.md, Built-in type: plan).
@@ -143,6 +144,20 @@ public final class Plans {
             throw new IllegalArgumentException("listEveryPlan takes a query without plans");
         }
         return store.list(query);
+    }
+
+    /**
+     * Requires that neither {@code plan} nor one of its ancestors is being deleted by a cascade (PRD.md, Garbage collection:
+     * plan terminating). Creates in a terminating subtree are refused.
+     *
+     * @throws PlanTerminatingException when a plan of the chain has a deletion time
+     */
+    public void requireNotTerminating(String plan) {
+        for (String candidate : PlanPath.ancestorsOrSelf(plan)) {
+            if (find(candidate).map(Resource::isDeleting).orElse(false)) {
+                throw new PlanTerminatingException(candidate, plan);
+            }
+        }
     }
 
     /** True when the plan still has sub-plans or resources of any served type. */

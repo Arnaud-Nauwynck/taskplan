@@ -1,0 +1,87 @@
+<header class="toolbar">
+  <h1>Dashboards</h1>
+  <label>
+    Plan
+    <input
+      #planField
+      class="plan"
+      list="dashboard-plans"
+      [value]="plan()"
+      (change)="setPlan(planField.value)"
+      aria-label="Plan"
+    />
+    <datalist id="dashboard-plans">
+      @for (known of planStore.known(); track known) {
+        <option [value]="known"></option>
+      }
+    </datalist>
+  </label>
+  <div class="range" role="group" aria-label="Time range">
+    @for (days of rangeOptions; track days) {
+      <button type="button" [class.active]="range() === days" [attr.aria-pressed]="range() === days" (click)="setRange(days)">
+        {{ days }} days
+      </button>
+    }
+  </div>
+  <span class="status" aria-live="polite">
+    @if (loading()) {
+      Refreshing…
+    } @else if (snapshot(); as current) {
+      Updated {{ current.loadedAt | date: 'HH:mm:ss' }}, live
+    }
+  </span>
+</header>
+
+@if (error(); as message) {
+  <p class="error" role="alert">{{ message }}</p>
+}
+
+<section class="tiles" aria-label="Summary">
+  <div class="tile">
+    <span class="label">Completed in range</span>
+    <span class="value">{{ completedTotal() }}</span>
+  </div>
+  <div class="tile">
+    <span class="label">Ready queue</span>
+    <span class="value">{{ readyTotal() }}</span>
+  </div>
+  <div class="tile">
+    <span class="label">Active claims</span>
+    <span class="value">{{ claimsTotal() }}</span>
+  </div>
+  <div class="tile">
+    <span class="label">Runs started in range</span>
+    <span class="value">{{ runsTotal() }}</span>
+  </div>
+</section>
+
+@if (charts(); as chart) {
+  <section class="grid">
+    <figure class="panel">
+      <figcaption>Throughput: tasks completed per day</figcaption>
+      <tp-echart [option]="chart.throughput" label="Tasks completed per day" />
+    </figure>
+    <figure class="panel">
+      <figcaption>Open vs closed: tasks created per day, by status</figcaption>
+      <tp-echart [option]="chart.openClosed" label="Tasks created per day, open and closed" />
+    </figure>
+    <figure class="panel">
+      <figcaption>Claim activity: active claims per agent (holder)</figcaption>
+      @if (hasClaims()) {
+        <tp-echart [option]="chart.claims" label="Active claims per holder" />
+      } @else {
+        <p class="empty">No active claims.</p>
+      }
+    </figure>
+    <figure class="panel">
+      <figcaption>Run outcomes: task runs started per day, by phase</figcaption>
+      <tp-echart [option]="chart.runs" label="Task runs started per day, by phase" />
+    </figure>
+  </section>
+  <p class="note">
+    Open statuses: {{ openStatuses }}. Closed statuses: {{ closedStatuses }}. Completed counts tasks by the day of their last
+    update. Run duration, tokens and cost, and claim duration are not charted: the aggregation endpoint counts only.
+  </p>
+} @else if (!error()) {
+  <p class="empty">Loading…</p>
+}

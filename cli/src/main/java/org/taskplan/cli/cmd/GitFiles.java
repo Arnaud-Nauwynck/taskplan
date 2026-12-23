@@ -19,7 +19,7 @@ import java.util.TreeSet;
  * <p>The result is the union of: tracked changes against the base (modified, added, deleted), staged changes, and untracked
  * files that are not ignored. It is deduplicated and sorted. Git runs with {@code -z}, so paths are never quoted.
  */
-final class GitFiles {
+public final class GitFiles {
 
     /** Environment variable that overrides the base ref. */
     static final String BASE_REF_ENV = "TASKPLAN_BASE_REF";
@@ -36,13 +36,19 @@ final class GitFiles {
      * @param baseRefOverride the value of {@code TASKPLAN_BASE_REF}, or null/blank to resolve the default base
      * @throws IOException when git cannot run, {@code dir} is not in a repository, or no base can be found
      */
-    static List<String> changedFiles(Path dir, String baseRefOverride) throws IOException {
+    public static List<String> changedFiles(Path dir, String baseRefOverride) throws IOException {
         String base = baseRef(dir, baseRefOverride);
         TreeSet<String> files = new TreeSet<>();
         files.addAll(nulSeparated(git(dir, "diff", "--name-only", "-z", base)));
         files.addAll(nulSeparated(git(dir, "diff", "--name-only", "-z", "--cached", base)));
         files.addAll(nulSeparated(git(dir, "ls-files", "--others", "--exclude-standard", "--full-name", "-z")));
         return List.copyOf(files);
+    }
+
+    /** The commit HEAD points to in the git workspace containing {@code dir}; a slot of a runner is detached at its base. */
+    public static String headCommit(Path dir) throws IOException {
+        return git(dir, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
+                .strip();
     }
 
     /** The base commit to diff against: the override as given, else the merge-base with the first default branch found. */

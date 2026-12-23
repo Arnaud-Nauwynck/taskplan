@@ -81,13 +81,15 @@ class BuiltinRolesTest {
                         BuiltinRoles.DAG_OPERATOR,
                         BuiltinRoles.WEBHOOK_OPERATOR,
                         BuiltinRoles.WORKSPACE_HEALTH_OPERATOR,
+                        BuiltinRoles.POOL_OPERATOR,
                         BuiltinRoles.BOOTSTRAP_ADMIN_BINDING,
                         BuiltinRoles.SCHEDULER_BINDING,
                         BuiltinRoles.GARBAGE_COLLECTOR_BINDING,
                         BuiltinRoles.READY_OPERATOR_BINDING,
                         BuiltinRoles.DAG_OPERATOR_BINDING,
                         BuiltinRoles.WEBHOOK_OPERATOR_BINDING,
-                        BuiltinRoles.WORKSPACE_HEALTH_OPERATOR_BINDING);
+                        BuiltinRoles.WORKSPACE_HEALTH_OPERATOR_BINDING,
+                        BuiltinRoles.POOL_OPERATOR_BINDING);
         for (String role : List.of(
                 "admin", "planner", "agent", "runner", "scheduler", "viewer", "garbage-collector", "ready-operator")) {
             Resource stored = store.get(new ResourceKey(PermissionTable.ROLE_TYPE, TypeCatalog.ROOT_PLAN, role))

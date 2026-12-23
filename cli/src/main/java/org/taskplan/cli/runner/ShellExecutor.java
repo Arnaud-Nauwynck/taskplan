@@ -18,6 +18,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import org.taskplan.cli.trace.TraceContext;
 
 /**
  * The {@code shell} executor (PRD-technical.md, Runner): {@code bash -lc <command>} in the slot directory, in its own
@@ -62,14 +63,20 @@ public final class ShellExecutor {
      * @param url {@code TASKPLAN_URL}, the server URL
      * @param token {@code TASKPLAN_TOKEN}, or null when the server needs none; see {@link RunTokens}
      * @param run {@code TASKPLAN_RUN}, the taskrun id
+     * @param trace the trace context of the taskrun, passed to the command as {@code TRACEPARENT}; null when not traced
      */
-    public record RunContext(String task, String plan, String url, String token, String run) {
+    public record RunContext(String task, String plan, String url, String token, String run, TraceContext trace) {
 
         public RunContext {
             Objects.requireNonNull(task, "task");
             Objects.requireNonNull(plan, "plan");
             Objects.requireNonNull(url, "url");
             Objects.requireNonNull(run, "run");
+        }
+
+        /** A run without trace context. */
+        public RunContext(String task, String plan, String url, String token, String run) {
+            this(task, plan, url, token, run, null);
         }
 
         /** Leaves the token out, so it cannot end up in a log. */
@@ -219,6 +226,11 @@ public final class ShellExecutor {
         env.put("TASKPLAN_RUN", context.run());
         if (context.token() != null) {
             env.put("TASKPLAN_TOKEN", context.token());
+        }
+        // The command runs in the taskrun's span: its own requests to the API join the trace of the run.
+        env.remove(TraceContext.ENV);
+        if (context.trace() != null) {
+            env.put(TraceContext.ENV, context.trace().toHeader());
         }
     }
 

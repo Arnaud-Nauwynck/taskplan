@@ -184,10 +184,13 @@ class McpShortcutsTest extends HttpApiTest {
     @Test
     void closeTaskCompletesItAndReportsTheDependantsItUnblocked() throws Exception {
         String first = createTask("upstream");
-        String second = createTask("downstream");
-        callTool(
-                "update_task",
-                "{\"plan\":\"" + plan + "\",\"id\":\"" + second + "\",\"addBlockedBy\":[\"" + first + "\"]}");
+        // blockedBy is set at creation: update_task would read the version and PATCH with If-Match, and the ready
+        // operator's label patches on the same task make that PATCH fail with 412 at random
+        JsonNode created = callTool(
+                "create_task",
+                "{\"plan\":\"" + plan + "\",\"title\":\"downstream\",\"blockedBy\":[\"" + first + "\"]}");
+        assertThat(created.path("isError").asBoolean()).as(created.toString()).isFalse();
+        String second = structured(created).path("id").stringValue();
         assertThat(callTool("claim_task", args(first, "")).path("isError").asBoolean())
                 .isFalse();
 

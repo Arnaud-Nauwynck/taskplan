@@ -20,6 +20,7 @@ public record ArtifactCreate(
         String contentType,
         Object contentEncoding,
         String content,
+        Integer chunk,
         Integer size,
         String sha256,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {

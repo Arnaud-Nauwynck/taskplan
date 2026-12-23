@@ -16,7 +16,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.taskplan.server.core.ApiExceptions.ForbiddenException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
 import org.taskplan.server.core.ApiExceptions.PlanNotEmptyException;
@@ -94,6 +93,7 @@ public class PlanController {
         }
         String id = ResourceNames.checkPlan(requested.stringValue());
         PlanPath.parent(id).ifPresent(plans::requireExists);
+        plans.requireNotTerminating(id);
         ResourceCodec.Input input = ResourceCodec.parseInput(node);
         Instant now = clock.instant();
         Resource created = store.create(new Resource(
@@ -119,22 +119,44 @@ public class PlanController {
     }
 
     /**
-     * Deletes an empty plan. A plan with sub-plans or resources is refused (409) unless {@code cascade=true}. The cascade is
-     * not implemented yet, so it is refused (403) after the delete check passes.
+     * Deletes a plan. An empty plan is removed in the request (200). A plan with sub-plans or resources is refused (409)
+     * unless {@code cascade=true}, which needs the admin role: the plan gets its {@code deletionTime}, becomes terminating
+     * (creates in its subtree are refused with 409 {@code plan_terminating}) and the request answers 202. The garbage
+     * collector then deletes the subtree and removes the plan (PRD.md, Garbage collection).
      */
     @DeleteMapping("/{plan}")
     public ResponseEntity<String> delete(
             @PathVariable String plan, @RequestParam(name = "cascade", defaultValue = "false") boolean cascade) {
         authorizer.checkWrite(Plans.TYPE, Verb.DELETE);
         Resource last = existing(plan);
-        if (plans.hasContents(plan)) {
-            if (cascade) {
-                throw new ForbiddenException("cascading delete is not implemented yet");
-            }
+        if (!plans.hasContents(plan)) {
+            store.delete(ResourceKey.of(last), null);
+            return ResourceController.written(HttpStatus.OK, last, null);
+        }
+        if (!cascade) {
             throw new PlanNotEmptyException(plan);
         }
-        store.delete(ResourceKey.of(last), null);
-        return ResourceController.written(HttpStatus.OK, last, null);
+        authorizer.checkAllTypes(Verb.DELETE);
+        if (last.isDeleting()) {
+            return ResourceController.written(HttpStatus.ACCEPTED, last, null);
+        }
+        Instant now = clock.instant();
+        Resource terminating = new Resource(
+                last.type(),
+                last.plan(),
+                last.id(),
+                last.version(),
+                last.createdTime(),
+                now,
+                last.createdBy(),
+                ResourceController.actor(),
+                last.labels(),
+                last.expireTime(),
+                last.body(),
+                last.ownerReferences(),
+                last.finalizers(),
+                now);
+        return ResourceController.written(HttpStatus.ACCEPTED, store.update(terminating, last.version()), null);
     }
 
     private Resource existing(String plan) {

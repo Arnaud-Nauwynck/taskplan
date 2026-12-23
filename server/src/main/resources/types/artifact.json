@@ -28,6 +28,7 @@
       "contentType": { "type": "string", "minLength": 1, "maxLength": 256 },
       "contentEncoding": { "enum": ["base64"] },
       "content": { "type": "string" },
+      "chunk": { "type": "integer", "minimum": 0 },
       "size": { "type": "integer", "minimum": 0 },
       "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
     },

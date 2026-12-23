@@ -1,0 +1,46 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  height: 100%;
+}
+
+.grid-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.grid-header h1 {
+  margin: 0;
+}
+
+.connection {
+  margin-left: 0.5rem;
+  color: #5b6478;
+  font-size: 0.85rem;
+}
+
+.connection[data-status='live'] {
+  color: #1f7a3d;
+}
+
+.connection[data-status='error'] {
+  color: #b42318;
+}
+
+.filter input {
+  margin-left: 0.4rem;
+  min-width: 16rem;
+}
+
+.edit-error {
+  color: #b42318;
+}
+
+.grid-host {
+  flex: 1;
+  min-height: 24rem;
+  width: 100%;
+}

@@ -45,6 +45,21 @@ public final class ApiExceptions {
         }
     }
 
+    /** 409 {@code plan_terminating}: a create in a plan or sub-plan whose cascading delete has started (PRD.md, Plan). */
+    public static class PlanTerminatingException extends ApiException {
+        private static final long serialVersionUID = 1L;
+
+        public PlanTerminatingException(String plan, String target) {
+            super(
+                    ErrorCode.PLAN_TERMINATING,
+                    ErrorCode.PLAN_TERMINATING.status(),
+                    "plan '" + plan + "' is being deleted; nothing can be created in it or its sub-plans",
+                    List.of(),
+                    target,
+                    Map.of("terminatingPlan", plan));
+        }
+    }
+
     /** 409 {@code plan_not_empty}: deleting a plan that still has sub-plans or resources (PRD.md, Plan). */
     public static class PlanNotEmptyException extends ApiException {
         private static final long serialVersionUID = 1L;

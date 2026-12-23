@@ -2,7 +2,9 @@ package org.taskplan.server.operators.gc;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -111,7 +113,8 @@ public final class GarbageCollector implements AutoCloseable {
      * @return the number of writes made
      */
     public int sweep() {
-        int writes = detachFromOrphanedOwners(allResources());
+        int writes = cascadeTerminatingPlans();
+        writes += detachFromOrphanedOwners(allResources());
         for (Resource dependent : allResources()) {
             if (dependent.ownerReferences().isEmpty() || dependent.isDeleting() || hasLivingOwner(dependent)) {
                 continue;
@@ -119,6 +122,71 @@ public final class GarbageCollector implements AutoCloseable {
             writes += deleteIfStillUnowned(dependent);
         }
         return writes;
+    }
+
+    /**
+     * Plan pass: every plan of a subtree whose root is terminating (a cascading plan delete) is emptied and removed, deepest
+     * plans first. Each resource goes through the normal delete path, so its finalizers and dependents apply; a resource
+     * with finalizers stays until they are gone, and its plan waits with it. A plan is removed only when nothing is left
+     * in its subtree.
+     */
+    private int cascadeTerminatingPlans() {
+        List<Resource> allPlans = store.list(ListQuery.all(Plans.TYPE)).items();
+        List<Resource> doomed = new ArrayList<>();
+        for (Resource root : allPlans) {
+            if (!root.isDeleting()) {
+                continue;
+            }
+            for (Resource candidate : allPlans) {
+                if (PlanPath.isAncestorOrSelf(root.id(), candidate.id()) && !doomed.contains(candidate)) {
+                    doomed.add(candidate);
+                }
+            }
+        }
+        doomed.sort(Comparator.comparingInt((Resource p) -> p.id().split("\\.").length)
+                .reversed());
+        int writes = 0;
+        for (Resource plan : doomed) {
+            writes += deleteOwnContents(plan.id());
+            if (!plans.hasContents(plan.id())) {
+                writes += removePlan(plan);
+            }
+        }
+        return writes;
+    }
+
+    /** Deletes the objects of every served type that belong to {@code plan} itself, through the normal delete path. */
+    private int deleteOwnContents(String plan) {
+        int writes = 0;
+        for (String type : types.names()) {
+            for (Resource object : store.list(new ListQuery(type, Set.of(plan), false, null, null, 0, null))
+                    .items()) {
+                if (object.isDeleting()) {
+                    continue; // already waiting for its finalizers; a repeated delete writes nothing
+                }
+                try {
+                    api.delete(ResourceKey.of(object), object.version());
+                    writes++;
+                } catch (RuntimeException e) {
+                    reportFailure("delete", object, e);
+                }
+            }
+        }
+        return writes;
+    }
+
+    /**
+     * Removes an emptied terminating plan. Plans are not part of the type catalog, so this is the store's own removal rather
+     * than an API write; the version check still guards it against a concurrent change.
+     */
+    private int removePlan(Resource plan) {
+        try {
+            store.delete(ResourceKey.of(plan), plan.version());
+            return 1;
+        } catch (RuntimeException e) {
+            reportFailure("remove plan", plan, e);
+            return 0;
+        }
     }
 
     /** Orphan pass: detach each dependent from owners that carry the orphan finalizer, then drop that finalizer. */

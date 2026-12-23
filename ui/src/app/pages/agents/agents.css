@@ -1,0 +1,36 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  height: 100%;
+}
+
+.page-header h1 {
+  margin: 0;
+}
+
+.connection {
+  margin-left: 0.5rem;
+  color: #5b6478;
+  font-size: 0.85rem;
+}
+
+.connection[data-status='live'] {
+  color: #1f7a3d;
+}
+
+.connection[data-status='error'] {
+  color: #b42318;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-height: 0;
+}
+
+.panel h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}

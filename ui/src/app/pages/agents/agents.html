@@ -1,0 +1,14 @@
+<header class="page-header">
+  <h1>Agents</h1>
+  <p>Plan <code>{{ plan() }}</code> <span class="connection" [attr.data-status]="connection()">{{ connection() }}</span></p>
+</header>
+
+<section class="panel">
+  <h2>Agents</h2>
+  <tp-live-grid [rows]="agents()" [columns]="agentColumns" [rowId]="agentRowId" data-testid="agents-grid" />
+</section>
+
+<section class="panel">
+  <h2>Claims</h2>
+  <tp-live-grid [rows]="claims()" [columns]="claimColumns" [rowId]="claimRowId" data-testid="claims-grid" />
+</section>

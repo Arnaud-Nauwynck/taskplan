@@ -26,8 +26,11 @@ class ResourceControllerTest extends HttpApiTest {
         ensureType("{\"id\":\"note\",\"idStrategy\":\"name\",\"scope\":\"plan\"}");
     }
 
-    /** The ETag of a task once the ready operator has labelled it ready, waiting up to 10 s for that write. */
-    private String awaitReadyLabelEtag(String path) throws IOException, InterruptedException {
+    /**
+     * The GET response of a task once the ready operator has labelled it ready, waiting up to 10 s for that write. The
+     * operator's write moves the version, so a version or ETag read before it is stale by the time it is used.
+     */
+    private HttpResponse<String> awaitReadyLabel(String path) throws IOException, InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (true) {
             HttpResponse<String> response = send("GET", path, null, null, null);
@@ -36,13 +39,18 @@ class ResourceControllerTest extends HttpApiTest {
                             .path("labels")
                             .path("ready")
                             .stringValue())) {
-                return response.headers().firstValue("ETag").orElseThrow();
+                return response;
             }
             if (System.nanoTime() > deadline) {
                 throw new AssertionError("the ready operator never labelled " + path);
             }
             Thread.sleep(10);
         }
+    }
+
+    /** The ETag of a task once the ready operator has labelled it ready. */
+    private String awaitReadyLabelEtag(String path) throws IOException, InterruptedException {
+        return awaitReadyLabel(path).headers().firstValue("ETag").orElseThrow();
     }
 
     @Test
@@ -89,8 +97,8 @@ class ResourceControllerTest extends HttpApiTest {
     void staleIfMatchOnReplaceIsAVersionConflict() throws IOException, InterruptedException {
         String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         String path = "/api/v1/plans/proj/task/" + id;
-        HttpResponse<String> current = send("GET", path, null, null, null);
-        String etag = current.headers().firstValue("ETag").orElseThrow();
+        // the ready operator's label write moves the version: read the ETag only after it has landed
+        String etag = awaitReadyLabelEtag(path);
         assertThat(send("PUT", path, JSON_TYPE, etag, "{\"title\":\"y\",\"spec\":\"s\"}")
                         .statusCode())
                 .isEqualTo(200);
@@ -113,9 +121,9 @@ class ResourceControllerTest extends HttpApiTest {
     void replaceAcceptsVersionInBody() throws IOException, InterruptedException {
         String id = createDay("proj", "task", "{\"title\":\"x\",\"spec\":\"s\"}");
         String path = "/api/v1/plans/proj/task/" + id;
-        long version = JSON.readTree(send("GET", path, null, null, null).body())
-                .get("version")
-                .longValue();
+        // the ready operator's label write moves the version: read it only after that write has landed
+        long version =
+                JSON.readTree(awaitReadyLabel(path).body()).get("version").longValue();
         HttpResponse<String> replaced =
                 send("PUT", path, JSON_TYPE, null, "{\"version\":" + version + ",\"title\":\"y\",\"spec\":\"s\"}");
         assertThat(replaced.statusCode()).isEqualTo(200);

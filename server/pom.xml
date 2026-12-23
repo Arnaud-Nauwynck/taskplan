@@ -32,6 +32,15 @@
       <groupId>io.micrometer</groupId>
       <artifactId>micrometer-registry-prometheus</artifactId>
     </dependency>
+    <!-- Distributed tracing (taskplan-17k.5): Micrometer Tracing on OpenTelemetry, exported over OTLP only when enabled. -->
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-tracing-bridge-otel</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-exporter-otlp</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-security</artifactId>
@@ -72,6 +81,12 @@
       <artifactId>cel</artifactId>
     </dependency>
 
+    <!-- The client library, to run its contract suite against this server over HTTP and in-process (tests only). -->
+    <dependency>
+      <groupId>org.taskplan</groupId>
+      <artifactId>taskplan-client</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-webmvc-test</artifactId>

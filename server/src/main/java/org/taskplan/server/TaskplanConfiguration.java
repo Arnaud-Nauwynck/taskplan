@@ -44,6 +44,7 @@ import org.taskplan.server.operators.client.InProcessApiClient;
 import org.taskplan.server.operators.dag.DagValidatorOperator;
 import org.taskplan.server.operators.gc.GarbageCollector;
 import org.taskplan.server.operators.health.WorkspaceHealthOperator;
+import org.taskplan.server.operators.pool.PoolOperator;
 import org.taskplan.server.operators.ready.DagIndex;
 import org.taskplan.server.operators.ready.ReadyLabelOperator;
 import org.taskplan.server.operators.reconcile.LeaderElection;
@@ -265,6 +266,33 @@ class TaskplanConfiguration {
         WorkspaceHealthOperator health = new WorkspaceHealthOperator(api, clock, election, Duration.ofSeconds(5));
         health.start();
         return health;
+    }
+
+    /**
+     * The built-in pool operator (PRD.md, Pool operator): keeps the workspaces of each workspace-pool between its bounds,
+     * scaled to the idle workspaces and the pending demand, and replaces the out-of-date ones. Runs as the {@code system:pool}
+     * principal, leads through the lease {@code operator.pool}, and runs a cycle every five seconds. Stopped with the context.
+     */
+    @Bean
+    PoolOperator poolOperator(
+            ResourceController controller,
+            WatchHub hub,
+            Authorizer authorizer,
+            TypeCatalog types,
+            Plans plans,
+            Clock clock) {
+        ApiClient api = new InProcessApiClient(
+                controller, hub, authorizer, types, plans, Principal.system(BuiltinRoles.POOL_OPERATOR));
+        LeaderElection election = new LeaderElection(
+                api,
+                TypeCatalog.ROOT_PLAN,
+                PoolOperator.NAME,
+                UUID.randomUUID().toString(),
+                Duration.ofSeconds(30),
+                clock);
+        PoolOperator pool = new PoolOperator(api, clock, election, Duration.ofSeconds(5));
+        pool.start();
+        return pool;
     }
 
     /**

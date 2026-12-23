@@ -236,6 +236,58 @@ class ApiClientTest {
                 .isEqualTo(Duration.ofSeconds(7));
     }
 
+    @Test
+    void traceparentFromEnvIsSentAsAChildOfTheCaller() {
+        nextStatus = 200;
+        nextBody = "{}";
+        ClientConfig config = new ClientConfig(baseUrl(), null, null, null, null);
+        Map<String, String> env = Map.of("TRACEPARENT", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+
+        ApiClient.create(config, env).send("GET", "/plans/p/task", null);
+
+        String traceparent = seen.get(0).headers().get("traceparent");
+        assertThat(traceparent).matches("00-4bf92f3577b34da6a3ce929d0e0e4736-[0-9a-f]{16}-01");
+        assertThat(traceparent).isNotEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    }
+
+    @Test
+    void noTraceparentWithoutEnvOrCollector() {
+        nextStatus = 200;
+        nextBody = "{}";
+
+        client(null, null).send("GET", "/plans/p/task", null);
+
+        assertThat(seen.get(0).headers()).doesNotContainKey("traceparent");
+    }
+
+    @Test
+    void collectorGetsOneClientSpanOfTheTraceSentToTheServer() {
+        nextStatus = 200;
+        nextBody = "{}";
+        ClientConfig config = new ClientConfig(baseUrl(), null, null, null, null);
+        // The fake server is also the collector: its /v1/traces receives the exported span.
+        Map<String, String> env = Map.of("OTEL_EXPORTER_OTLP_ENDPOINT", baseUrl());
+
+        ApiClient.create(config, env).send("GET", "/plans/p/task?limit=1", null);
+
+        Seen api = seen.stream()
+                .filter(s -> s.path().startsWith("/api/"))
+                .findFirst()
+                .orElseThrow();
+        Seen export = seen.stream()
+                .filter(s -> s.path().equals("/v1/traces"))
+                .findFirst()
+                .orElseThrow();
+        String traceId = api.headers().get("traceparent").substring(3, 35);
+        assertThat(api.headers().get("traceparent")).matches("00-[0-9a-f]{32}-[0-9a-f]{16}-01");
+        assertThat(export.body())
+                .contains("\"traceId\":\"" + traceId + "\"")
+                .contains("\"name\":\"HTTP GET\"")
+                .contains("\"key\":\"url.path\"")
+                .contains("\"stringValue\":\"/api/v1/plans/p/task\"")
+                .doesNotContain("limit=1");
+    }
+
     private int exitFor(int status, String body) {
         return ExitCodes.of(reply(status, body), false);
     }

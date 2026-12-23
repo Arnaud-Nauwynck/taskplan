@@ -166,7 +166,10 @@ public final class SchedulerOperator implements AutoCloseable {
             Attempts used = attempts.getOrDefault(Ref.of(task, task.id()), Attempts.NONE);
             int maxAttempts = maxAttempts(task);
             if (SchedulerRules.exhausted(used.count(), maxAttempts)) {
-                setLabels(task, Map.of(SchedulerRules.SCHEDULE_LABEL, SchedulerRules.EXHAUSTED));
+                // exhausted tasks are no candidates any more: runs once per task, labels it, then comments
+                if (setLabels(task, Map.of(SchedulerRules.SCHEDULE_LABEL, SchedulerRules.EXHAUSTED))) {
+                    commentExhausted(task, used.count());
+                }
                 continue;
             }
             if (now.isBefore(SchedulerRules.notBefore(used.count(), used.lastEnd()))) {
@@ -260,8 +263,12 @@ public final class SchedulerOperator implements AutoCloseable {
         return labels;
     }
 
-    /** Merge-patches the given labels, only when one of them differs from the task. */
-    private void setLabels(Resource task, Map<String, String> wanted) {
+    /**
+     * Merge-patches the given labels, only when one of them differs from the task.
+     *
+     * @return false when the patch failed; true when it was applied or nothing had to change
+     */
+    private boolean setLabels(Resource task, Map<String, String> wanted) {
         ObjectNode labels = JSON.createObjectNode();
         for (Map.Entry<String, String> entry : wanted.entrySet()) {
             if (!entry.getValue().equals(task.labels().get(entry.getKey()))) {
@@ -269,14 +276,33 @@ public final class SchedulerOperator implements AutoCloseable {
             }
         }
         if (labels.isEmpty()) {
-            return;
+            return true;
         }
         ObjectNode patch = JSON.createObjectNode();
         patch.set("labels", labels);
         try {
             api.patch(ResourceKey.of(task), patch, null);
+            return true;
         } catch (ApiException e) {
             LOG.warn("setting scheduling labels on task {} failed: {}", task.id(), e.getMessage());
+            return false;
+        }
+    }
+
+    /** Posts a comment on the task that has used up its attempts, so that a human looks at it. */
+    private void commentExhausted(Resource task, int failedAttempts) {
+        ObjectNode comment = JSON.createObjectNode();
+        comment.put("task", task.id());
+        comment.put("kind", "comment");
+        comment.put(
+                "body",
+                "scheduler: " + failedAttempts + " failed attempt(s) reached maxAttempts="
+                        + maxAttempts(task) + "; the task is not scheduled again (label schedule="
+                        + SchedulerRules.EXHAUSTED + "). Clear the label to retry it.");
+        try {
+            api.create(task.plan(), "comment", comment);
+        } catch (ApiException e) {
+            LOG.warn("commenting exhausted task {} failed: {}", task.id(), e.getMessage());
         }
     }
 

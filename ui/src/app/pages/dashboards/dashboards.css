@@ -1,0 +1,115 @@
+:host {
+  display: block;
+  padding: 16px 20px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin-bottom: 16px;
+}
+
+.toolbar h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan {
+  min-width: 180px;
+  padding: 4px 8px;
+}
+
+.range {
+  display: inline-flex;
+  border: 1px solid #c4cad6;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.range button {
+  border: 0;
+  background: #fff;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+
+.range button + button {
+  border-left: 1px solid #c4cad6;
+}
+
+.range button.active {
+  background: #2d5bd6;
+  color: #fff;
+}
+
+.status {
+  color: #5b6478;
+  font-size: 0.9rem;
+}
+
+.error {
+  color: #a4262c;
+  font-weight: 600;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid #dfe3ea;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.tile .label {
+  color: #5b6478;
+  font-size: 0.85rem;
+}
+
+.tile .value {
+  font-size: 1.6rem;
+  font-weight: 600;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 16px;
+}
+
+.panel {
+  margin: 0;
+  border: 1px solid #dfe3ea;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.panel figcaption {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.empty {
+  color: #5b6478;
+}
+
+.note {
+  color: #5b6478;
+  font-size: 0.85rem;
+  margin-top: 16px;
+}
