@@ -2,6 +2,7 @@ package org.taskplan.server.store.pg;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -28,26 +29,27 @@ import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.Mutation;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.DockerClientFactory;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * CRUD, expiry, id counters and the revision counter of {@link PgResourceStore} against a real PostgreSQL (Testcontainers).
- * Skipped when Docker is not available. The shared contract suite ({@code ResourceStoreContract}) also covers watch, audit and
- * compaction, which arrive with the event outbox (taskplan-rxz.14), so it is not extended here yet.
+ * CRUD, expiry, id counters and the revision counter of {@link PgResourceStore} against a real PostgreSQL.
+ *
+ * <p>The database is the one named by {@code TASKPLAN_TEST_PG_URL} (a JDBC URL, with {@code TASKPLAN_TEST_PG_USER} and
+ * {@code TASKPLAN_TEST_PG_PASSWORD}) when set, otherwise a Testcontainers PostgreSQL; with neither, the tests are skipped.
+ * The tests truncate the tables, so only ever point the URL at a disposable database.
+ *
+ * <p>The shared contract suite ({@code ResourceStoreContract}) also covers watch, audit and compaction, which arrive with the
+ * event outbox (taskplan-rxz.14), so it is not extended here yet.
  */
-@Testcontainers(disabledWithoutDocker = true)
 class PgResourceStoreTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Instant T0 = Instant.parse("2026-12-19T09:00:00Z");
 
-    @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
-
+    private static PostgreSQLContainer container;
     private static HikariDataSource dataSource;
 
     private final MutableClock clock = new MutableClock();
@@ -56,9 +58,19 @@ class PgResourceStoreTest {
     @BeforeAll
     static void migrateOnce() {
         HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(POSTGRES.getJdbcUrl());
-        config.setUsername(POSTGRES.getUsername());
-        config.setPassword(POSTGRES.getPassword());
+        String url = System.getenv("TASKPLAN_TEST_PG_URL");
+        if (url != null) {
+            config.setJdbcUrl(url);
+            config.setUsername(System.getenv("TASKPLAN_TEST_PG_USER"));
+            config.setPassword(System.getenv("TASKPLAN_TEST_PG_PASSWORD"));
+        } else {
+            assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "no TASKPLAN_TEST_PG_URL and no Docker");
+            container = new PostgreSQLContainer("postgres:17-alpine");
+            container.start();
+            config.setJdbcUrl(container.getJdbcUrl());
+            config.setUsername(container.getUsername());
+            config.setPassword(container.getPassword());
+        }
         config.setMaximumPoolSize(16);
         dataSource = new HikariDataSource(config);
         PgResourceStore.migrate(dataSource);
@@ -68,6 +80,9 @@ class PgResourceStoreTest {
     static void closePool() {
         if (dataSource != null) {
             dataSource.close();
+        }
+        if (container != null) {
+            container.stop();
         }
     }
 
@@ -130,10 +145,15 @@ class PgResourceStoreTest {
     }
 
     @Test
-    void getInAnotherPlanIsEmptyBecauseIdsAreUniqueAcrossPlans() {
-        store.create(res("task", "proj", "t1", "{}", null));
-
+    void theSameIdInAnotherPlanIsAnotherResource() {
+        Resource first = store.create(res("task", "proj", "t1", "{}", null));
         assertThat(store.get(key("task", "other", "t1"))).isEmpty();
+
+        Resource second = store.create(res("task", "other", "t1", "{}", null));
+        assertThat(store.withId("task", "t1")).containsExactlyInAnyOrder(first, second);
+
+        store.delete(key("task", "other", "t1"), second.version());
+        assertThat(store.withId("task", "t1")).containsExactly(first);
     }
 
     @Test
@@ -141,8 +161,6 @@ class PgResourceStoreTest {
         store.create(res("task", "proj", "t1", "{}", null));
 
         assertThatThrownBy(() -> store.create(res("task", "proj", "t1", "{}", null)))
-                .isInstanceOf(AlreadyExistsException.class);
-        assertThatThrownBy(() -> store.create(res("task", "other", "t1", "{}", null)))
                 .isInstanceOf(AlreadyExistsException.class);
         assertThat(store.currentRevision()).isEqualTo(1);
     }

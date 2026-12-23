@@ -18,6 +18,7 @@ import org.flywaydb.core.Flyway;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
 import org.taskplan.server.core.AuditPage;
@@ -46,7 +47,7 @@ import tools.jackson.databind.node.ObjectNode;
  * {@link #compact} and {@link #snapshot} are not implemented here (they belong to the event outbox, bead taskplan-rxz.14).
  *
  * <p>Plans are stored as text, not {@code ltree}: a plan segment may contain {@code -}, which {@code ltree} labels do not
- * allow. Ids are unique across plans, so a resource is identified by (type, id) in the table.
+ * allow. A resource is identified by (type, plan, id); the tree-wide uniqueness of ids is checked above the store.
  */
 public final class PgResourceStore implements ResourceStore {
 
@@ -79,6 +80,8 @@ public final class PgResourceStore implements ResourceStore {
         this.writes = new TransactionTemplate(transactions);
         this.reads = new TransactionTemplate(transactions);
         this.reads.setReadOnly(true);
+        // A list must see the rows as of the revision it reports.
+        this.reads.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.clock = clock;
     }
 
@@ -91,6 +94,20 @@ public final class PgResourceStore implements ResourceStore {
     public Optional<Resource> get(ResourceKey key) {
         Instant now = clock.instant();
         return findByKey(key).filter(resource -> !resource.isExpired(now));
+    }
+
+    @Override
+    public List<Resource> withId(String type, String id) {
+        Instant now = clock.instant();
+        return jdbc
+                .sql("SELECT " + COLUMNS + " FROM resource WHERE type = :type AND id = :id")
+                .param("type", type)
+                .param("id", id)
+                .query(PgResourceStore::toResource)
+                .list()
+                .stream()
+                .filter(resource -> !resource.isExpired(now))
+                .toList();
     }
 
     @Override
@@ -139,8 +156,9 @@ public final class PgResourceStore implements ResourceStore {
             // Removals first: a key deleted and re-created in one batch ends up as an update of its row.
             plan.changes().forEach((key, after) -> {
                 if (after == null) {
-                    jdbc.sql("DELETE FROM resource WHERE type = :type AND id = :id")
+                    jdbc.sql("DELETE FROM resource WHERE type = :type AND plan = :plan AND id = :id")
                             .param("type", key.type())
+                            .param("plan", key.plan())
                             .param("id", key.id())
                             .update();
                 }
@@ -152,14 +170,14 @@ public final class PgResourceStore implements ResourceStore {
                 try {
                     if (objects.containsKey(change.getKey())) {
                         bind(
-                                        jdbc.sql("UPDATE resource SET plan = :plan, version = :version,"
+                                        jdbc.sql("UPDATE resource SET version = :version,"
                                                 + " created_time = :createdTime, updated_time = :updatedTime,"
                                                 + " created_by = :createdBy, updated_by = :updatedBy,"
                                                 + " labels = CAST(:labels AS jsonb), body = CAST(:body AS jsonb),"
                                                 + " owner_references = CAST(:ownerReferences AS jsonb),"
                                                 + " finalizers = CAST(:finalizers AS jsonb),"
                                                 + " expire_time = :expireTime, deletion_time = :deletionTime"
-                                                + " WHERE type = :type AND id = :id"),
+                                                + " WHERE type = :type AND plan = :plan AND id = :id"),
                                         change.getValue())
                                 .update();
                     } else {
@@ -170,7 +188,7 @@ public final class PgResourceStore implements ResourceStore {
                                 .update();
                     }
                 } catch (DuplicateKeyException e) {
-                    // The id is taken by a resource in another plan: ids are unique across plans.
+                    // The primary key is the last guard against a duplicate create.
                     throw new AlreadyExistsException(
                             "resource already exists: " + change.getKey(),
                             change.getKey().toString());
@@ -222,7 +240,7 @@ public final class PgResourceStore implements ResourceStore {
     }
 
     /**
-     * Every stored row whose (type, id) is named by the batch, whatever its plan: the state {@link StoreSupport#plan} validates
+     * The stored rows, expired ones included, under the keys named by the batch: the state {@link StoreSupport#plan} validates
      * against.
      */
     private Map<ResourceKey, Resource> loadTouched(List<Mutation> mutations) {
@@ -234,13 +252,7 @@ public final class PgResourceStore implements ResourceStore {
                 case Mutation.Delete delete -> delete.key();
                 case Mutation.Expire expire -> expire.key();
             };
-            for (Resource row : jdbc.sql("SELECT " + COLUMNS + " FROM resource WHERE type = :type AND id = :id")
-                    .param("type", key.type())
-                    .param("id", key.id())
-                    .query(PgResourceStore::toResource)
-                    .list()) {
-                objects.put(ResourceKey.of(row), row);
-            }
+            findByKey(key).ifPresent(row -> objects.put(key, row));
         }
         return objects;
     }

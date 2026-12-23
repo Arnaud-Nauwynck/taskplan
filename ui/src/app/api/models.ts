@@ -321,6 +321,7 @@ export interface Artifact {
   contentType: string;
   contentEncoding?: "base64";
   content: string;
+  chunk?: number;
   size?: number;
   sha256?: string;
   /** Body fields of the type. */
@@ -338,6 +339,7 @@ export interface ArtifactCreate {
   contentType: string;
   contentEncoding?: "base64";
   content: string;
+  chunk?: number;
   size?: number;
   sha256?: string;
   /** Body fields of the type. */
@@ -357,6 +359,7 @@ export interface ArtifactReplace {
   contentType: string;
   contentEncoding?: "base64";
   content: string;
+  chunk?: number;
   size?: number;
   sha256?: string;
   /** Body fields of the type. */
@@ -917,6 +920,7 @@ export interface Taskrun {
   outputTokens?: number;
   costUsd?: number;
   durationMs?: number;
+  traceId?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -943,6 +947,7 @@ export interface TaskrunCreate {
   outputTokens?: number;
   costUsd?: number;
   durationMs?: number;
+  traceId?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
 }
@@ -971,6 +976,7 @@ export interface TaskrunReplace {
   outputTokens?: number;
   costUsd?: number;
   durationMs?: number;
+  traceId?: string;
   /** Body fields of the type. */
   [field: string]: unknown;
 }

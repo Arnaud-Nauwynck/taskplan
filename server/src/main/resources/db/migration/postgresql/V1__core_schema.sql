@@ -1,8 +1,8 @@
 -- Core schema of the PostgreSQL storage backend (PRD-technical.md, Storage; bead taskplan-rxz.13).
 -- Flyway runs this once; the statements are plain DDL so a re-run of the migration is never needed.
 
--- One row per resource: the only table holding current state. Ids are unique across plans (PRD decision),
--- so the primary key is (type, id); the plan is a column with a btree index.
+-- One row per resource: the only table holding current state. The key is (type, plan, id), as in the other backends:
+-- type + id is unique within one plan tree only (checked by the API server), so separate trees may repeat an id.
 CREATE TABLE resource (
     type             text        NOT NULL,
     id               text        NOT NULL,
@@ -18,8 +18,11 @@ CREATE TABLE resource (
     finalizers       jsonb       NOT NULL DEFAULT '[]'::jsonb,
     expire_time      timestamptz,
     deletion_time    timestamptz,
-    PRIMARY KEY (type, id)
+    PRIMARY KEY (type, plan, id)
 );
+
+-- Lookup of an id across plans (ResourceStore.withId).
+CREATE INDEX resource_type_id_idx ON resource (type, id);
 
 CREATE INDEX resource_plan_idx ON resource (plan);
 CREATE INDEX resource_expire_idx ON resource (expire_time) WHERE expire_time IS NOT NULL;

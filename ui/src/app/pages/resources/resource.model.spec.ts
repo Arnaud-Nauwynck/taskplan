@@ -82,7 +82,7 @@ describe('parseBody', () => {
   });
 
   it('rejects text that is not JSON and JSON that is not an object', () => {
-    expect(parseBody('{id').error).toContain('not valid JSON');
+    expect(parseBody('{id')).toEqual({ error: expect.stringContaining('not valid JSON') });
     expect(parseBody('[1]')).toEqual({ error: 'the body must be a JSON object' });
     expect(parseBody('"x"')).toEqual({ error: 'the body must be a JSON object' });
   });
