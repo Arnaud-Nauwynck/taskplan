@@ -34,6 +34,7 @@
     <palantir-java-format.version>2.103.0</palantir-java-format.version>
     <json-schema-validator.version>3.0.1</json-schema-validator.version>
     <cel-java.version>0.10.1</cel-java.version>
+    <openapi-generator.version>7.25.0</openapi-generator.version>
   </properties>
 
   <dependencyManagement>
@@ -181,4 +182,48 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <profile>
+      <!--
+        Angular TypeScript client by openapi-generator, into target/generated-typescript-angular:
+          ./mvnw -N -Popenapi-gen generate-sources
+        Reads the committed api/openapi.json. To read a running server instead, add
+          -Dopenapi.inputSpec=http://localhost:8080/api/v1/openapi.json
+        The client used by the web UI (ui/src/app/api) is not this one: it comes from `make codegen`.
+      -->
+      <id>openapi-gen</id>
+      <properties>
+        <openapi.inputSpec>${project.basedir}/api/openapi.json</openapi.inputSpec>
+      </properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.openapitools</groupId>
+            <artifactId>openapi-generator-maven-plugin</artifactId>
+            <version>${openapi-generator.version}</version>
+            <!-- Once, from the root: not in every module. -->
+            <inherited>false</inherited>
+            <executions>
+              <execution>
+                <id>generate-swagger-angular</id>
+                <phase>generate-sources</phase>
+                <goals>
+                  <goal>generate</goal>
+                </goals>
+                <configuration>
+                  <inputSpec>${openapi.inputSpec}</inputSpec>
+                  <generatorName>typescript-angular</generatorName>
+                  <output>${project.build.directory}/generated-typescript-angular</output>
+                  <configOptions>
+                    <ngVersion>22.0.0</ngVersion>
+                  </configOptions>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

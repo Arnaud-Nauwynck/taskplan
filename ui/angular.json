@@ -19,9 +19,14 @@
             "tsConfig": "tsconfig.app.json",
             "outputPath": "dist/taskplan-ui",
             "index": "src/index.html",
-            "polyfills": [],
+            "polyfills": [
+              "@angular/localize/init"
+            ],
             "inlineStyleLanguage": "css",
-            "styles": ["src/styles.css"],
+            "styles": [
+              "node_modules/bootstrap/dist/css/bootstrap.min.css",
+              "src/styles.css"
+            ],
             "allowedCommonJsDependencies": ["dagre"]
           },
           "configurations": {

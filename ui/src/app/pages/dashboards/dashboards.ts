@@ -1,5 +1,6 @@
 import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { NgxEchartsDirective, provideEchartsCore } from 'ngx-echarts';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../../api';
 import { EVENT_SOURCE_FACTORY } from '../../core/informer/event-source';
@@ -19,7 +20,7 @@ import {
   seriesPerDay,
   totalCount,
 } from './dashboard.model';
-import { EChart } from './echart';
+import { echarts } from './echarts-core';
 
 /** Changes of the watched types wait this long, so a burst of writes refetches once. */
 export const REFRESH_DEBOUNCE_MS = 500;
@@ -48,7 +49,8 @@ interface Snapshot {
  */
 @Component({
   selector: 'tp-dashboards',
-  imports: [DatePipe, EChart],
+  imports: [DatePipe, NgxEchartsDirective],
+  providers: [provideEchartsCore({ echarts })],
   templateUrl: './dashboards.html',
   styleUrl: './dashboards.css',
   changeDetection: ChangeDetectionStrategy.OnPush,

@@ -370,15 +370,7 @@ public final class StoreSupport {
      * @throws InvalidException {@code invalid} (400) for a malformed continue token
      */
     public static AuditPage audit(List<AuditRecord> log, AuditQuery query) {
-        long after = 0;
-        if (query.continueToken() != null) {
-            try {
-                String raw = new String(Base64.getUrlDecoder().decode(query.continueToken()), StandardCharsets.UTF_8);
-                after = Long.parseLong(raw);
-            } catch (IllegalArgumentException e) {
-                throw invalidToken("invalid continue token");
-            }
-        }
+        long after = auditAfter(query);
         List<AuditRecord> items = new ArrayList<>();
         for (AuditRecord record : log) {
             if (record.revision() <= after || !auditMatches(query, record)) {
@@ -393,6 +385,23 @@ public final class StoreSupport {
             items.add(record);
         }
         return new AuditPage(items, null);
+    }
+
+    /**
+     * The revision after which the page of {@code query} starts: 0 for the first page, else what its continue token names.
+     *
+     * @throws InvalidException {@code invalid} (400) for a malformed continue token
+     */
+    public static long auditAfter(AuditQuery query) {
+        if (query.continueToken() == null) {
+            return 0;
+        }
+        try {
+            String raw = new String(Base64.getUrlDecoder().decode(query.continueToken()), StandardCharsets.UTF_8);
+            return Long.parseLong(raw);
+        } catch (IllegalArgumentException e) {
+            throw invalidToken("invalid continue token");
+        }
     }
 
     private static boolean auditMatches(AuditQuery query, AuditRecord record) {

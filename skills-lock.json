@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "ag-dev": {
+      "commit": "902c92f4bbde602d0396e203d1e23ad58a5d220d",
+      "computedHash": "c2b63b8648644e496582301c564b83306b719886741ae105eae2d98b7dccf84e",
+      "skillPath": "skills/ag-dev/SKILL.md",
+      "source": "ag-grid/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

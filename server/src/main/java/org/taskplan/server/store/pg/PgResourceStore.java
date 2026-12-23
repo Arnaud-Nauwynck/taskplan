@@ -4,17 +4,29 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -23,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.taskplan.server.core.ApiExceptions.AlreadyExistsException;
 import org.taskplan.server.core.AuditPage;
 import org.taskplan.server.core.AuditQuery;
+import org.taskplan.server.core.AuditRecord;
 import org.taskplan.server.core.Event;
 import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
@@ -38,23 +51,28 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * PostgreSQL storage backend, first milestone (bead taskplan-rxz.13): current state, CRUD with optimistic concurrency, the
- * single-row revision counter and day-based id counters.
+ * PostgreSQL storage backend: current state, CRUD with optimistic concurrency, the single-row revision counter, day-based
+ * id counters, the event outbox behind {@link #watch} and the audit log.
  *
  * <p>Writes run in one transaction that first locks the {@code revision} row, so writers are serialized and every mutation
  * of a batch gets the next revision in commit order. The validation rules are those of {@link StoreSupport#plan}, the same
- * as the other backends; the events and audit records it computes are not persisted yet, and {@link #watch}, {@link #audit},
- * {@link #compact} and {@link #snapshot} are not implemented here (they belong to the event outbox, bead taskplan-rxz.14).
+ * as the other backends. The resource rows, their events and their audit records commit together, with a {@code NOTIFY}
+ * that wakes the watchers of every server instance on the database (see {@link PgEventTailer}).
+ *
+ * <p>Events are dropped only by {@link #compact}, run by hand or by {@link #startCompaction}; audit records are never
+ * dropped. {@link #close()} stops the background threads and leaves the data source open.
  *
  * <p>Plans are stored as text, not {@code ltree}: a plan segment may contain {@code -}, which {@code ltree} labels do not
  * allow. A resource is identified by (type, plan, id); the tree-wide uniqueness of ids is checked above the store.
  */
-public final class PgResourceStore implements ResourceStore {
+public final class PgResourceStore implements ResourceStore, AutoCloseable {
 
     /** Classpath location of the PostgreSQL migrations. */
     public static final String MIGRATIONS = "classpath:db/migration/postgresql";
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final Logger LOG = LoggerFactory.getLogger(PgResourceStore.class);
+    private static final DateTimeFormatter PARTITION_NAME = DateTimeFormatter.ofPattern("'audit_y'uuuu'm'MM");
 
     private static final String COLUMNS = "type, id, plan, version, created_time, updated_time, created_by, updated_by,"
             + " labels, body, owner_references, finalizers, expire_time, deletion_time";
@@ -68,6 +86,11 @@ public final class PgResourceStore implements ResourceStore {
     private final TransactionTemplate writes;
     private final TransactionTemplate reads;
     private final Clock clock;
+    private final PgEventTailer tailer;
+    /** Months whose audit partition is known to be committed. */
+    private final Set<YearMonth> partitions = ConcurrentHashMap.newKeySet();
+
+    private ScheduledExecutorService compaction; // guarded by this
 
     /**
      * A store over {@code dataSource}, which must already be migrated ({@link #migrate(DataSource)}).
@@ -83,6 +106,7 @@ public final class PgResourceStore implements ResourceStore {
         // A list must see the rows as of the revision it reports.
         this.reads.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.clock = clock;
+        this.tailer = new PgEventTailer(dataSource, jdbc, reads);
     }
 
     /** Applies the pending migrations to the database behind {@code dataSource}. Idempotent: applied ones are skipped. */
@@ -144,7 +168,8 @@ public final class PgResourceStore implements ResourceStore {
 
     @Override
     public List<Resource> commit(List<Mutation> mutations) {
-        return writes.execute(status -> {
+        Set<YearMonth> created = new HashSet<>();
+        List<Resource> results = writes.execute(status -> {
             // Serializes all writers: the revision is read under the lock and written back before commit.
             long revision = jdbc.sql("SELECT value FROM revision WHERE id = 1 FOR UPDATE")
                     .query(Long.class)
@@ -197,8 +222,27 @@ public final class PgResourceStore implements ResourceStore {
             jdbc.sql("UPDATE revision SET value = :value WHERE id = 1")
                     .param("value", plan.revision())
                     .update();
+            if (!plan.events().isEmpty()) {
+                plan.events().forEach(event -> insertEvent(event, now));
+                plan.audit().forEach(record -> insertAudit(record, created));
+                // delivered by PostgreSQL only after this transaction commits
+                jdbc.sql("SELECT pg_notify(:channel, :revision)")
+                        .param("channel", PgEventTailer.CHANNEL)
+                        .param("revision", Long.toString(plan.revision()))
+                        .query((rs, row) -> 0)
+                        .single();
+            }
             return plan.results();
         });
+        partitions.addAll(created);
+        try {
+            // watchers of this instance see the write before it is acknowledged
+            tailer.dispatch();
+        } catch (RuntimeException e) {
+            // the write is committed: the listener thread delivers it later
+            LOG.warn("cannot deliver the events of a committed write yet", e);
+        }
+        return results;
     }
 
     @Override
@@ -210,17 +254,94 @@ public final class PgResourceStore implements ResourceStore {
 
     @Override
     public AuditPage audit(AuditQuery query) {
-        throw new UnsupportedOperationException("PostgreSQL audit table is not implemented yet (taskplan-rxz.14)");
+        StringBuilder sql = new StringBuilder(
+                "SELECT revision, time, actor, verb, type, plan, id, patch, request_id FROM audit WHERE revision > :after");
+        Map<String, Object> params = new HashMap<>();
+        params.put("after", StoreSupport.auditAfter(query));
+        // one more than the page, so that the page knows whether another one follows
+        params.put("limit", query.limit() + 1L);
+        filter(sql, params, "type = :type", "type", query.type());
+        filter(sql, params, "plan = :plan", "plan", query.plan());
+        filter(sql, params, "id = :id", "id", query.id());
+        filter(sql, params, "actor = :actor", "actor", query.actor());
+        filter(sql, params, "time >= :since", "since", utcOrNull(query.since()));
+        sql.append(" ORDER BY revision LIMIT :limit");
+        List<AuditRecord> records = jdbc.sql(sql.toString())
+                .params(params)
+                .query(PgResourceStore::toAuditRecord)
+                .list();
+        return StoreSupport.audit(records, query);
     }
 
     @Override
     public Subscription watch(long fromRevision, Consumer<Event> listener) {
-        throw new UnsupportedOperationException("PostgreSQL event outbox is not implemented yet (taskplan-rxz.14)");
+        return tailer.watch(fromRevision, listener);
     }
 
     @Override
     public void compact(long upToRevision) {
-        throw new UnsupportedOperationException("PostgreSQL event compaction is not implemented yet (taskplan-rxz.14)");
+        // the watchers of this instance get the events before they are deleted
+        tailer.dispatch();
+        writes.executeWithoutResult(status -> {
+            long revision = jdbc.sql("SELECT value FROM revision WHERE id = 1 FOR UPDATE")
+                    .query(Long.class)
+                    .single();
+            if (upToRevision > revision) {
+                throw new IllegalArgumentException("cannot compact beyond current revision " + revision);
+            }
+            jdbc.sql("DELETE FROM event WHERE revision <= :upTo")
+                    .param("upTo", upToRevision)
+                    .update();
+            jdbc.sql("UPDATE revision SET compacted = GREATEST(compacted, :upTo) WHERE id = 1")
+                    .param("upTo", upToRevision)
+                    .update();
+        });
+    }
+
+    /** Compacts the events written more than {@code retention} ago. */
+    public void compactOlderThan(Duration retention) {
+        jdbc
+                .sql("SELECT max(revision) FROM event WHERE time < :cutoff")
+                .param("cutoff", utc(clock.instant().minus(retention)))
+                .query((rs, row) -> rs.getObject(1, Long.class))
+                .list()
+                .stream()
+                .filter(Objects::nonNull)
+                .forEach(this::compact);
+    }
+
+    /**
+     * Runs {@link #compactOlderThan} every {@code interval} until {@link #close()}. Every instance may run it: compactions
+     * are serialized by the revision row lock.
+     */
+    public synchronized void startCompaction(Duration retention, Duration interval) {
+        if (compaction != null) {
+            throw new IllegalStateException("compaction is already started");
+        }
+        compaction = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "taskplan-pg-compaction");
+            thread.setDaemon(true);
+            return thread;
+        });
+        compaction.scheduleWithFixedDelay(
+                () -> {
+                    try {
+                        compactOlderThan(retention);
+                    } catch (RuntimeException e) {
+                        LOG.warn("event compaction failed; retrying at the next interval", e);
+                    }
+                },
+                interval.toMillis(),
+                interval.toMillis(),
+                TimeUnit.MILLISECONDS);
+    }
+
+    @Override
+    public synchronized void close() {
+        if (compaction != null) {
+            compaction.close();
+        }
+        tailer.close();
     }
 
     @Override
@@ -237,6 +358,78 @@ public final class PgResourceStore implements ResourceStore {
                 .query(Long.class)
                 .single();
         return dayText + ":" + next;
+    }
+
+    private void insertEvent(Event event, Instant now) {
+        String previous = null;
+        if (event.previousLabels() != null) {
+            ObjectNode labels = JSON.createObjectNode();
+            event.previousLabels().forEach(labels::put);
+            previous = labels.toString();
+        }
+        jdbc.sql("INSERT INTO event (revision, type, plan, id, event_type, object, previous_labels, time)"
+                        + " VALUES (:revision, :type, :plan, :id, :eventType, CAST(:object AS jsonb),"
+                        + " CAST(:previousLabels AS jsonb), :time)")
+                .param("revision", event.version())
+                .param("type", event.key().type())
+                .param("plan", event.key().plan())
+                .param("id", event.key().id())
+                .param("eventType", event.type().name())
+                .param("object", ResourceCodec.toJson(event.object()))
+                .param("previousLabels", previous, Types.VARCHAR)
+                .param("time", utc(now))
+                .update();
+    }
+
+    /**
+     * Inserts one audit record, creating the partition of its month first when needed. Called under the revision row lock,
+     * so two writers never create the same partition at once.
+     *
+     * @param created collects the months checked in this transaction; they are only remembered once it commits
+     */
+    private void insertAudit(AuditRecord record, Set<YearMonth> created) {
+        YearMonth month = YearMonth.from(utc(record.time()));
+        if (!partitions.contains(month) && created.add(month)) {
+            // identifiers and bounds cannot be bound parameters; all are formatted from the month
+            jdbc.sql("CREATE TABLE IF NOT EXISTS " + PARTITION_NAME.format(month) + " PARTITION OF audit FOR VALUES"
+                            + " FROM ('" + month.atDay(1) + " 00:00:00+00') TO ('"
+                            + month.plusMonths(1).atDay(1) + " 00:00:00+00')")
+                    .update();
+        }
+        jdbc.sql("INSERT INTO audit (revision, time, actor, verb, type, plan, id, patch, request_id)"
+                        + " VALUES (:revision, :time, :actor, :verb, :type, :plan, :id, CAST(:patch AS jsonb),"
+                        + " :requestId)")
+                .param("revision", record.revision())
+                .param("time", utc(record.time()))
+                .param("actor", record.actor())
+                .param("verb", record.verb())
+                .param("type", record.type())
+                .param("plan", record.plan())
+                .param("id", record.id())
+                .param("patch", record.patch().toString())
+                .param("requestId", record.requestId(), Types.VARCHAR)
+                .update();
+    }
+
+    private static void filter(
+            StringBuilder sql, Map<String, Object> params, String condition, String name, Object value) {
+        if (value != null) {
+            sql.append(" AND ").append(condition);
+            params.put(name, value);
+        }
+    }
+
+    private static AuditRecord toAuditRecord(ResultSet rs, int rowNum) throws SQLException {
+        return new AuditRecord(
+                rs.getLong("revision"),
+                instant(rs, "time"),
+                rs.getString("actor"),
+                rs.getString("verb"),
+                rs.getString("type"),
+                rs.getString("plan"),
+                rs.getString("id"),
+                json(rs, "patch"),
+                rs.getString("request_id"));
     }
 
     /**

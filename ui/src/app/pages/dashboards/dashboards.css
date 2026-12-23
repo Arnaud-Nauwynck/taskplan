@@ -104,6 +104,10 @@
   margin-bottom: 8px;
 }
 
+.chart {
+  height: 240px;
+}
+
 .empty {
   color: #5b6478;
 }

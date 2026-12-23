@@ -1,9 +1,9 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting, TestRequest } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { NGX_ECHARTS_CONFIG } from 'ngx-echarts';
 import { API_BASE } from '../../api';
 import { EVENT_SOURCE_FACTORY } from '../../core/informer/event-source';
-import { CHART_FACTORY } from './echart';
 import { REFRESH_DEBOUNCE_MS, Dashboards } from './dashboards';
 
 interface FakeSource {
@@ -13,11 +13,18 @@ interface FakeSource {
   addEventListener(name: string, listener: () => void): void;
 }
 
+interface FakeChart {
+  setOption: ReturnType<typeof vi.fn>;
+  resize: ReturnType<typeof vi.fn>;
+  dispose: ReturnType<typeof vi.fn>;
+  isDisposed: () => boolean;
+}
+
 describe('Dashboards', () => {
   let fixture: ComponentFixture<Dashboards>;
   let httpMock: HttpTestingController;
   let sources: FakeSource[];
-  let charts: { setOption: ReturnType<typeof vi.fn>; resize: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }[];
+  let charts: FakeChart[];
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -44,16 +51,26 @@ describe('Dashboards', () => {
             return source as unknown as EventSource;
           },
         },
-        {
-          provide: CHART_FACTORY,
-          useValue: () => {
-            const chart = { setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() };
-            charts.push(chart);
-            return chart;
-          },
-        },
       ],
     });
+    // jsdom has neither canvas nor ResizeObserver: ngx-echarts gets a fake of each.
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(): void {
+          // nothing to observe in jsdom
+        }
+        unobserve(): void {
+          // nothing was observed
+        }
+      },
+    );
+    const init = () => {
+      const chart: FakeChart = { setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(), isDisposed: () => false };
+      charts.push(chart);
+      return chart;
+    };
+    TestBed.overrideProvider(NGX_ECHARTS_CONFIG, { useValue: { echarts: { init } } });
     httpMock = TestBed.inject(HttpTestingController);
     fixture = TestBed.createComponent(Dashboards);
     fixture.detectChanges();
@@ -63,6 +80,7 @@ describe('Dashboards', () => {
     httpMock.verify();
     fixture.destroy();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   /** The five aggregation requests of one load, answered with the given numbers. */
@@ -89,7 +107,7 @@ describe('Dashboards', () => {
     }
   }
 
-  it('loads every number from aggregation requests only, never a list of items', () => {
+  it('loads every number from aggregation requests only, never a list of items', async () => {
     answerLoad(5);
     fixture.detectChanges();
 
@@ -100,7 +118,12 @@ describe('Dashboards', () => {
     expect(fixture.componentInstance.claimsTotal()).toBe(2);
     expect(fixture.componentInstance.runsTotal()).toBe(4);
     expect(fixture.componentInstance.hasClaims()).toBe(true);
-    expect(charts.length).toBeGreaterThan(0);
+    // ngx-echarts creates each chart in a timeout after the view is rendered.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(charts).toHaveLength(4);
+    for (const chart of charts) {
+      expect(chart.setOption).toHaveBeenCalled();
+    }
   });
 
   it('watches the three types from the load revisions', () => {

@@ -20,9 +20,14 @@
     "@angular/core": "^22.3.4",
     "@angular/platform-browser": "^22.3.4",
     "@angular/router": "^22.3.4",
+    "@ng-bootstrap/ng-bootstrap": "^21.0.0",
+    "@popperjs/core": "^2.11.8",
+    "ag-grid-angular": "^37.0.0",
     "ag-grid-community": "^37.0.0",
+    "bootstrap": "^5.3.8",
     "dagre": "^0.8.5",
     "echarts": "^6.1.0",
+    "ngx-echarts": "^22.0.0",
     "rxjs": "~7.8.2",
     "tslib": "^2.9.1"
   },
@@ -30,6 +35,7 @@
     "@angular/build": "^22.3.2",
     "@angular/cli": "^22.3.2",
     "@angular/compiler-cli": "^22.3.4",
+    "@angular/localize": "^22.3.4",
     "@eslint/js": "^10.0.1",
     "@types/dagre": "^0.7.54",
     "angular-eslint": "^22.8.0",
@@ -38,5 +44,11 @@
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.77.0",
     "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.6.0": true,
+    "esbuild@0.28.2": true,
+    "lmdb@3.5.9": true,
+    "msgpackr-extract@3.0.7": true
   }
 }

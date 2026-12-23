@@ -2,9 +2,7 @@ package org.taskplan.server.store.pg;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Clock;
 import java.time.Duration;
@@ -29,73 +27,41 @@ import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.Mutation;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * CRUD, expiry, id counters and the revision counter of {@link PgResourceStore} against a real PostgreSQL.
  *
- * <p>The database is the one named by {@code TASKPLAN_TEST_PG_URL} (a JDBC URL, with {@code TASKPLAN_TEST_PG_USER} and
- * {@code TASKPLAN_TEST_PG_PASSWORD}) when set, otherwise a Testcontainers PostgreSQL; with neither, the tests are skipped.
- * The tests truncate the tables, so only ever point the URL at a disposable database.
- *
- * <p>The shared contract suite ({@code ResourceStoreContract}) also covers watch, audit and compaction, which arrive with the
- * event outbox (taskplan-rxz.14), so it is not extended here yet.
+ * <p>See {@link PgTestDatabase} for the database it needs. Watch, audit and compaction are covered by the contract suites
+ * and {@link PgTwoInstancesTest}.
  */
 class PgResourceStoreTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Instant T0 = Instant.parse("2026-12-19T09:00:00Z");
 
-    private static PostgreSQLContainer container;
     private static HikariDataSource dataSource;
 
     private final MutableClock clock = new MutableClock();
     private PgResourceStore store;
 
     @BeforeAll
-    static void migrateOnce() {
-        HikariConfig config = new HikariConfig();
-        String url = System.getenv("TASKPLAN_TEST_PG_URL");
-        if (url != null) {
-            config.setJdbcUrl(url);
-            config.setUsername(System.getenv("TASKPLAN_TEST_PG_USER"));
-            config.setPassword(System.getenv("TASKPLAN_TEST_PG_PASSWORD"));
-        } else {
-            assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "no TASKPLAN_TEST_PG_URL and no Docker");
-            container = new PostgreSQLContainer("postgres:17-alpine");
-            container.start();
-            config.setJdbcUrl(container.getJdbcUrl());
-            config.setUsername(container.getUsername());
-            config.setPassword(container.getPassword());
-        }
-        config.setMaximumPoolSize(16);
-        dataSource = new HikariDataSource(config);
-        PgResourceStore.migrate(dataSource);
+    static void openDatabase() {
+        dataSource = PgTestDatabase.open();
     }
 
     @AfterAll
-    static void closePool() {
+    static void closeDatabase() {
         if (dataSource != null) {
             dataSource.close();
-        }
-        if (container != null) {
-            container.stop();
         }
     }
 
     @BeforeEach
     void cleanTables() {
         // Each test starts from an empty store at revision 0.
-        try (var connection = dataSource.getConnection();
-                var statement = connection.createStatement()) {
-            statement.execute("TRUNCATE resource, id_counter");
-            statement.execute("UPDATE revision SET value = 0 WHERE id = 1");
-        } catch (java.sql.SQLException e) {
-            throw new IllegalStateException(e);
-        }
+        PgTestDatabase.clean(dataSource);
         store = new PgResourceStore(dataSource, clock);
     }
 

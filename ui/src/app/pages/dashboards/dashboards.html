@@ -59,23 +59,23 @@
   <section class="grid">
     <figure class="panel">
       <figcaption>Throughput: tasks completed per day</figcaption>
-      <tp-echart [option]="chart.throughput" label="Tasks completed per day" />
+      <div echarts class="chart" role="img" aria-label="Tasks completed per day" [options]="chart.throughput"></div>
     </figure>
     <figure class="panel">
       <figcaption>Open vs closed: tasks created per day, by status</figcaption>
-      <tp-echart [option]="chart.openClosed" label="Tasks created per day, open and closed" />
+      <div echarts class="chart" role="img" aria-label="Tasks created per day, open and closed" [options]="chart.openClosed"></div>
     </figure>
     <figure class="panel">
       <figcaption>Claim activity: active claims per agent (holder)</figcaption>
       @if (hasClaims()) {
-        <tp-echart [option]="chart.claims" label="Active claims per holder" />
+        <div echarts class="chart" role="img" aria-label="Active claims per holder" [options]="chart.claims"></div>
       } @else {
         <p class="empty">No active claims.</p>
       }
     </figure>
     <figure class="panel">
       <figcaption>Run outcomes: task runs started per day, by phase</figcaption>
-      <tp-echart [option]="chart.runs" label="Task runs started per day, by phase" />
+      <div echarts class="chart" role="img" aria-label="Task runs started per day, by phase" [options]="chart.runs"></div>
     </figure>
   </section>
   <p class="note">
