@@ -14,10 +14,10 @@ import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.TypeCatalog;
-import org.taskplan.server.store.memory.InMemoryResourceStore;
+import org.taskplan.server.store.file.FileResourceStore;
 import org.taskplan.server.watch.WatchHub;
 
-/** Wires the generic core. The in-memory store is replaced by the file backend in taskplan-5mn. */
+/** Wires the generic core. The resource store is the file backend under {@code taskplan.data-dir}. */
 @Configuration(proxyBeanMethods = false)
 class TaskplanConfiguration {
 
@@ -26,9 +26,10 @@ class TaskplanConfiguration {
         return Clock.systemUTC();
     }
 
+    /** The file backend, closed with the context (its inferred {@code close} releases the directory lock). */
     @Bean
-    ResourceStore resourceStore(Clock clock) {
-        return new InMemoryResourceStore(clock);
+    ResourceStore resourceStore(Clock clock, TaskplanProperties properties) {
+        return new FileResourceStore(properties.dataDir(), clock);
     }
 
     /**
@@ -70,8 +71,8 @@ class TaskplanConfiguration {
 
     /** The watch engine: follows the store and serves watches (see taskplan-rxz.8). Closed with the context. */
     @Bean
-    WatchHub watchHub(ResourceStore store) {
-        return new WatchHub(store, WatchHub.DEFAULT_RING_CAPACITY);
+    WatchHub watchHub(ResourceStore store, TaskplanProperties properties) {
+        return new WatchHub(store, properties.watch().ringCapacity());
     }
 
     /** Remembers creates that carried an Idempotency-Key for 24 hours (PRD-technical.md, Ids). */

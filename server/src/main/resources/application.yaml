@@ -25,3 +25,8 @@ taskplan:
   ids:
     # IANA zone whose current date is the day part of new ids; exposed at GET /api/v1/info.
     timezone: UTC
+  watch:
+    # A silent stream gets a bookmark or heartbeat this often; keep it below the idle timeout of any proxy.
+    heartbeat: 15s
+    # Longest life of a watch stream, and the default without timeoutSeconds.
+    timeout: 1h

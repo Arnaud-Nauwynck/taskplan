@@ -111,7 +111,7 @@ public class ResourceController {
             @RequestHeader(name = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
             @RequestBody byte[] body) {
         ResourceNames.checkPlan(plan);
-        TypeDefinition definition = definitionFor(plan, type);
+        TypeDefinition definition = definitionFor(types, plan, type);
         plans.requireExists(plan);
         ObjectNode node = parseObject(body);
         if (idempotencyKey == null) {
@@ -326,7 +326,8 @@ public class ResourceController {
      * false. Query parameters (PRD-technical.md, Paging and Selectors): {@code labelSelector}, {@code fieldSelector}
      * (system fields and the type's declared {@code indexedFields} only), {@code sort} ({@code -} for descending),
      * {@code limit} (1 to 500, default 100) and {@code continue}. The response carries the list revision as
-     * {@code version}, which informers watch from.
+     * {@code version}, which informers watch from
+     * ({@code watch=true} on the same path, see {@link WatchController}).
      */
     @GetMapping
     public ResponseEntity<String> list(
@@ -338,7 +339,7 @@ public class ResourceController {
             @RequestParam(name = "sort", required = false) String sort,
             @RequestParam(name = "limit", defaultValue = "100") int limit,
             @RequestParam(name = "continue", required = false) String continueToken) {
-        TypeDefinition definition = definitionFor(plan, type);
+        TypeDefinition definition = definitionFor(types, plan, type);
         if (limit < 1 || limit > MAX_PAGE_SIZE) {
             throw new InvalidException("limit must be between 1 and " + MAX_PAGE_SIZE + ", got " + limit);
         }
@@ -400,7 +401,7 @@ public class ResourceController {
 
     /** Checks the type is served and the plan and id are well-formed; throws otherwise. */
     private void validateRoute(String plan, String type, String id) {
-        definitionFor(plan, type);
+        definitionFor(types, plan, type);
         new ResourceKey(type, plan, id);
     }
 
@@ -409,7 +410,7 @@ public class ResourceController {
      *
      * @throws UnknownTypeException (404) when the type is not registered
      */
-    private TypeDefinition definitionFor(String plan, String type) {
+    static TypeDefinition definitionFor(TypeCatalog types, String plan, String type) {
         TypeDefinition definition = types.get(type);
         if (definition.scope() == TypeDefinition.Scope.ROOT && !TypeCatalog.ROOT_PLAN.equals(plan)) {
             throw new InvalidException("type '" + type + "' lives only in the root plan, not in '" + plan + "'");

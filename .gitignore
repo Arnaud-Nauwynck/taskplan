@@ -11,6 +11,8 @@ node_modules/
 dist/
 cli/bin/
 .taskplan-data/
+# UI build copied into the server artifact by `make ui` (generated)
+server/src/main/resources/static/
 
 # Local overrides (e.g. JAVA_HOME=... for make)
 local.mk

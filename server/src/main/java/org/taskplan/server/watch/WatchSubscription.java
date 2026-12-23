@@ -1,8 +1,8 @@
 package org.taskplan.server.watch;
 
 import java.time.Duration;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.taskplan.server.core.Event;
 
@@ -14,15 +14,17 @@ public final class WatchSubscription implements AutoCloseable {
 
     private final WatchHub hub;
     private final WatchFilter filter;
-    private final BlockingQueue<WatchItem> queue;
+    private final BlockingQueue<WatchItem> queue; // linked, so an idle watch does not pay for its capacity
+    private final long since;
     private boolean closed; // guarded by hub's lock
     private String closeReason; // guarded by hub's lock
-    private long delivered; // revision of the last item returned to the caller
+    private volatile long delivered; // revision of the last item returned to the caller
 
     WatchSubscription(WatchHub hub, WatchFilter filter, int capacity, long resumeFrom) {
         this.hub = hub;
         this.filter = filter;
-        this.queue = new ArrayBlockingQueue<>(Math.max(1, capacity));
+        this.queue = new LinkedBlockingQueue<>(Math.max(1, capacity));
+        this.since = resumeFrom;
         this.delivered = resumeFrom;
     }
 
@@ -51,8 +53,13 @@ public final class WatchSubscription implements AutoCloseable {
                 }
                 item = queue.poll();
                 if (item == null) {
-                    item = new WatchItem.Bookmark(hub.latestLocked());
+                    item = new WatchItem.Bookmark(Math.max(hub.latestLocked(), delivered));
                 }
+            }
+        }
+        if (item instanceof WatchItem.Closed) {
+            synchronized (hub.lock()) {
+                return closedItem();
             }
         }
         delivered = revisionOf(item);
@@ -93,6 +100,7 @@ public final class WatchSubscription implements AutoCloseable {
             closed = true;
             closeReason = reason;
             queue.clear();
+            queue.add(new WatchItem.Closed(reason, delivered)); // wakes a reader waiting in next()
         }
     }
 
@@ -108,8 +116,8 @@ public final class WatchSubscription implements AutoCloseable {
         };
     }
 
-    /** Matches an event against this watch's filter, for the hub. */
+    /** Whether this watch wants an event: it is after the resume point and passes the filter. For the hub. */
     boolean matches(Event event) {
-        return filter.matches(event);
+        return event.version() > since && filter.matches(event);
     }
 }

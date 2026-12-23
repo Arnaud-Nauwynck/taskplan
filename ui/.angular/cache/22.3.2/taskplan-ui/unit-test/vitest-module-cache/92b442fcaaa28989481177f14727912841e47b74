@@ -1,0 +1,71 @@
+const __vite_ssr_import_0__ = await __vite_ssr_import__("/chunk-CGZBV6BD.js");
+const __vite_ssr_import_1__ = await __vite_ssr_import__("/node_modules/@angular/core/fesm2022/testing.mjs", {"importedNames":["TestBed"]});
+const __vite_ssr_import_2__ = await __vite_ssr_import__("/node_modules/@angular/router/fesm2022/router.mjs", {"importedNames":["provideRouter"]});
+const __vite_ssr_import_3__ = await __vite_ssr_import__("/node_modules/@angular/core/fesm2022/core.mjs", {"importedNames":["Component"]});
+const __vite_ssr_import_4__ = await __vite_ssr_import__("/node_modules/@angular/router/fesm2022/router.mjs", {"importedNames":["RouterOutlet"]});
+const __vite_ssr_import_5__ = await __vite_ssr_import__("/node_modules/@angular/core/fesm2022/core.mjs");
+
+// src/app/app.spec.ts
+
+
+// src/app/app.ts
+
+
+
+var App = class _App {
+	static ɵfac = function App_Factory(__ngFactoryType__) {
+		return new (__ngFactoryType__ || _App)();
+	};
+	static ɵcmp = /* @__PURE__ */ __vite_ssr_import_5__.ɵɵdefineComponent({
+		type: _App,
+		selectors: [["tp-root"]],
+		decls: 2,
+		vars: 0,
+		consts: [[1, "app-shell"]],
+		template: function App_Template(rf, ctx) {
+			if (rf & 1) {
+				__vite_ssr_import_5__.ɵɵelementStart(0, "main", 0);
+				__vite_ssr_import_5__.ɵɵelement(1, "router-outlet");
+				__vite_ssr_import_5__.ɵɵelementEnd();
+			}
+		},
+		dependencies: [__vite_ssr_import_4__.RouterOutlet],
+		styles: ["\n.app-shell[_ngcontent-%COMP%] {\n  max-width: 48rem;\n  margin: 0 auto;\n  padding: 2rem 1rem;\n}"]
+	});
+};
+(() => {
+	(typeof ngDevMode === "undefined" || ngDevMode) && __vite_ssr_import_5__.ɵsetClassMetadata(App, [{
+		type: __vite_ssr_import_3__.Component,
+		args: [{
+			selector: "tp-root",
+			imports: [__vite_ssr_import_4__.RouterOutlet],
+			template: "<main class=\"app-shell\">\n  <router-outlet />\n</main>\n",
+			styles: ["/* src/app/app.css */\n.app-shell {\n  max-width: 48rem;\n  margin: 0 auto;\n  padding: 2rem 1rem;\n}\n"]
+		}]
+	}], null, null);
+})();
+(() => {
+	(typeof ngDevMode === "undefined" || ngDevMode) && __vite_ssr_import_5__.ɵsetClassDebugInfo(App, {
+		className: "App",
+		filePath: "src/app/app.ts",
+		lineNumber: 10
+	});
+})();
+// src/app/app.spec.ts
+describe("App", () => {
+	beforeEach(async () => {
+		await __vite_ssr_import_1__.TestBed.configureTestingModule({
+			imports: [App],
+			providers: [(0,__vite_ssr_import_2__.provideRouter)([])]
+		}).compileComponents();
+	});
+	it("creates the root component", () => {
+		const fixture = __vite_ssr_import_1__.TestBed.createComponent(App);
+		expect(fixture.componentInstance).toBeTruthy();
+	});
+});
+//# debugId=84b2c540-5bf4-5e61-bc9e-84c05e3105fe
+//# sourceMappingURL=spec-app-app.js.map
+
+//# vitestCache=W3siZmlsZSI6IjEiLCJpZCI6IjEiLCJpbXBvcnRzIjoiMiIsIm1hcHBpbmdzIjpmYWxzZSwiZGVwcyI6IjMiLCJkeW5hbWljRGVwcyI6IjQiLCJzdGF0aWNNb2NrcyI6bnVsbCwiaGFzQ292ZXJhZ2VEYXRhIjpmYWxzZX0sIi9tbnQvbnZtZTk3MC9hcm4vdGFza3BsYW4vdWkvc3JjL2FwcC9hcHAuc3BlYy50cyIseyJ1cmxzIjoiNSIsImlkcyI6IjYifSxbIjciLCI4IiwiOSIsIjEwIl0sW10sWyI3IiwiOCIsIjkiLCIxMCJdLHt9LCIvY2h1bmstQ0daQlY2QkQuanMiLCIvbm9kZV9tb2R1bGVzL0Bhbmd1bGFyL2NvcmUvZmVzbTIwMjIvdGVzdGluZy5tanMiLCIvbm9kZV9tb2R1bGVzL0Bhbmd1bGFyL3JvdXRlci9mZXNtMjAyMi9yb3V0ZXIubWpzIiwiL25vZGVfbW9kdWxlcy9AYW5ndWxhci9jb3JlL2Zlc20yMDIyL2NvcmUubWpzIl0=
+//# vitestSourceMap={"version":3,"mappings":"AAAA,CAAA;AAAA;AACA;ACDA;AACA;;;;;;;;;;AAQM,IAAO,MAAP,MAAO,KAAG;;mCAAH,MAAG;CAAA;;QAAH;EAAG;EAAA;EAAA;EAAA;EAAA;GAAA;ICThB,sBAAAA,eAAA;IACE,sBAAAC,UAAA;IACF,sBAAAC,aAAA;;;iBDGY,kCAAY;EAAA;CAAA;;;4FAIX,KAAG;QANf;;aACW;GAAS,SACV,CAAC,kCAAY;GAAC;GAAA;EAAA;;;;6FAIZ,KAAG;EAAA;EAAA;EAAA;CAAA;AAAA;;ADLhB,SAAS,aAAa;CACpB,WAAW,YAAY;EACrB,MAAM,8BAAQ,uBAAuB;GACnC,SAAS,CAAC,GAAG;GACb,WAAW,CAAC,wCAAc,CAAC,CAAC,CAAC;EAC/B,CAAC,EAAE,kBAAkB;CACvB,CAAC;CAED,GAAG,oCAAoC;EACrC,MAAM,UAAU,8BAAQ,gBAAgB,GAAG;EAC3C,OAAO,QAAQ,iBAAiB,EAAE,WAAW;CAC/C,CAAC;AACH,CAAC","names":["\\u0275\\u0275elementStart","\\u0275\\u0275element","\\u0275\\u0275elementEnd"],"ignoreList":[],"sources":["app.spec.ts","app.ts","app.html"],"sourcesContent":["import { TestBed } from '@angular/core/testing';\nimport { provideRouter } from '@angular/router';\nimport { App } from './app';\n\ndescribe('App', () => {\n  beforeEach(async () => {\n    await TestBed.configureTestingModule({\n      imports: [App],\n      providers: [provideRouter([])],\n    }).compileComponents();\n  });\n\n  it('creates the root component', () => {\n    const fixture = TestBed.createComponent(App);\n    expect(fixture.componentInstance).toBeTruthy();\n  });\n});\n","import { Component } from '@angular/core';\nimport { RouterOutlet } from '@angular/router';\n\n@Component({\n  selector: 'tp-root',\n  imports: [RouterOutlet],\n  templateUrl: './app.html',\n  styleUrl: './app.css',\n})\nexport class App {}\n","<main class=\"app-shell\">\n  <router-outlet />\n</main>\n"],"file":"/src/app/app.spec.ts"}

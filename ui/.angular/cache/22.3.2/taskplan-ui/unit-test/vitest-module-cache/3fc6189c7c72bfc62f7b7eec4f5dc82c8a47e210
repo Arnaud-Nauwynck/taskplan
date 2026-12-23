@@ -1,0 +1,31 @@
+const __vite_ssr_import_0__ = await __vite_ssr_import__("/node_modules/vitest/dist/index.js", {"importedNames":["vi"]});
+// angular:vitest-mock-patch:angular:vitest-mock-patch
+
+var ANGULAR_VITEST_MOCK_PATCH = /* @__PURE__ */ Symbol.for("@angular/cli/vitest-mock-patch");
+if (!globalThis[ANGULAR_VITEST_MOCK_PATCH]) {
+  let patch2 = function(original) {
+    return (path, ...args) => {
+      if (typeof path === "string" && /^[./]/.test(path)) {
+        throw error;
+      };
+      return original(path, ...args);
+    };
+  };
+  patch = patch2;
+  globalThis[ANGULAR_VITEST_MOCK_PATCH] = true;
+  const error = new Error(
+    'The "vi.mock" and related methods are not supported for relative imports with the Angular unit-test system. Please use Angular TestBed for mocking dependencies.'
+  );
+  const { mock, doMock, importMock, unmock, doUnmock } = __vite_ssr_import_0__.vi;
+  __vite_ssr_import_0__.vi.mock = patch2(mock);
+  __vite_ssr_import_0__.vi.doMock = patch2(doMock);
+  __vite_ssr_import_0__.vi.importMock = patch2(importMock);
+  __vite_ssr_import_0__.vi.unmock = patch2(unmock);
+  __vite_ssr_import_0__.vi.doUnmock = patch2(doUnmock);
+};
+var patch;
+//# debugId=096873ef-63b8-5e92-8d5b-9cd1b9dcdce8
+//# sourceMappingURL=vitest-mock-patch.js.map
+
+//# vitestCache=W3siZmlsZSI6IjEiLCJpZCI6IjEiLCJpbXBvcnRzIjoiMiIsIm1hcHBpbmdzIjpmYWxzZSwiZGVwcyI6IjMiLCJkeW5hbWljRGVwcyI6IjQiLCJzdGF0aWNNb2NrcyI6bnVsbCwiaGFzQ292ZXJhZ2VEYXRhIjpmYWxzZX0sIi9tbnQvbnZtZTk3MC9hcm4vdGFza3BsYW4vdWkvdml0ZXN0LW1vY2stcGF0Y2guanMiLHsidXJscyI6IjUiLCJpZHMiOiI2In0sWyI3Il0sW10sWyI3Il0se30sIi9ub2RlX21vZHVsZXMvdml0ZXN0L2Rpc3QvaW5kZXguanMiXQ==
+//# vitestSourceMap={"version":3,"mappings":"AACI;;;AAEA,IAAM,4BAA4B,uBAAO,IAAI,gCAAgC;AAC7E,IAAI,CAAC,WAAW,yBAAyB,GAAG;AAW1C,MAASA,SAAT,SAAe,UAAU;AACvB,WAAO,CAAC,SAAS,SAAS;AAExB,UAAI,OAAO,SAAS,YAAY,QAAQ,KAAK,IAAI,GAAG;AAClD,cAAM;AAAA,MACR;AAGA,aAAO,SAAS,MAAM,GAAG,IAAI;AAAA,IAC/B;AAAA,EACF;AAVS,UAAAA;AAVT,aAAW,yBAAyB,IAAI;AAExC,QAAM,QAAQ,IAAI;AAAA,IAChB;AAAA,EAEF;AAGA,QAAM,EAAE,MAAM,QAAQ,YAAY,QAAQ,SAAS,IAAI;AAcvD,2BAAG,OAAOA,OAAM,IAAI;AACpB,2BAAG,SAASA,OAAM,MAAM;AACxB,2BAAG,aAAaA,OAAM,UAAU;AAChC,2BAAG,SAASA,OAAM,MAAM;AACxB,2BAAG,WAAWA,OAAM,QAAQ;AAC9B;AAjBW","names":["patch"],"ignoreList":[],"sources":["angular:vitest-mock-patch:angular:vitest-mock-patch"],"sourcesContent":["\n    import { vi } from 'vitest';\n\n    const ANGULAR_VITEST_MOCK_PATCH = Symbol.for('@angular/cli/vitest-mock-patch');\n    if (!globalThis[ANGULAR_VITEST_MOCK_PATCH]) {\n      globalThis[ANGULAR_VITEST_MOCK_PATCH] = true;\n\n      const error = new Error(\n        'The \"vi.mock\" and related methods are not supported for relative imports with the Angular unit-test system. ' +\n        'Please use Angular TestBed for mocking dependencies.'\n      );\n\n      // Store original implementations\n      const { mock, doMock, importMock, unmock, doUnmock } = vi;\n\n      function patch(original) {\n        return (path, ...args) => {\n          // Check if the path is a string and starts with a character that indicates a relative path.\n          if (typeof path === 'string' && /^[./]/.test(path)) {\n            throw error;\n          }\n\n          // Call the original function for non-relative paths.\n          return original(path, ...args);\n        };\n      }\n\n      vi.mock = patch(mock);\n      vi.doMock = patch(doMock);\n      vi.importMock = patch(importMock);\n      vi.unmock = patch(unmock);\n      vi.doUnmock = patch(doUnmock);\n    }\n  "],"file":"/vitest-mock-patch.js"}

@@ -13,6 +13,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.TypeConflictException;
 import org.taskplan.server.core.ApiExceptions.UnknownTypeException;
@@ -28,6 +30,32 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public final class TypeCatalog {
 
+    private static final Logger LOG = LoggerFactory.getLogger(TypeCatalog.class);
+
+    /**
+     * A change to the registered types: a new or changed definition, or a removal when {@link #definition()} is null.
+     *
+     * @param name the type name
+     * @param definition the definition after the change, or null when the type was removed
+     */
+    public record TypeChange(String name, TypeDefinition definition) {
+
+        /** True when the type was removed. */
+        public boolean removed() {
+            return definition == null;
+        }
+    }
+
+    /**
+     * Receives type changes: the consumers that must follow the registry (OpenAPI regeneration, MCP tool list, index
+     * creation). A listener runs synchronously, under the catalog lock, on the thread that applies the store event. It
+     * must be quick and must not write to the store. A failure is logged and does not stop the other listeners.
+     */
+    @FunctionalInterface
+    public interface TypeListener {
+        void typeChanged(TypeChange change);
+    }
+
     /** Resource type whose resources define the served types. */
     public static final String DEFINITION_TYPE = "type";
 
@@ -37,6 +65,7 @@ public final class TypeCatalog {
     private final ResourceStore store;
     private final TreeMap<String, TypeDefinition> definitions = new TreeMap<>();
     private final Map<String, CompiledSchema> compiled = new ConcurrentHashMap<>();
+    private final List<TypeListener> listeners = new ArrayList<>();
 
     /** A compiled body schema, kept with the source it was compiled from so an update recompiles it. */
     private record CompiledSchema(JsonNode source, Schema schema) {}
@@ -54,10 +83,24 @@ public final class TypeCatalog {
         synchronized (this) {
             definitions.clear();
             for (Resource resource : page.items()) {
-                definitions.put(resource.id(), TypeDefinition.parse(resource));
+                TypeDefinition definition = TypeDefinition.parse(resource);
+                definitions.put(resource.id(), definition);
+                notifyListeners(new TypeChange(definition.name(), definition));
             }
         }
         store.watch(page.revision(), this::onEvent);
+    }
+
+    /**
+     * Registers a listener and replays every current definition to it, so it starts from the full set and then receives
+     * each later change: a new or changed definition, or a removal. Registering the same listener twice is not guarded
+     * against.
+     */
+    public synchronized void addListener(TypeListener listener) {
+        listeners.add(listener);
+        for (TypeDefinition definition : definitions.values()) {
+            deliver(listener, new TypeChange(definition.name(), definition));
+        }
     }
 
     /** The definition of {@code type}.
@@ -168,11 +211,33 @@ public final class TypeCatalog {
             return;
         }
         synchronized (this) {
+            String name = event.key().id();
             if (event.type() == Event.EventType.DELETED) {
-                definitions.remove(event.key().id());
+                if (definitions.remove(name) != null) {
+                    notifyListeners(new TypeChange(name, null));
+                }
             } else {
-                definitions.put(event.key().id(), TypeDefinition.parse(event.object()));
+                TypeDefinition definition = TypeDefinition.parse(event.object());
+                TypeDefinition previous = definitions.put(name, definition);
+                if (!definition.equals(previous)) {
+                    notifyListeners(new TypeChange(name, definition));
+                }
             }
+        }
+    }
+
+    /** Tells every listener about {@code change}. Call under the lock. */
+    private void notifyListeners(TypeChange change) {
+        for (TypeListener listener : listeners) {
+            deliver(listener, change);
+        }
+    }
+
+    private static void deliver(TypeListener listener, TypeChange change) {
+        try {
+            listener.typeChanged(change);
+        } catch (RuntimeException e) {
+            LOG.warn("type listener failed on type '{}'; other listeners still receive the change", change.name(), e);
         }
     }
 

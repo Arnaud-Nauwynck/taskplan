@@ -10,10 +10,18 @@ import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.taskplan.server.TestDataDir;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Shared HTTP plumbing for API tests running against a random port. */
 abstract class HttpApiTest {
+
+    @DynamicPropertySource
+    static void dataDir(DynamicPropertyRegistry registry) {
+        TestDataDir.register(registry);
+    }
 
     static final JsonMapper JSON = JsonMapper.builder().build();
     static final String JSON_TYPE = "application/json";

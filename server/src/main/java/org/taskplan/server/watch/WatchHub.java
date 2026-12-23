@@ -34,6 +34,8 @@ public final class WatchHub implements AutoCloseable {
     /** Items a watch may queue before it is closed as a slow consumer. */
     public static final int DEFAULT_QUEUE_CAPACITY = 1_024;
 
+    private static final String SHUTDOWN = "server is shutting down";
+
     private final ResourceStore store;
     private final int ringCapacity;
     private final Object lock = new Object();
@@ -41,6 +43,7 @@ public final class WatchHub implements AutoCloseable {
     private final Set<WatchSubscription> subscribers = new LinkedHashSet<>();
     private final ResourceStore.Subscription storeSubscription;
     private long latest; // revision of the last event seen, guarded by lock
+    private boolean closed; // guarded by lock
     private long bufferedFrom; // revision of the oldest buffered event; latest + 1 when the buffer is empty
 
     /**
@@ -62,7 +65,7 @@ public final class WatchHub implements AutoCloseable {
 
     /**
      * Opens a watch that delivers the events matching {@code filter} with a revision after {@code sinceRevision}, then
-     * every later matching event.
+     * every later matching event. On a closed hub the returned watch is already closed.
      *
      * @param sinceRevision the revision the caller has already seen; 0 for everything the store retains
      * @param queueCapacity how many items the watch may queue before it is closed as a slow consumer
@@ -72,12 +75,17 @@ public final class WatchHub implements AutoCloseable {
         while (true) {
             long from;
             synchronized (lock) {
+                if (closed) {
+                    WatchSubscription ended = new WatchSubscription(this, filter, 1, sinceRevision);
+                    ended.closeLocked(SHUTDOWN);
+                    return ended;
+                }
                 from = bufferedFrom;
             }
             List<Event> history = sinceRevision + 1 >= from ? List.of() : replay(sinceRevision, from);
             synchronized (lock) {
-                if (bufferedFrom > from) {
-                    // the buffer moved past the point the history was read up to; read again
+                if (closed || bufferedFrom > from) {
+                    // closed meanwhile, or the buffer moved past the point the history was read up to: start over
                     continue;
                 }
                 List<WatchItem> backlog = new ArrayList<>();
@@ -97,6 +105,28 @@ public final class WatchHub implements AutoCloseable {
                 subscribers.add(subscription);
                 return subscription;
             }
+        }
+    }
+
+    /**
+     * Checks that a watch could resume from {@code revision}.
+     *
+     * @throws GoneException when the events after it are no longer retained
+     */
+    public void requireResumable(long revision) {
+        long from;
+        synchronized (lock) {
+            from = bufferedFrom;
+        }
+        if (revision + 1 < from) {
+            replay(revision, from);
+        }
+    }
+
+    /** Revision of the last event the hub has seen: where a watch for new events only starts. */
+    public long latestRevision() {
+        synchronized (lock) {
+            return latest;
         }
     }
 
@@ -129,13 +159,14 @@ public final class WatchHub implements AutoCloseable {
         }
     }
 
-    /** Stops following the store and closes every watch. */
+    /** Stops following the store and closes every watch. Calling it twice is harmless. */
     @Override
     public void close() {
         storeSubscription.close();
         synchronized (lock) {
+            closed = true;
             for (WatchSubscription subscription : subscribers) {
-                subscription.closeLocked("server is shutting down");
+                subscription.closeLocked(SHUTDOWN);
             }
             subscribers.clear();
         }

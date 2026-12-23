@@ -1,0 +1,23 @@
+{
+  "name": "taskplan-ui",
+  "root": "/mnt/nvme970/arn/taskplan/ui",
+  "modules": {
+    "client": {
+      "/init-compiler.js": "35a2790426e13de9c68a12658cb9fc9ac39b9d71",
+      "/init-testbed.js": "0cfdca08a048f1d44d7f117262c60b59cdc7c561",
+      "/chunk-CGZBV6BD.js": "3ccc0565dc40dd6972e72372e2aeff84695b9d0c",
+      "/vitest-mock-patch.js": "3fc6189c7c72bfc62f7b7eec4f5dc82c8a47e210",
+      "/src/app/app.spec.ts": "92b442fcaaa28989481177f14727912841e47b74"
+    }
+  },
+  "externalized": {
+    "client": {
+      "/node_modules/@angular/compiler/fesm2022/compiler.mjs": "/mnt/nvme970/arn/taskplan/ui/node_modules/@angular/compiler/fesm2022/compiler.mjs",
+      "/node_modules/@angular/core/fesm2022/core.mjs": "/mnt/nvme970/arn/taskplan/ui/node_modules/@angular/core/fesm2022/core.mjs",
+      "/node_modules/@angular/core/fesm2022/testing.mjs": "/mnt/nvme970/arn/taskplan/ui/node_modules/@angular/core/fesm2022/testing.mjs",
+      "/node_modules/@angular/platform-browser/fesm2022/testing.mjs": "/mnt/nvme970/arn/taskplan/ui/node_modules/@angular/platform-browser/fesm2022/testing.mjs",
+      "/node_modules/@angular/common/fesm2022/common.mjs": "/mnt/nvme970/arn/taskplan/ui/node_modules/@angular/common/fesm2022/common.mjs",
+      "/node_modules/@angular/router/fesm2022/router.mjs": "/mnt/nvme970/arn/taskplan/ui/node_modules/@angular/router/fesm2022/router.mjs"
+    }
+  }
+}

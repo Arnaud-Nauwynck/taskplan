@@ -129,6 +129,11 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 - In-memory ring buffer of recent events per instance; each watch is a filter over it: type, plan ancestry, label selector, RBAC.
 - Transport: NDJSON over chunked HTTP for CLI and operators; SSE for the browser (native `EventSource`, auto-reconnect with `Last-Event-ID` = revision).
 - Bookmark events every N seconds carry the current revision so idle watchers can resume without relisting.
+- Endpoints: `GET /plans/{plan}/{type}?watch=true` (list selectors and `inherit` apply) and `GET /watch?types=a,b` across every plan (`plan` is a valid type there). NDJSON by default, SSE with `Accept: text/event-stream`.
+- Event JSON: `{"event":"ADDED|MODIFIED|DELETED","version":N,"object":{...}}`, `{"event":"BOOKMARK","version":N}`, `{"event":"ERROR","error":{code,status,title,detail}}`. SSE frames carry the same JSON in `data`, the event name in `event` and the revision in `id`.
+- Start: after `sinceVersion`, or after `Last-Event-ID`, which wins; without either, new events only. Every stream opens with a bookmark at its starting revision. A compacted revision, or one ahead of the server (restored store), is a 410 before streaming.
+- End: at `timeoutSeconds` (at most `taskplan.watch.timeout`, default 1h), on overflow or at shutdown the stream just ends and the client resumes from its last `version`; an `ERROR` event means it must list again. A silent stream gets a bookmark (or an SSE comment when the revision has not moved) every `taskplan.watch.heartbeat` (15s).
+- Each watch blocks one virtual thread, without Spring MVC async. 1000 idle watches: about 130 KiB of heap each, client sockets included (`WatchLoadTest`).
 - Slow consumer: bounded per-watch buffer; on overflow the server closes the stream, the client resumes from its last revision.
 - Resume older than the buffer: read from the `event` table; older than retention: 410 Gone.
 

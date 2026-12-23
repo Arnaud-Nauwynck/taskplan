@@ -14,10 +14,10 @@ HAS_UI     := $(wildcard ui/package.json)
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
-build: ## Build everything (server jar, CLI, UI when present) without running tests
+build: ## Build everything (UI, server jar, CLI) without running tests
+	@$(MAKE) --no-print-directory ui
 	$(MVNW) -q package -DskipTests
 	@$(MAKE) --no-print-directory cli-launcher
-	@$(MAKE) --no-print-directory ui
 
 test: ## Run all tests (unit and Spring context tests)
 	$(MVNW) verify
@@ -32,7 +32,7 @@ lint: ## Quality gate: formatting check plus compile with warnings as errors
 format: ## Reformat Java sources (palantir-java-format)
 	$(MVNW) -q spotless:apply
 
-server: ## Build the server jar: server/target/taskplan-server.jar
+server: ui ## Build the server jar (with the UI, unless SKIP_UI=1): server/target/taskplan-server.jar
 	$(MVNW) -q package -pl server -am -DskipTests
 
 cli: ## Build the taskplan CLI: native when GraalVM native-image is available, else jar + launcher; entry point cli/bin/taskplan
@@ -53,9 +53,16 @@ cli-launcher:
 	@if [ -x cli/target/taskplan ]; then cp -f cli/target/taskplan cli/bin/taskplan; \
 	 else cp -f cli/src/main/scripts/taskplan cli/bin/taskplan && chmod +x cli/bin/taskplan; fi
 
-ui: ## Build the Angular UI (skipped until ui/ exists)
+ui: ## Build the Angular UI into server/src/main/resources/static (SKIP_UI=1 to skip)
 ifneq ($(HAS_UI),)
+ifeq ($(SKIP_UI),)
 	cd ui && npm ci && npm run build
+	rm -rf server/src/main/resources/static
+	mkdir -p server/src/main/resources/static
+	cp -r ui/dist/taskplan-ui/browser/. server/src/main/resources/static/
+else
+	@echo "SKIP_UI set: not building the UI"
+endif
 else
 	@echo "ui/ not created yet: skipping"
 endif
