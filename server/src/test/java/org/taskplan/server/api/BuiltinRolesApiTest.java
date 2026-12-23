@@ -96,6 +96,75 @@ class BuiltinRolesApiTest extends HttpApiTest {
     }
 
     @Test
+    void agentCannotHoldATaskThroughALeaseOfAnotherResourceType() throws Exception {
+        String blocker = createDay("root", "task", "{\"title\":\"builtin-blocker\",\"spec\":\"s\"}");
+        String blocked = createDay(
+                "root", "task", "{\"title\":\"builtin-blocked\",\"spec\":\"s\",\"blockedBy\":[\"" + blocker + "\"]}");
+        String secret = keyWithRole("builtin-bypass", "agent");
+
+        for (String resourceType : new String[] {"workspace", "operator"}) {
+            HttpResponse<String> lease = call(
+                    "POST",
+                    "/api/v1/plans/root/lease",
+                    secret,
+                    JSON_TYPE,
+                    "{\"id\":\"" + blocked + "\",\"resourceType\":\"" + resourceType + "\"}");
+            assertThat(lease.statusCode()).as(lease.body()).isEqualTo(422);
+        }
+        assertThat(call("PATCH", TASKS + "/" + blocked, secret, PATCH_TYPE, "{\"status\":\"started\"}")
+                        .statusCode())
+                .isEqualTo(403);
+    }
+
+    @Test
+    void agentHoldingATaskCannotRemoveItsReviewLabelThenCompleteIt() throws Exception {
+        String taskId = createDay(
+                "root", "task", "{\"title\":\"builtin-review\",\"spec\":\"s\",\"labels\":{\"review\":\"required\"}}");
+        String secret = keyWithRole("builtin-review", "agent");
+        assertThat(call(
+                                "POST",
+                                "/api/v1/plans/root/lease",
+                                secret,
+                                JSON_TYPE,
+                                "{\"id\":\"" + taskId + "\",\"resourceType\":\"task\"}")
+                        .statusCode())
+                .isEqualTo(201);
+        String path = TASKS + "/" + taskId;
+
+        for (String patch : new String[] {
+            "{\"labels\":{\"review\":null}}", "{\"labels\":{\"review\":\"no\"}}", "{\"labels\":null}"
+        }) {
+            HttpResponse<String> response = call("PATCH", path, secret, PATCH_TYPE, patch);
+            assertThat(response.statusCode()).as(patch + " " + response.body()).isEqualTo(422);
+        }
+        // the agent role has no update verb: grant it, so that PUT reaches the admission hooks
+        String replacer = "{\"id\":\"builtin-test-replacer\",\"rules\":[{\"types\":[\"task\"],\"verbs\":[\"update\"]}]}";
+        assertThat(admin("POST", ROLES, JSON_TYPE, replacer).statusCode()).isEqualTo(201);
+        String binding = "{\"id\":\"builtin-test-replacer\",\"subjects\":[{\"kind\":\"service-account\","
+                + "\"name\":\"builtin-review\"}],\"roleRef\":\"builtin-test-replacer\"}";
+        assertThat(admin("POST", BINDINGS, JSON_TYPE, binding).statusCode()).isEqualTo(201);
+        String version = JSON.readTree(admin("GET", path, null, null).body())
+                .get("version")
+                .toString();
+        HttpResponse<String> replaced = call(
+                "PUT",
+                path,
+                secret,
+                JSON_TYPE,
+                "{\"title\":\"builtin-review\",\"spec\":\"s\",\"version\":" + version + "}");
+        assertThat(replaced.statusCode()).as(replaced.body()).isEqualTo(422);
+
+        HttpResponse<String> completed = call(
+                "PATCH",
+                path,
+                secret,
+                PATCH_TYPE,
+                "{\"status\":\"completed\",\"closeReason\":\"done\",\"outputSummary\":\"done\"}");
+        assertThat(completed.statusCode()).as(completed.body()).isEqualTo(422);
+        assertThat(completed.body()).contains("review-pending");
+    }
+
+    @Test
     void runnerReportsStatusButCannotRewriteATask() throws Exception {
         String taskId = createDay("root", "task", "{\"title\":\"builtin-runner\",\"spec\":\"s\"}");
         String secret = keyWithRole("builtin-runner", "runner");

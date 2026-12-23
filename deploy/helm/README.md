@@ -90,6 +90,13 @@ ingress:
 The default ingress annotations (long timeouts, no buffering, for watch streams) are for ingress-nginx; replace them for
 another controller.
 
+The user name `admin` is reserved for the bootstrap token: an OIDC login whose user name is `admin` is refused (401).
+Upgrading a server where such a login existed: give that person another user name and bind it, review the API keys and
+role bindings the login may have created. Scoped tokens it issued expire within 24 h; to end them at once, replace the
+token signing keys and restart the server (this voids every scoped token). The keys are `token-signing-keys.jwks` in
+`secrets.existingSecret` when that is set, else the `token-signing-keys` row of the `server_secret` table (PostgreSQL) or
+the file `security/token-signing-keys.jwks` in the data directory.
+
 ## Runners
 
 A runner needs the API key of a service account bound to the role `runner`, and its `workspace-pool` must exist in the

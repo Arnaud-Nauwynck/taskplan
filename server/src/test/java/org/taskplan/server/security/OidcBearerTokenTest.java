@@ -100,6 +100,24 @@ class OidcBearerTokenTest {
     }
 
     @Test
+    void userNamedAdminGetsNoRights() {
+        for (Map<String, Object> claims : java.util.List.of(
+                Map.<String, Object>of("sub", "s1", "preferred_username", "admin"),
+                Map.<String, Object>of("sub", "s1", "preferred_username", "admin", "groups", java.util.List.of("dev")),
+                // no username claim: the subject is the name
+                Map.<String, Object>of("sub", "admin"))) {
+            String token = ISSUER.token(claims);
+
+            http.get()
+                    .uri("/api/v1/plans/root/role-binding")
+                    .headers(headers -> headers.setBearerAuth(token))
+                    .exchange()
+                    .expectStatus()
+                    .isUnauthorized();
+        }
+    }
+
+    @Test
     void bootstrapTokenStillAuthenticatesAlongsideOidc() {
         http.get()
                 .uri("/api/v1/plans")

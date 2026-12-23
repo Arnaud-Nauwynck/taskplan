@@ -12,13 +12,14 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Built-in hook {@code review-approval-check} (PRD.md, D8 Human-in-the-loop review): a task whose label {@code review} is
- * {@code required} cannot move to {@code completed}, and only a planner or an admin may set the label to
- * {@code approved}, so an agent cannot approve its own work. Both rejections are 422.
+ * {@code required} cannot move to {@code completed}, only a planner or an admin may set the label to
+ * {@code approved}, so an agent cannot approve its own work, and only they may change or remove the label once it is set,
+ * so an agent cannot lift the review. All rejections are 422.
  *
  * <p>A planner or admin is a principal holding {@link Verb#SET_PRIVILEGED_FIELDS} on {@code task}, which among the
  * built-in roles only {@code planner} and {@code admin} grant. A write with no principal, or by a system principal, is the
- * server acting for itself and may set the label; the completion rule applies to every writer. Validating: it never
- * changes the object.
+ * server acting for itself and may set, change or remove the label; the completion rule applies to every writer.
+ * Validating: it never changes the object.
  */
 public final class ReviewApprovalCheckHook implements AdmissionHook {
 
@@ -56,8 +57,15 @@ public final class ReviewApprovalCheckHook implements AdmissionHook {
             return AdmissionResponse.allow();
         }
         String review = reviewOf(request.object());
-        if (APPROVED.equals(review) && !APPROVED.equals(reviewOf(request.oldObject())) && !mayApprove()) {
-            return AdmissionResponse.deny(422, "only a planner or an admin may set the label review to approved");
+        String oldReview = reviewOf(request.oldObject());
+        if (!Objects.equals(review, oldReview) && !mayApprove()) {
+            // Once set, the label is the reviewer's: removing or replacing it would lift the completion rule.
+            if (oldReview != null) {
+                return AdmissionResponse.deny(422, "only a planner or an admin may change or remove the label review");
+            }
+            if (APPROVED.equals(review)) {
+                return AdmissionResponse.deny(422, "only a planner or an admin may set the label review to approved");
+            }
         }
         // A task that is already completed is not checked again, so unrelated edits of it keep working.
         if (REQUIRED.equals(review)

@@ -15,6 +15,7 @@ import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.operators.ready.DagIndex;
 import org.taskplan.server.operators.ready.DagIndex.TaskNode;
 import org.taskplan.server.operators.ready.ReadyRules;
+import org.taskplan.server.operators.reconcile.LeaderElection;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -29,8 +30,12 @@ import tools.jackson.databind.JsonNode;
  * {@code push} pool, whose runners claim only tasks bound to them. A lease without a workspace (a self-driven agent) is not
  * concerned.
  *
- * <p>Only creates of leases with {@code resourceType: task} are checked. Renewals and releases are not: the holder check and
- * the lease id uniqueness guard them. Validating: it never changes the object.
+ * <p>A lease is named after what it locks, so the other types are checked for their id: a {@code workspace} lease needs a
+ * workspace of that id, visible from the plan, and an {@code operator} lease the id {@code operator.<name>}. Both are refused
+ * with 422 otherwise, so that they cannot take the lease id of a task.
+ *
+ * <p>Only creates of leases are checked. Renewals and releases are not: the holder check and the lease id uniqueness guard
+ * them. Validating: it never changes the object.
  */
 public final class LeaseReadyCheckHook implements AdmissionHook {
 
@@ -44,6 +49,7 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
     static final String TASK_TYPE = "task";
 
     private static final String WORKSPACE_TYPE = "workspace";
+    private static final String OPERATOR_TYPE = "operator";
     private static final String POOL_TYPE = "workspace-pool";
     private static final String POOL_LABEL = "pool";
 
@@ -76,9 +82,12 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
     public AdmissionResponse review(AdmissionRequest request) {
         if (!LEASE_TYPE.equals(request.type())
                 || request.verb() != AdmissionRequest.Verb.CREATE
-                || request.object() == null
-                || !TASK_TYPE.equals(textOf(request.object().get("resourceType")))) {
+                || request.object() == null) {
             return AdmissionResponse.allow();
+        }
+        String resourceType = textOf(request.object().get("resourceType"));
+        if (!TASK_TYPE.equals(resourceType)) {
+            return checkHeldId(request.plan(), request.id(), resourceType);
         }
         String taskId = request.id();
         AdmissionResponse binding =
@@ -116,6 +125,21 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
                     "task '" + taskId + "' is not ready: its status is '"
                             + node.get().status()
                             + "', or it has a live claim, an unsatisfied blocker, or a notBefore in the future");
+        }
+        return AdmissionResponse.allow();
+    }
+
+    /** The id of a lease that is not a task claim must name a resource of its own {@code resourceType}. */
+    private AdmissionResponse checkHeldId(String plan, String id, String resourceType) {
+        if (WORKSPACE_TYPE.equals(resourceType)
+                && visible(WORKSPACE_TYPE, plan, id).isEmpty()) {
+            return AdmissionResponse.deny(
+                    422, "a workspace lease is named after its workspace: there is no workspace '" + id + "'");
+        }
+        String prefix = LeaderElection.leaseId("");
+        if (OPERATOR_TYPE.equals(resourceType) && !(id.startsWith(prefix) && id.length() > prefix.length())) {
+            return AdmissionResponse.deny(
+                    422, "the id of an operator lease is '" + prefix + "<name>', not '" + id + "'");
         }
         return AdmissionResponse.allow();
     }

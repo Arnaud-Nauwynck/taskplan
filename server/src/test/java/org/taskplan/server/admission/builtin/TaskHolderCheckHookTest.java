@@ -45,8 +45,12 @@ class TaskHolderCheckHookTest {
 
     /** Stores a lease on the task, held by {@code holder} until {@code expireTime}. */
     private void claim(String holder, Instant expireTime) {
+        lease("task", holder, expireTime);
+    }
+
+    private void lease(String resourceType, String holder, Instant expireTime) {
         ObjectNode body = JSON.createObjectNode();
-        body.put("resourceType", "task");
+        body.put("resourceType", resourceType);
         body.put("holder", holder);
         body.put("ttl", "PT30M");
         Instant now = Instant.now();
@@ -134,6 +138,15 @@ class TaskHolderCheckHookTest {
 
     @Test
     void unclaimedTaskIsWritableByAnyone() {
+        AdmissionResponse response = review(BOB, patch(withStatus("in-progress"), OPEN));
+
+        assertThat(response.allowed()).isTrue();
+    }
+
+    @Test
+    void leaseOfAnotherResourceTypeIsNoClaim() {
+        lease("workspace", "user:alice", future());
+
         AdmissionResponse response = review(BOB, patch(withStatus("in-progress"), OPEN));
 
         assertThat(response.allowed()).isTrue();

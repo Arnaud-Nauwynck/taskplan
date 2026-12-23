@@ -23,7 +23,8 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <ul>
  *   <li>a runner reports on a run: the status, the outputs, and the release of the task's workspace binding;
- *   <li>an agent writes the tasks it holds (the lease with the task's id names it), and no other.
+ *   <li>an agent writes the tasks it holds (the lease of {@code resourceType: task} with the task's id names it), and no
+ *       other.
  * </ul>
  *
  * <p>A principal with both roles is allowed what either allows. Rejections are 403. Validating: it never changes the object.
@@ -113,6 +114,9 @@ public final class TaskFieldLimitHook implements AdmissionHook {
 
     private boolean holds(Principal principal, AdmissionRequest request) {
         return store.get(new ResourceKey("lease", request.plan(), request.id()))
+                // a lease of another resourceType may carry a task's id: it is no claim of the task
+                .filter(lease ->
+                        TASK_TYPE.equals(lease.body().path("resourceType").asString("")))
                 .map(lease -> lease.body().get("holder"))
                 .filter(JsonNode::isString)
                 .map(holder -> principal.id().equals(holder.stringValue()))

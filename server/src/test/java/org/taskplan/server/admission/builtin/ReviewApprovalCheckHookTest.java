@@ -115,6 +115,42 @@ class ReviewApprovalCheckHookTest {
     }
 
     @Test
+    void onlyAPlannerOrAdminMayChangeOrRemoveTheLabelOnceSet() {
+        for (String review : new String[] {"required", "approved", "other"}) {
+            ObjectNode old = task("{\"status\":\"started\",\"labels\":{\"review\":\"" + review + "\"}}");
+            for (String json : new String[] {
+                "{\"status\":\"started\",\"labels\":{\"area\":\"x\"}}",
+                "{\"status\":\"started\",\"labels\":{\"review\":\"no\"}}",
+                "{\"status\":\"started\"}",
+                "{\"status\":\"completed\"}"
+            }) {
+                for (AdmissionRequest.Verb verb :
+                        new AdmissionRequest.Verb[] {AdmissionRequest.Verb.PATCH, AdmissionRequest.Verb.REPLACE}) {
+                    AdmissionResponse response = reviewAs(AGENT, request(verb, task(json), old));
+                    assertThat(response.allowed())
+                            .as("%s %s %s", review, verb, json)
+                            .isFalse();
+                    assertThat(response.code()).isEqualTo(422);
+                    assertThat(reviewAs(PLANNER, request(verb, task(json), old))
+                                    .allowed())
+                            .isTrue();
+                    assertThat(reviewAs(ADMIN, request(verb, task(json), old)).allowed())
+                            .isTrue();
+                }
+            }
+        }
+    }
+
+    @Test
+    void anyoneMayAskForAReviewOfATaskWithoutTheLabel() {
+        ObjectNode old = task("{\"status\":\"started\"}");
+        ObjectNode asked = task("{\"status\":\"started\",\"labels\":{\"review\":\"required\"}}");
+        assertThat(reviewAs(AGENT, request(AdmissionRequest.Verb.PATCH, asked, old))
+                        .allowed())
+                .isTrue();
+    }
+
+    @Test
     void aTaskWithoutTheLabelIsNotGated() {
         ObjectNode old = task("{\"status\":\"started\"}");
         ObjectNode done = task("{\"status\":\"completed\",\"labels\":{\"area\":\"x\"}}");

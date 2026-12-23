@@ -158,8 +158,24 @@ class LeaseReadyCheckHookTest {
     }
 
     @Test
-    void leasesOfOtherResourceTypesAreNotChecked() {
-        assertThat(create(TASK_ID, claim("workspace")).allowed()).isTrue();
+    void workspaceLeaseNeedsAWorkspaceOfItsId() {
+        storeTask(TASK_ID, "unstarted");
+        AdmissionResponse response = create(TASK_ID, claim("workspace"));
+        assertThat(response.allowed()).isFalse();
+        assertThat(response.code()).isEqualTo(422);
+
+        workspaceOfPool("ws-1", "pool-1", "push");
+        assertThat(create("ws-1", claim("workspace")).allowed()).isTrue();
+    }
+
+    @Test
+    void operatorLeaseNeedsAnOperatorName() {
+        assertThat(create("operator.ready", claim("operator")).allowed()).isTrue();
+        for (String id : new String[] {TASK_ID, "operator.", "ready"}) {
+            AdmissionResponse response = create(id, claim("operator"));
+            assertThat(response.allowed()).as(id).isFalse();
+            assertThat(response.code()).isEqualTo(422);
+        }
     }
 
     @Test

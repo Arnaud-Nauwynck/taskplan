@@ -6,6 +6,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -24,8 +26,13 @@ import org.taskplan.server.TaskplanProperties;
  * from the discovery document and refreshes when a token names an unknown key id, so rotated keys work without a restart.
  * Expiry, not-before, issuer and audience are checked too. The user name comes from the username claim, or from {@code sub}
  * when that claim is absent; the groups come from the groups claim.
+ *
+ * <p>The user name {@link Authorizer#BREAK_GLASS_ADMIN} belongs to the bootstrap token alone: a token that resolves to it is
+ * refused, since the identity provider must not be able to name the break-glass principal.
  */
 public final class OidcAuthenticator {
+
+    private static final Logger LOG = LoggerFactory.getLogger(OidcAuthenticator.class);
 
     private final JwtDecoder decoder;
     private final String usernameClaim;
@@ -83,6 +90,13 @@ public final class OidcAuthenticator {
                 .or(() -> stringClaim(jwt, JwtClaimNames.SUB))
                 .orElse(null);
         if (name == null) {
+            return Optional.empty();
+        }
+        if (Authorizer.BREAK_GLASS_ADMIN.equals(name)) {
+            LOG.warn(
+                    "refused an access token of subject {}: the user name '{}' is reserved for the bootstrap admin",
+                    jwt.getSubject(),
+                    name);
             return Optional.empty();
         }
         return Optional.of(new Principal(Principal.PrincipalKind.USER, name, groups(jwt)));

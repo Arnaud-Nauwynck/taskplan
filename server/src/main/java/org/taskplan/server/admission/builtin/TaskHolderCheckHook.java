@@ -17,8 +17,8 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Built-in hook {@code task-holder-check} (PRD.md, built-in hook table and Built-in type: task): while a task is claimed, only
- * the holder of its {@code lease} (the lease with the same id in the same plan) or an admin may change the agent-owned fields
- * of the task. A non-holder is refused with 409 {@code claimed_by_other}, naming the holder and the expiry of the claim.
+ * the holder of its {@code lease} (the lease of {@code resourceType: task} with the same id in the same plan) or an admin may
+ * change the agent-owned fields of the task. A non-holder is refused with 409 {@code claimed_by_other}, naming the holder and the expiry of the claim.
  *
  * <p>The agent-owned fields are {@link #AGENT_OWNED_FIELDS}: the status, the close reason and the outputs a task ends with.
  * Writes that change none of them (comments, labels, title, spec, and so on) are never refused here, so an unclaimed task is
@@ -85,7 +85,9 @@ public final class TaskHolderCheckHook implements AdmissionHook {
         if (principal == null || principal.kind() == Principal.PrincipalKind.SYSTEM) {
             return AdmissionResponse.allow();
         }
-        var lease = store.get(new ResourceKey(LEASE_TYPE, request.plan(), request.id()));
+        // a lease of another resourceType may carry a task's id: it is no claim of the task
+        var lease = store.get(new ResourceKey(LEASE_TYPE, request.plan(), request.id()))
+                .filter(found -> TASK_TYPE.equals(textOf(found.body().get("resourceType"))));
         if (lease.isEmpty()) {
             return AdmissionResponse.allow();
         }

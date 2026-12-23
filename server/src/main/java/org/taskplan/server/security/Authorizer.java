@@ -33,7 +33,10 @@ import tools.jackson.databind.JsonNode;
  */
 public final class Authorizer {
 
-    /** The user name of the bootstrap admin token, which is break-glass. */
+    /**
+     * The user name of the bootstrap admin token, which is break-glass. It is reserved: no identity provider login may take
+     * it (see {@link OidcAuthenticator}).
+     */
     public static final String BREAK_GLASS_ADMIN = "admin";
 
     /** Types whose writes also need {@link Verb#MANAGE_SECURITY} (PRD.md, Special verbs). */

@@ -94,6 +94,15 @@ class OidcAuthenticatorTest {
     }
 
     @Test
+    void userNameReservedForTheBootstrapAdminIsRefused() {
+        String claimed = issuer.token(Map.of("sub", "s1", "preferred_username", "admin"));
+        String subject = issuer.token(Map.of("sub", "admin"));
+
+        assertThat(authenticatorWithPublicKey().authenticate(claimed)).isEmpty();
+        assertThat(authenticatorWithPublicKey().authenticate(subject)).isEmpty();
+    }
+
+    @Test
     void expiredTokenIsRejected() {
         String token = issuer.expiredToken(Map.of("sub", "s1", "preferred_username", "alice"));
 

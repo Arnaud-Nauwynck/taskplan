@@ -410,7 +410,7 @@ Admission chain, on every create, update, patch and delete:
 | `workspace-usage` | At most one read-write run in `usage` |
 | `close-reason` | `completed` / `canceled` require `closeReason`; `closeReason: duplicate` requires `duplicateOf` |
 | `task-output-required` | Moving a task to `completed` or `canceled` requires `outputSummary` and `outputFiles` |
-| `review-approval-check` | A task with label `review=required` cannot move to `completed` until `labels.review` is `approved`; only a `planner` or `admin` may set that label (see D8) |
+| `review-approval-check` | A task with label `review=required` cannot move to `completed` until `labels.review` is `approved`; only a `planner` or `admin` may set it to `approved`, or change or remove `labels.review` once set (see D8) |
 | `lease-task-ready-check` | On lease create for `resourceType: task`: the task must still be ready (re-checked against the DAG index), else 409 |
 | `lease-holder-check` | Renew and release of a lease only by its holder (or an admin), else 409 |
 | `comment-task-label` (mutating) | Sets `labels.task` on a comment from its `task` field |
@@ -1158,7 +1158,7 @@ A lease is a lock with an expiry. It is the single claim primitive: a task claim
 
 **Id and owner**
 
-- Id: name-based, equal to the id of the resource it holds: a task id (`2026-12-19:123`), a workspace id, or `operator.<name>` for a server operator. The lease type's `idPattern` allows `:`, `.`, `_` and `-` and is otherwise the default.
+- Id: name-based, equal to the id of the resource it holds: a task id (`2026-12-19:123`), a workspace id, or `operator.<name>` for a server operator. A create of a `workspace` lease with no such workspace, or of an `operator` lease whose id is not `operator.<name>`, is refused with 422. Only a lease with `resourceType: task` is a claim of a task. The lease type's `idPattern` allows `:`, `.`, `_` and `-` and is otherwise the default.
 - A lease sits in the plan of the resource it holds (the task's plan, the root plan for operators). Because ids are unique across the plan tree (no shadowing), a lease id can never name two leases.
 - Owner: an `ownerReference` to the task (for `resourceType: task`) or to the workspace (for `workspace`), so deleting the held resource removes the lease. Operator leases have no owner.
 
@@ -1739,7 +1739,7 @@ Review is a label convention, not a new status or resource. The status categorie
 - A planner sets `labels.review=required` on a task that needs a human check (at creation or later).
 - When the agent has finished, it stores the outputs, releases its lease and leaves the task `started`. The ready operator does not mark a `started` task that has a `review` label (`required` or `approved`) ready, so it is not picked up again, and a claim of it is refused.
 - A reviewer (a `planner` or `admin`) reads the summary and the changed files, then sets `labels.review=approved`, or sets the task back to `unstarted` to request a new attempt (with a comment saying why).
-- Closing: a write that sets `completed` is rejected by the built-in validating hook `review-approval-check` (422, `code: admission_denied`, the detail starting with `review-pending`) while `labels.review` is `required`. The hook also rejects any principal other than `planner` or `admin` that sets `labels.review` to `approved`, so an agent cannot approve its own work.
+- Closing: a write that sets `completed` is rejected by the built-in validating hook `review-approval-check` (422, `code: admission_denied`, the detail starting with `review-pending`) while `labels.review` is `required`. The hook also rejects any principal other than `planner` or `admin` that sets `labels.review` to `approved`, so an agent cannot approve its own work. Once `labels.review` is set, whatever its value, the hook also rejects any other principal that changes or removes it (merge patch, replace, or removal of the whole `labels` object), so an agent cannot lift the review.
 
 Rejected: a `review` status category (it would change the five-category rule of the Workflow section and every consumer of status), and an approval resource (one more type for a single yes/no answer; it can be added later if approvers need history). Implementation: a bead for the `review-approval-check` hook and its tests.
 
