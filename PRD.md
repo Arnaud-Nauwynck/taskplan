@@ -1638,7 +1638,7 @@ The p99 API latency success metric above (10 000 tasks in one plan) is a subset 
 ### Retention
 
 - **Watch stream**: kept for 24 h by default (`taskplan.watch.retention`) and at most 10 million revisions, whichever is reached first. Older revisions are compacted; a watch from a compacted revision returns 410 Gone. A watcher that falls behind must relist; it never receives a gap silently.
-- **Audit log**: kept forever by default. Records are partitioned by month (file backend: one file per month under `audit/`; PostgreSQL: one partition per month). The server never deletes audit records itself; an operator may export and drop a partition older than a configured age (`taskplan.audit.retention`, default unset, meaning forever).
+- **Audit log**: kept forever by default. Records are partitioned by month (file backend: one file per month under `audit/`; PostgreSQL: one partition per month). The server never deletes audit records itself; an operator may export and drop a partition older than a configured age (`taskplan.audit.retention`, default unset, meaning forever). Secret values (a subscription's `secret`, a key's `secretHash`) are never written to it, only the fact that they changed; records written before this rule are redacted when read, but keep the value on disk, so rotate those secrets.
 - **Backups**: 14 days, as above. Backups are not a substitute for the audit log, which is part of the data and is included in every backup.
 
 ### Limits
