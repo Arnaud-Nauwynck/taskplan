@@ -22,6 +22,10 @@ bd update <id> --claim  # Claim work atomically
 bd close <id>         # Complete work
 ```
 
+## Build & Test
+
+See the "Build & Test", "Architecture Overview" and "Conventions & Patterns" sections of CLAUDE.md (JDK 25 via `JAVA_HOME`, `make build`, `make test`, `make lint`, `make format`).
+
 ## Non-Interactive Shell Commands
 
 **ALWAYS use non-interactive flags** with file operations to avoid hanging on confirmation prompts.

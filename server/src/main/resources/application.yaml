@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: taskplan
+  threads:
+    virtual:
+      enabled: true
+  main:
+    banner-mode: off
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  info:
+    build:
+      enabled: true
+
+taskplan:
+  # File backend storage directory (event log and snapshots).
+  data-dir: .taskplan-data
+  ids:
+    # IANA zone whose current date is the day part of new ids; exposed at GET /api/v1/info.
+    timezone: UTC

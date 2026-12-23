@@ -60,18 +60,29 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
+JDK 25 is required and is not the default `java` on the dev host: export `JAVA_HOME=/mnt/a_4t/homeData/arnaud/devtools/jdk/jdk-25.0.4.1+1` (or put `JAVA_HOME = ...` in an untracked `local.mk`). Maven comes from the wrapper (`./mvnw`). GraalVM `native-image` is not installed yet (taskplan-54x): `make cli` then falls back to the jar.
 
 ```bash
-# Example:
-# npm install
-# npm test
+make build        # server jar + CLI (+ UI later), no tests
+make test         # ./mvnw verify: all tests
+make lint         # spotless:check + compile with -Werror
+make format       # spotless:apply (palantir-java-format); run before committing
+make cli          # cli/bin/taskplan (native if native-image is available, else jar launcher)
+make run-local    # server on :8080, data in .taskplan-data/
+./mvnw -pl server verify          # one module
+./mvnw -pl cli -am verify         # CLI and the client module it depends on
 ```
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+- `server/` (`org.taskplan.server`): Spring Boot 4 on JDK 25, Spring MVC with virtual threads. Generic API server: resource envelope, storage SPI (file backend first), plans, watch, admission chain, security, built-in operators, MCP. Sub-packages `api`, `core`, `store.file`, `store.pg`, `admission`, `security`, `operators`, `mcp`.
+- `cli/` (`org.taskplan.cli`): the single `taskplan` executable (CLI and runner), picocli, no Spring, built as a GraalVM native image (`-Pnative`), with a portable fat jar as fallback.
+- `client/` (`org.taskplan.client`): Spring-free code shared by the CLI, runner and external operators (JSON mapping now; API models and HTTP client and informer later).
+- `ui/` (Angular, later), `api/` (OpenAPI snapshot, later). Specs: `PRD.md`, `PRD-technical.md`.
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- Root Maven reactor; versions centralised in the root `pom.xml` (Spring Boot BOM imported for dependency versions only; the CLI and client never depend on Spring).
+- Jackson 3 (`tools.jackson.*`) everywhere.
+- Compiler runs with `-Xlint:all -Werror`; formatting is enforced by Spotless (palantir-java-format).
+- CLI output contract: stdout carries only JSON; usage and diagnostics go to stderr. Keep CLI code native-image friendly (no runtime reflection beyond what picocli-codegen generates; prefer maps or registered records for JSON).

@@ -4,3 +4,21 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Build outputs
+target/
+node_modules/
+dist/
+cli/bin/
+.taskplan-data/
+
+# Local overrides (e.g. JAVA_HOME=... for make)
+local.mk
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/

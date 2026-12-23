@@ -1,0 +1,7 @@
+#!/bin/sh
+# Launcher for the portable jar, used when the native executable could not be built (no GraalVM).
+# Copied to cli/bin/taskplan by `make cli`.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+java_cmd=java
+[ -n "$JAVA_HOME" ] && java_cmd="$JAVA_HOME/bin/java"
+exec "$java_cmd" -XX:TieredStopAtLevel=1 -Xshare:auto -jar "$here/../target/taskplan.jar" "$@"
