@@ -360,18 +360,18 @@ The server ships a web UI for humans: an Angular single-page app served by the s
 
 | View | Library | Content |
 | --- | --- | --- |
-| Task grid | AG Grid | Filter, sort, group by any field; inline edit of status, priority, assignee, labels |
+| Task grid | AG Grid Community | Filter and sort by any field, in the browser; inline edit of status, priority, assignee, labels |
 | Board | Angular | Columns per status category; drag to change status |
 | DAG view | dagre (layout) | Blocking and parent/child graph; ready, claimed and closed tasks colour-coded; click-through to detail |
 | Task detail | Angular | Fields, comments, appended context, dependencies, activity log, current claim and lease expiry |
-| Dashboards | Highcharts | Throughput, open vs closed over time, ready-queue size, claim duration per agent |
-| Agents | AG Grid | Active agents, held claims, expired leases |
+| Dashboards | Apache ECharts | Throughput, open vs closed over time, ready-queue size, claim duration per agent |
+| Agents | AG Grid Community | Active agents, held claims, expired leases |
 
 UI-driven requirements on the API:
 
 - Graph endpoint returning nodes + edges for a container or a subtree (`GET /graph?root=&depth=`).
 - Aggregation endpoints for dashboards (counts by status/period), so charts never page through all tasks.
-- Server-side filtering, sorting and paging for AG Grid’s server-side row model.
+- Paged list plus watch, so the browser can load a whole plan once and keep it live; grids then filter and sort locally.
 
 **MCP interface**
 
@@ -577,7 +577,7 @@ References in `parent` and `blockedBy` follow plan visibility: they may point to
   "updatedTime": "2026-12-19T09:15:00Z",
   "labels": { "area": "api", "ready": "true" },
   "title": "Add lease renewal to the claim CLI",
-  "spec": "Renew a held `lease` by merge-patching `expireTime` with `If-Match`. Done when a renewed lease outlives its previous expiry and a stale holder gets 409.",
+  "spec": "Renew a held `lease` by merge-patching `ttl` with `If-Match`. Done when a renewed lease outlives its previous expiry and a stale holder gets 409.",
   "status": "unstarted",
   "preprompt": "You are working on the taskplan server, Java 21, Spring Boot.",
   "contextCommands": ["taskplan show 2026-12-18:40", "git log -5 --oneline"],
@@ -814,7 +814,7 @@ Agents drive taskplan through seven minimal shell commands. Every command prints
 | `taskplan update <id>` | Append comment or context; change fields | `--comment`, `--context <file\|->`, `--set <field>=<value>`, `--blocked-by <id>` | Updated task |
 | `taskplan close <id>` | Close a task | `--reason done\|wontdo\|duplicate`, `--comment` | Closed task + newly unblocked IDs |
 | `taskplan show <id>` | Get task details | `--with comments,context,deps` | Full task document |
-| `taskplan claim <id>` | Lock a task for one agent | `--agent <name>`, `--ttl <duration>` | Lease (holder, expiry) or conflict |
+| `taskplan claim <id>` | Lock a task for one agent | `--agent <name>`, `--ttl <duration>` (default 30 min), `--renew` (extend a lease already held) | Lease (holder, expiry) or conflict |
 | `taskplan unclaim <id>` | Release the lock | `--comment` (handoff note) | Task back to Unstarted |
 | `taskplan next` | List next available tasks from the DAG | `--limit N`, `--label`, `--type`, `--claim` (atomically claim the first) | Ordered ready tasks |
 
@@ -826,7 +826,10 @@ Agents drive taskplan through seven minimal shell commands. Every command prints
 
 - Claim = server-side atomic compare-and-set; a second claim on a held task fails with a conflict exit code.
 - Claims are leases with a TTL; expired leases release automatically so a crashed agent cannot block the DAG.
-- `claim` moves the task to Started; `unclaim` moves it back to Unstarted.
+- `claim` moves the task to Started; `unclaim` moves it back to Unstarted. The CLI does this with two calls, the core has no claim logic: `claim` creates the lease, then patches `status` to `started`; `unclaim` patches `status` to `unstarted`, then deletes the lease. The lease is held during both status changes, so no other agent can claim the task in between, and if the second call never happens the lease simply expires.
+- `claim --renew` is the heartbeat: it extends a lease the caller still holds and leaves the task status alone. No other command renews a lease. An expired lease cannot be renewed (404): claim the task again.
+- TTL: 30 minutes by default, capped by the server (24 hours by default); the returned `expireTime` is authoritative.
+- `close` works on an unclaimed task. On a claimed task only the holder (or an admin) may close it, and the CLI then deletes the lease.
 - Only the holder (or an admin) can `update` status fields or `close` a claimed task; comments stay open to all.
 
 **`next` definition**
@@ -845,9 +848,16 @@ Agents drive taskplan through seven minimal shell commands. Every command prints
 
 Open points:
 
-- [ ] Lease renewal: explicit `claim --renew` heartbeat, or renew on every `update`?
-- [ ] Default TTL value.
-- [ ] Should `close` require the task to be claimed first?
+- [x] Lease renewal: explicit `claim --renew` heartbeat, or renew on every `update`?
+
+  Decided: explicit. `claim <id> --renew` reads the lease, then merge-patches its `ttl` with `If-Match`; the server recomputes `expireTime` from its own clock. The runner renews automatically every TTL/3, so only self-driven agents need the command. Rejected: implicit renewal on every `update` (a second call hidden in each command, and an agent that works for a long time without updating would lose its claim anyway).
+- [x] Default TTL value.
+
+  Decided: 30 minutes, with a maximum of 24 hours per claim or renewal, both configurable on the server (`taskplan.lease.defaultTtl`, `taskplan.lease.maxTtl`). A longer `--ttl` is reduced to the maximum rather than rejected. Renewals are not limited in number. Rejected: a TTL of a few minutes (agents without a heartbeat would lose claims in the middle of a build), no maximum (one crashed agent could block a task indefinitely).
+- [x] Should `close` require the task to be claimed first?
+
+  Decided: no. Anyone allowed to patch the task may close it while it is unclaimed (humans, triage, duplicates); once it is claimed, `task-holder-check` lets only the holder or an admin close it (409 otherwise). `close` patches the task, then deletes the lease if there is one; a lease left behind by a failed second call expires. Rejected: mandatory claim (extra calls to close a duplicate or an obsolete task, with no added safety), relying on `ownerReferences` to remove the lease (garbage collection follows deletion of the task, not its closing).
+- [ ] A crashed agent leaves its task `started` after the lease expires, but Ready only covers Unstarted and Backlog: who makes the task ready again?
 
 ## Migration and import
 
@@ -917,8 +927,12 @@ TBD.
 
 ## Open questions
 
-- [ ] Single-tenant self-hosted, SaaS, or both?
-- [ ] Browser watch transport for the web UI informer: SSE or WebSocket?
+- [x] Single-tenant self-hosted, SaaS, or both?
+
+  Decided: single-tenant self-hosted for v1 (local mode + Kubernetes Helm chart). Rejected for v1: SaaS and multi-tenancy, which are non-goals.
+- [x] Browser watch transport for the web UI informer: SSE or WebSocket?
+
+  Decided: SSE for the browser; the CLI and operators use NDJSON over chunked HTTP. Rejected: WebSocket.
 
 # PRD review
 

@@ -9,6 +9,8 @@
 target/
 node_modules/
 dist/
+# Angular CLI cache
+.angular/
 cli/bin/
 .taskplan-data/
 # UI build copied into the server artifact by `make ui` (generated)

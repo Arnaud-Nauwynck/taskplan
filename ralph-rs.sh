@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # ralph.sh: Ralph loop over beads. Each iteration claims one ready bead and
 # runs a fresh `claude -p` on it. If the bead is not closed afterwards (claude
-# failed, or the agent stopped without closing it), the attempt counts as failed
+# crashed, or the agent left the bead in progress), the attempt counts as failed
 # and claude is relaunched on the same bead with the next model in MODELS.
+# If the agent exited cleanly and released the bead (it was blocked), the loop
+# does not escalate. Epic beads (label "epic") and beads that already have an
+# assignee are never claimed, and each bead is tried at most once per run.
 # When the bead is closed, or every model has been tried, the loop moves on.
 # If the script itself gets SIGINT, SIGTERM or SIGHUP, it stops the running
 # claude and unclaims the current bead with reason "process stopped".
@@ -19,8 +22,8 @@
 #   STOP_FILE  create this file to stop cleanly (default: .ralph-stop)
 #   MODELS     models tried in order per bead, space-separated
 #              (default: "haiku sonnet opus")
-#   CLAUDE_ARGS extra args for claude (default: DEFAULT_CLAUDE_ARGS below);
-#               set it to "" to run claude with no extra args
+#   CLAUDE_ARGS replaces the default claude args (DEFAULT_CLAUDE_ARGS below),
+#               split on whitespace; set it to "" to run claude with no extra args
 
 # set -x
 
@@ -40,9 +43,20 @@ fi
 # records ASSIGNEE as the actor, so claims are attributed to this worker.
 export BEADS_ACTOR="$ASSIGNEE"
 # Default permissions for the headless agents: edit files without prompting,
-# and run `bd` (show/close/unclaim) without prompting.
-DEFAULT_CLAUDE_ARGS="--permission-mode acceptEdits --allowedTools Bash(bd:*) Bash(git status:*) Bash(mvn:*) Bash(./mvnw:*) Bash(export JAVA_HOME=*) Bash(JAVA_HOME=*) Bash(npm:*)"
-CLAUDE_ARGS="${CLAUDE_ARGS-$DEFAULT_CLAUDE_ARGS}"
+# and run `bd` (show/close/unclaim) without prompting. An array, so every rule
+# stays one argument even when it contains a space such as "Bash(git status:*)".
+DEFAULT_CLAUDE_ARGS=(
+  --permission-mode acceptEdits
+  --allowedTools 'Bash(bd:*)' 'Bash(git status:*)' 'Bash(mvn:*)' 'Bash(./mvnw:*)'
+                 'Bash(export JAVA_HOME=*)' 'Bash(JAVA_HOME=*)' 'Bash(npm:*)'
+)
+# A CLAUDE_ARGS env var replaces the defaults. It is split on whitespace, so it
+# only suits flags whose values contain no spaces; CLAUDE_ARGS="" means no extra args.
+if [[ -n "${CLAUDE_ARGS+x}" ]]; then
+  read -r -a CLAUDE_ARGS_LIST <<<"$CLAUDE_ARGS"
+else
+  CLAUDE_ARGS_LIST=("${DEFAULT_CLAUDE_ARGS[@]}")
+fi
 
 # Opt in to the v2 JSON envelope early (silences bd's v2.0 NOTE). With it,
 # --json output is {"data": [...], "schema_version": ...}, so read .data[0].
@@ -109,13 +123,17 @@ run_claude() {
   local prompt="Work on bead $id. You ($ASSIGNEE) have already claimed it: the assignee shown by bd show is you, so this is not another worker's claim. Run 'bd show $id' for the details. Implement it and run the relevant tests. Do not commit or push. When it is done: run 'git status --short' to list the files you modified; run: bd comments add $id '<summary of the work, then the list of modified files>'; then run: bd close $id --reason '<one-line summary>'. If you cannot finish it, run: bd comments add $id '<why it could not be finished>', then run: bd unclaim $id and stop.$retry_note"
   local log="$LOG_DIR/$id.$model.log" rc=0
 
-  # shellcheck disable=SC2086
-  claude -p "$prompt" --model "$model" $CLAUDE_ARGS --output-format text > "$log" 2>&1 &
+  claude -p "$prompt" --model "$model" "${CLAUDE_ARGS_LIST[@]}" --output-format text > "$log" 2>&1 &
   CLAUDE_PID=$!
   wait "$CLAUDE_PID" || rc=$?
   CLAUDE_PID=""
   return "$rc"
 }
+
+# Beads already tried in this run (claim refused, released as blocked, or every
+# model failed), as a JSON array. They can still be listed by `bd ready`, so they
+# are excluded explicitly: otherwise the first one would be picked forever.
+TRIED='[]'
 
 for ((i = 1; i <= MAX_ITER; i++)); do
   if [[ -e "$STOP_FILE" ]]; then
@@ -124,13 +142,21 @@ for ((i = 1; i <= MAX_ITER; i++)); do
     exit 0
   fi
 
-  # `bd ready --json` prints an array of ready issues; take the first one.
-  ready=$(bd ready --json) || { echo "ralph: bd ready failed" >&2; exit 1; }
-  id=$(jq -r '.data[0].id // empty' <<<"$ready")
+  # `bd ready --json` returns {"data": [...]}; take the first ready issue that
+  # is not an epic. Epics are umbrella beads (label "epic") that one agent
+  # cannot close in one session, so they are never claimed. --unassigned leaves
+  # out open beads that still have an assignee: --claim would refuse them.
+  ready=$(bd ready --unassigned --limit 0 --json) || { echo "ralph: bd ready failed" >&2; exit 1; }
+  id=$(jq -r --argjson tried "$TRIED" '
+    [.data[]
+     | select((.labels // []) | index("epic") | not)
+     | select(.id as $id | $tried | index($id) | not)][0].id // empty' <<<"$ready")
   if [[ -z "$id" ]]; then
-    echo "ralph: no ready beads left after $((i - 1)) iterations."
+    echo "ralph: no untried ready beads left after $((i - 1)) iterations."
     exit 0
   fi
+
+  TRIED=$(jq -c --arg id "$id" '. + [$id]' <<<"$TRIED")
 
   if ! claim_bead "$id"; then
     echo "ralph: could not claim $id for $ASSIGNEE (held by another worker?), skipping." >&2
@@ -151,12 +177,21 @@ for ((i = 1; i <= MAX_ITER; i++)); do
       fi
     fi
     echo "   attempt $attempt/${#MODEL_LIST[@]}: model=$model"
-    if ! run_claude "$id" "$model" "$attempt"; then
+    rc=0
+    run_claude "$id" "$model" "$attempt" || rc=$?
+    if (( rc != 0 )); then
       echo "ralph: claude exited non-zero on $id with $model (log: $LOG_DIR/$id.$model.log)" >&2
     fi
 
     if [[ "$(bead_field "$id" status)" == "closed" ]]; then
       closed=1
+      break
+    fi
+    # A clean exit that released the bead (status back to open) means the agent
+    # deliberately stopped because it is blocked, not that it failed. A stronger
+    # model would hit the same blocker, so do not escalate.
+    if (( rc == 0 )) && [[ "$(bead_field "$id" status)" == "open" ]]; then
+      echo "ralph: $id released as blocked by $model (see its comments); not escalating."
       break
     fi
     echo "ralph: $id not closed after attempt with $model."

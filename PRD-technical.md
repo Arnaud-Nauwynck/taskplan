@@ -17,7 +17,7 @@ Proposed: Java (current LTS) for the server and operators, and a native single-f
 | API server + built-in operators | Java LTS, Spring Boot (WebFlux or virtual threads on MVC) | Quarkus, Micronaut; Go | Mature JSON/HTTP/OpenAPI tooling, Spring AI MCP server support, existing team expertise. Virtual threads make long-lived watch connections cheap without reactive code. |
 | CLI (`taskplan`) | Go, static binary | Java + GraalVM native-image; Rust | Agents call it hundreds of times: needs \~10 ms startup and zero runtime dependency. Go gives trivial cross-compilation; native-image keeps one language but slows builds. |
 | Runner (`taskplan runner`) | Same binary as the CLI (Go) | Separate JVM service | Runs on every workspace host; process supervision, git, containers are idiomatic in Go; one artifact to install. |
-| Web UI | Angular, AG Grid, Highcharts, dagre | — | Fixed by the PRD. |
+| Web UI | Angular, AG Grid Community, Apache ECharts, dagre | AG Grid Enterprise, Highcharts | Fixed by the PRD. Open-source licences only, because the UI ships inside a server that users install themselves. |
 
 Code generation: OpenAPI is the contract; generate the Go client for the CLI and TypeScript client for the UI from it.
 
@@ -174,7 +174,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 **Leases and expiry**
 
 - Proposed generic primitive: optional system field `expireTime` on any resource. The core treats an expired resource as absent (reads skip it, a create on its key replaces it) and a reaper deletes it. Claims and heartbeats then need no special code and no reaper delay.
-- Claim = create `lease` with id = task id and `expireTime` = now + TTL; renew = merge-patch `expireTime` with `If-Match`.
+- Claim = create `lease` with id = task id and an optional `ttl`; renew = merge-patch `ttl` with `If-Match`. The server sets `expireTime` = server now + `ttl` on both. `taskplan.lease.defaultTtl` (`PT30M`) applies when `ttl` is absent, and `taskplan.lease.maxTtl` (`PT24H`) caps it. Decided in PRD.md (Agent CLI open points).
 - Only server time counts; client clocks are never trusted.
 
 **Workspace admission**
@@ -220,13 +220,13 @@ Angular SPA built into the server artifact and served as static files; talks onl
 | --- | --- |
 | API client | Generated from OpenAPI (TypeScript) |
 | State | Client-side informer: initial list + SSE watch into a signal-based store; views derive from it |
-| Task grid | AG Grid server-side row model on large plans (paging, sort, filter pushed to the API); client-side model for small plans |
+| Task grid | AG Grid Community with the client-side row model only: rows come from the informer store (paged list, then watch), and sort and filter run in the browser. No infinite scroll, no server-side row model, no row grouping. Sized for the target of 10 000 tasks per plan |
 | Generic resource views | Columns from the type’s printer columns, so registered types get a grid and detail page without UI code |
 | DAG view | dagre layout computed in the browser from the graph endpoint; cap node count, expand subtrees on demand |
-| Charts | Highcharts fed by aggregation endpoints, never by paging all tasks |
+| Charts | Apache ECharts (tree-shaken imports, used directly from a small Angular component) fed by aggregation endpoints, never by paging all tasks |
 | Auth | OIDC login (authorization code + PKCE), same tokens as the API |
 
-Open: AG Grid Community vs Enterprise (server-side row model and grouping need Enterprise); Highcharts license for non-personal use.
+Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the licensing decision under the open questions).
 
 ## Security, deployment, observability, testing
 
@@ -274,13 +274,17 @@ Open: AG Grid Community vs Enterprise (server-side row model and grouping need E
 - [x] `expireTime` as a core primitive (proposed) vs lease reaper operator.
 
   Decided: `expireTime` is an optional core system field on any resource (see "Leases and expiry"). The core treats an expired resource as absent and runs a core reaper that deletes it; no lease reaper operator. Only server time counts. Rejected: a `expiresAt` body field plus a reconciler (every type with a TTL would need its own operator, and expired leases would block claims until the next reconcile).
-- [ ] Watch transport: NDJSON for CLI/operators + SSE for browser (proposed) vs WebSocket everywhere.
+- [x] Watch transport: NDJSON for CLI/operators + SSE for browser (proposed) vs WebSocket everywhere.
+
+  Decided: NDJSON over chunked HTTP for the CLI and operators, SSE for the browser (native `EventSource`, resume with `Last-Event-ID` = revision). Rejected: WebSocket everywhere (the watch is one-way, and it would need its own reconnect and resume protocol).
 - [x] Local mode storage: SQLite vs embedded PostgreSQL.
 
   Decided: neither; local mode uses the file backend (zero dependency, one directory). Rejected: SQLite (a third backend to maintain), embedded PostgreSQL (heavy for local use).
 - [ ] Workspace slots: worktrees on a shared mirror (proposed) vs independent clones; validate with submodules.
 - [ ] Log and artifact storage: database, object storage (Azure Blob), or git branches.
-- [ ] AG Grid and Highcharts licensing.
+- [x] AG Grid and Highcharts licensing.
+
+  Decided: AG Grid Community (MIT) for all grids, and Apache ECharts (Apache-2.0) instead of Highcharts. The UI is distributed inside a self-hosted server, so every UI library must be free to redistribute. Terms checked in December 2026. Rejected: Highcharts (a product installed by customers needs an OEM licence, priced by quote and by an agreed number of developer seats and customer installations; the cheaper Internal and SaaS licences do not cover this), AG Grid Enterprise (needed only for row grouping and the server-side row model; licensed per developer and per deployment, listed at about $999 per developer, and a licence key would have to ship with the product), the Community infinite row model (block loading and token bookkeeping for no benefit: a plan fits in the browser and is already in the informer store).
 - [ ] Plugin model for external operators: separate processes only, or also in-process JVM plugins.
 - [x] Storage backend for v1: file-based log + snapshots (single instance) vs PostgreSQL (HA); both behind one storage SPI.
 
