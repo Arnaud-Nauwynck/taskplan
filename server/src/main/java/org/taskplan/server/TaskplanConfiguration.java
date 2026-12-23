@@ -3,9 +3,12 @@ package org.taskplan.server;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Clock;
+import java.time.Duration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.taskplan.server.core.ExpiryReaper;
 import org.taskplan.server.core.IdGenerator;
+import org.taskplan.server.core.IdempotencyCache;
 import org.taskplan.server.core.Plans;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
@@ -57,10 +60,24 @@ class TaskplanConfiguration {
         return new Plans(store, types);
     }
 
+    /** Removes expired resources every second (PRD-technical.md, Leases and expiry). Stopped with the context. */
+    @Bean
+    ExpiryReaper expiryReaper(ResourceStore store) {
+        ExpiryReaper reaper = new ExpiryReaper(store);
+        reaper.start(Duration.ofSeconds(1));
+        return reaper;
+    }
+
     /** The watch engine: follows the store and serves watches (see taskplan-rxz.8). Closed with the context. */
     @Bean
     WatchHub watchHub(ResourceStore store) {
         return new WatchHub(store, WatchHub.DEFAULT_RING_CAPACITY);
+    }
+
+    /** Remembers creates that carried an Idempotency-Key for 24 hours (PRD-technical.md, Ids). */
+    @Bean
+    IdempotencyCache idempotencyCache(Clock clock) {
+        return new IdempotencyCache(clock, IdempotencyCache.DEFAULT_TTL);
     }
 
     @Bean

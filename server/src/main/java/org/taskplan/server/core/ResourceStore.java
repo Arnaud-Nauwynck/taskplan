@@ -25,6 +25,12 @@ public interface ResourceStore {
     /** The current resource under {@code key}, or empty when absent or expired. */
     Optional<Resource> get(ResourceKey key);
 
+    /**
+     * The stored resources whose {@code expireTime} has passed at the store's time: the reaper's work list. A resource is
+     * absent to reads and lists from the moment it expires; this only finds those still stored.
+     */
+    List<Resource> expired();
+
     /** One page of resources matching {@code query}, ordered by (plan, id). */
     ListResult list(ListQuery query);
 

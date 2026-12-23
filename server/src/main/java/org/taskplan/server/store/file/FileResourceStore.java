@@ -196,6 +196,13 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
     }
 
     @Override
+    public List<Resource> expired() {
+        synchronized (lock) {
+            return StoreSupport.expired(objects, clock.instant());
+        }
+    }
+
+    @Override
     public ListResult list(ListQuery query) {
         synchronized (lock) {
             return StoreSupport.page(objects, query, clock.instant(), revision);

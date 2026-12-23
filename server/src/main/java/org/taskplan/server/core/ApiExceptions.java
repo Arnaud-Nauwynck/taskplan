@@ -167,6 +167,21 @@ public final class ApiExceptions {
         }
     }
 
+    /** 422 {@code idempotency_mismatch}: an {@code Idempotency-Key} was reused with a different request. */
+    public static class IdempotencyMismatchException extends ApiException {
+        private static final long serialVersionUID = 1L;
+
+        public IdempotencyMismatchException(String key) {
+            super(
+                    ErrorCode.IDEMPOTENCY_MISMATCH,
+                    ErrorCode.IDEMPOTENCY_MISMATCH.status(),
+                    "Idempotency-Key '" + key + "' was already used with a different request",
+                    List.of(),
+                    null,
+                    Map.of());
+        }
+    }
+
     /** 429 {@code too_many_requests}. */
     public static class TooManyRequestsException extends ApiException {
         private static final long serialVersionUID = 1L;

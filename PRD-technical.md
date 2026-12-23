@@ -97,7 +97,7 @@ Proposed: one generic resource handler for every type. With the v1 file backend 
 | --- | --- |
 | Base path | All REST endpoints under `/api/v1` (see PRD.md "API versioning and compatibility"); `/mcp`, `/` (UI) and `/actuator/*` outside it |
 | Routing | One generic handler for `/plans/{plan}/{type}[/{id}]`; built-in shortcuts are thin aliases |
-| Optimistic concurrency | `ETag` = `version`; replace and compare-and-set writes require `If-Match` (or `version` in body); 409 on mismatch. Merge-patch without a precondition is applied atomically to the latest version (C10, per-field last-writer-wins) |
+| Optimistic concurrency | `ETag` = `version`; replace and compare-and-set writes require `If-Match` (or `version` in body); 409 on mismatch. Merge-patch without a precondition is applied atomically to the latest version (C10, per-field last-writer-wins; the server retries internally on a concurrent write, bounded, then returns 409). Writers on disjoint fields never conflict. Clients that need a compare-and-set must send `If-Match`: lease renew, `workspace.usage` admission and the scheduler's task bind |
 | Partial update | JSON Merge Patch (RFC 7396), `Content-Type: application/merge-patch+json` |
 | Errors | Problem Details (RFC 9457), `application/problem+json`, stable `code` field mapped to CLI exit codes |
 
@@ -111,6 +111,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 | `invalid` | 400 | Malformed or invalid request body |
 | `schema_violation` | 422 | Body violates the type's JSON Schema |
 | `cycle` | 422 | Write would close a cycle in `parent` or `blockedBy` |
+| `idempotency_mismatch` | 422 | An `Idempotency-Key` was reused on create with a different plan, type or body |
 | `invalid_reference` | 422 | `parent` or `blockedBy` names a missing or invisible task |
 | `unauthorized` | 401 | No or invalid credentials |
 | `forbidden` | 403 | Authenticated but not allowed |

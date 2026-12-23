@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -25,10 +26,12 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.taskplan.server.core.ApiExceptions.IdempotencyMismatchException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
 import org.taskplan.server.core.ApiExceptions.NotFoundException;
 import org.taskplan.server.core.ApiExceptions.VersionConflictException;
 import org.taskplan.server.core.IdGenerator;
+import org.taskplan.server.core.IdempotencyCache;
 import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.MergePatch;
@@ -56,6 +59,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       body member). Merge-patch takes an optional {@code If-Match}; without it the patch is applied atomically to the
  *       latest version, retrying internally on a concurrent write.
  *   <li>{@code ETag} is the quoted resource version.
+ *   <li>Create takes an optional {@code Idempotency-Key}: a retry with the same key, plan, type and body returns the first
+ *       result; the same key with a different request is {@code idempotency_mismatch} (422). See {@link IdempotencyCache}.
  *   <li>Authorship is a placeholder ({@value #ANONYMOUS}) until the security epic (taskplan-dxp) provides principals.
  * </ul>
  */
@@ -65,6 +70,9 @@ public class ResourceController {
 
     /** Principal recorded on writes until authentication exists. */
     static final String ANONYMOUS = "anonymous";
+
+    /** Request header that makes a create retry-safe. */
+    static final String IDEMPOTENCY_KEY = "Idempotency-Key";
 
     /** Largest page a list request may ask for. */
     static final int MAX_PAGE_SIZE = 500;
@@ -79,23 +87,68 @@ public class ResourceController {
     private final TypeCatalog types;
     private final Plans plans;
     private final Clock clock;
+    private final IdempotencyCache idempotency;
 
-    public ResourceController(ResourceStore store, IdGenerator ids, TypeCatalog types, Plans plans, Clock clock) {
+    public ResourceController(
+            ResourceStore store,
+            IdGenerator ids,
+            TypeCatalog types,
+            Plans plans,
+            Clock clock,
+            IdempotencyCache idempotency) {
         this.store = store;
         this.ids = ids;
         this.types = types;
         this.plans = plans;
         this.clock = clock;
+        this.idempotency = idempotency;
     }
 
     @PostMapping
     public ResponseEntity<String> create(
-            @PathVariable String plan, @PathVariable String type, @RequestBody byte[] body) {
+            @PathVariable String plan,
+            @PathVariable String type,
+            @RequestHeader(name = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
+            @RequestBody byte[] body) {
         ResourceNames.checkPlan(plan);
         TypeDefinition definition = definitionFor(plan, type);
-        IdStrategy strategy = definition.idStrategy();
         plans.requireExists(plan);
         ObjectNode node = parseObject(body);
+        if (idempotencyKey == null) {
+            return createdResponse(createResource(plan, type, definition, node));
+        }
+        String key = checkIdempotencyKey(idempotencyKey);
+        String fingerprint = IdempotencyCache.fingerprint(plan, type, node.toString());
+        // Held across check and create, so two concurrent requests with one key cannot both create.
+        synchronized (idempotency) {
+            Optional<IdempotencyCache.Entry> first = idempotency.find(ANONYMOUS, key);
+            if (first.isPresent()) {
+                if (!first.get().fingerprint().equals(fingerprint)) {
+                    throw new IdempotencyMismatchException(key);
+                }
+                return createdResponse(first.get().resource());
+            }
+            Resource created = createResource(plan, type, definition, node);
+            idempotency.record(ANONYMOUS, key, fingerprint, created);
+            return createdResponse(created);
+        }
+    }
+
+    private static String checkIdempotencyKey(String key) {
+        if (key.isBlank() || key.length() > IdempotencyCache.MAX_KEY_LENGTH) {
+            throw new InvalidException(
+                    "Idempotency-Key must be 1 to " + IdempotencyCache.MAX_KEY_LENGTH + " characters");
+        }
+        return key;
+    }
+
+    private static ResponseEntity<String> createdResponse(Resource created) {
+        return written(HttpStatus.CREATED, created, location(ResourceKey.of(created)));
+    }
+
+    /** Validates and stores a new resource from a parsed create body; {@code node} is consumed. */
+    private Resource createResource(String plan, String type, TypeDefinition definition, ObjectNode node) {
+        IdStrategy strategy = definition.idStrategy();
         String requestedId = null;
         if (strategy == IdStrategy.NAME) {
             JsonNode requested = node.remove("id");
@@ -130,8 +183,7 @@ public class ResourceController {
         if (type.equals(TypeCatalog.DEFINITION_TYPE)) {
             types.validateCreate(candidate, false);
         }
-        Resource created = store.create(candidate);
-        return written(HttpStatus.CREATED, created, location(key));
+        return store.create(candidate);
     }
 
     @GetMapping("/{id}")

@@ -4,6 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -176,6 +181,125 @@ class ResourceControllerTest extends HttpApiTest {
                 send("POST", "/api/v1/plans/proj/note", JSON_TYPE, null, "{\"id\":\"n-1\",\"text\":\"b\"}");
         assertThat(duplicate.statusCode()).isEqualTo(409);
         assertThat(problemCode(duplicate)).isEqualTo("already_exists");
+    }
+
+    @Test
+    void retriedCreateWithSameKeyReturnsTheFirstResult() throws IOException, InterruptedException {
+        String key = "retry-" + System.nanoTime();
+        HttpResponse<String> first = sendWithHeader(
+                "POST", "/api/v1/plans/proj/task", JSON_TYPE, "Idempotency-Key", key, "{\"title\":\"once\"}");
+        assertThat(first.statusCode()).isEqualTo(201);
+        HttpResponse<String> retry = sendWithHeader(
+                "POST", "/api/v1/plans/proj/task", JSON_TYPE, "Idempotency-Key", key, "{\"title\":\"once\"}");
+        assertThat(retry.statusCode()).isEqualTo(201);
+        assertThat(retry.body()).isEqualTo(first.body());
+        assertThat(retry.headers().firstValue("Location"))
+                .isEqualTo(first.headers().firstValue("Location"));
+        assertThat(retry.headers().firstValue("ETag")).isEqualTo(first.headers().firstValue("ETag"));
+    }
+
+    @Test
+    void sameKeyWithDifferentBodyIsAMismatch() throws IOException, InterruptedException {
+        String key = "mismatch-" + System.nanoTime();
+        assertThat(sendWithHeader(
+                                "POST",
+                                "/api/v1/plans/proj/task",
+                                JSON_TYPE,
+                                "Idempotency-Key",
+                                key,
+                                "{\"title\":\"a\"}")
+                        .statusCode())
+                .isEqualTo(201);
+        HttpResponse<String> other = sendWithHeader(
+                "POST", "/api/v1/plans/proj/task", JSON_TYPE, "Idempotency-Key", key, "{\"title\":\"b\"}");
+        assertThat(other.statusCode()).isEqualTo(422);
+        assertThat(problemCode(other)).isEqualTo("idempotency_mismatch");
+    }
+
+    @Test
+    void sameKeyInAnotherPlanIsAMismatch() throws IOException, InterruptedException {
+        ensurePlan("other");
+        String key = "plan-" + System.nanoTime();
+        assertThat(sendWithHeader(
+                                "POST",
+                                "/api/v1/plans/proj/task",
+                                JSON_TYPE,
+                                "Idempotency-Key",
+                                key,
+                                "{\"title\":\"a\"}")
+                        .statusCode())
+                .isEqualTo(201);
+        HttpResponse<String> elsewhere = sendWithHeader(
+                "POST", "/api/v1/plans/other/task", JSON_TYPE, "Idempotency-Key", key, "{\"title\":\"a\"}");
+        assertThat(elsewhere.statusCode()).isEqualTo(422);
+        assertThat(problemCode(elsewhere)).isEqualTo("idempotency_mismatch");
+    }
+
+    @Test
+    void differentKeysCreateDifferentResources() throws IOException, InterruptedException {
+        String first = JSON.readTree(sendWithHeader(
+                                "POST",
+                                "/api/v1/plans/proj/task",
+                                JSON_TYPE,
+                                "Idempotency-Key",
+                                "k1-" + System.nanoTime(),
+                                "{}")
+                        .body())
+                .get("id")
+                .stringValue();
+        String second = JSON.readTree(sendWithHeader(
+                                "POST",
+                                "/api/v1/plans/proj/task",
+                                JSON_TYPE,
+                                "Idempotency-Key",
+                                "k2-" + System.nanoTime(),
+                                "{}")
+                        .body())
+                .get("id")
+                .stringValue();
+        assertThat(second).isNotEqualTo(first);
+    }
+
+    @Test
+    void tooLongIdempotencyKeyIsRejected() throws IOException, InterruptedException {
+        HttpResponse<String> response =
+                sendWithHeader("POST", "/api/v1/plans/proj/task", JSON_TYPE, "Idempotency-Key", "x".repeat(256), "{}");
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(problemCode(response)).isEqualTo("invalid");
+    }
+
+    /**
+     * C10: two writers patch disjoint fields of one task 1000 times each, concurrently, without a precondition. Every patch
+     * must succeed and neither writer's last value may be lost.
+     */
+    @Test
+    void disjointMergePatchesFromConcurrentWritersLoseNoUpdate() throws Exception {
+        String id = createDay("proj", "task", "{\"title\":\"shared\"}");
+        String path = "/api/v1/plans/proj/task/" + id;
+        int rounds = 1000;
+        ExecutorService writers = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<List<Integer>>> results = new ArrayList<>();
+            for (String field : List.of("agent", "runner")) {
+                results.add(writers.submit(() -> {
+                    List<Integer> statuses = new ArrayList<>();
+                    for (int i = 1; i <= rounds; i++) {
+                        statuses.add(send("PATCH", path, PATCH_TYPE, null, "{\"" + field + "\":{\"n\":" + i + "}}")
+                                .statusCode());
+                    }
+                    return statuses;
+                }));
+            }
+            for (Future<List<Integer>> result : results) {
+                assertThat(result.get()).hasSize(rounds).containsOnly(200);
+            }
+        } finally {
+            writers.shutdownNow();
+        }
+        JsonNode task = JSON.readTree(send("GET", path, null, null, null).body());
+        assertThat(task.get("agent").get("n").asInt()).isEqualTo(rounds);
+        assertThat(task.get("runner").get("n").asInt()).isEqualTo(rounds);
+        assertThat(task.get("title").stringValue()).isEqualTo("shared");
     }
 
     @Test

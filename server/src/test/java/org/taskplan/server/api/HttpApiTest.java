@@ -37,6 +37,19 @@ abstract class HttpApiTest {
         return client.send(request.build(), BodyHandlers.ofString());
     }
 
+    /** Like {@link #send(String, String, String, String, String)} with one extra request header. */
+    HttpResponse<String> sendWithHeader(
+            String method, String path, String contentType, String name, String value, String body)
+            throws IOException, InterruptedException {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .method(method, body == null ? BodyPublishers.noBody() : BodyPublishers.ofString(body))
+                .header(name, value);
+        if (contentType != null) {
+            request.header("Content-Type", contentType);
+        }
+        return client.send(request.build(), BodyHandlers.ofString());
+    }
+
     /** Creates the plan unless it already exists (contexts are shared between tests). */
     void ensurePlan(String plan) throws IOException, InterruptedException {
         HttpResponse<String> response = send("POST", "/api/v1/plans", JSON_TYPE, null, "{\"id\":\"" + plan + "\"}");

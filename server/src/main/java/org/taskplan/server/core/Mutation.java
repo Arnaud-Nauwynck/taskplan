@@ -4,7 +4,7 @@ package org.taskplan.server.core;
  * One write within an atomic batch. A batch commits all of its mutations or none (transactional outbox: each write
  * and its event are committed together).
  */
-public sealed interface Mutation permits Mutation.Create, Mutation.Update, Mutation.Delete {
+public sealed interface Mutation permits Mutation.Create, Mutation.Update, Mutation.Delete, Mutation.Expire {
 
     /**
      * Creates a resource. Fails with AlreadyExists when a non-expired resource has the same key. An expired resource
@@ -29,4 +29,13 @@ public sealed interface Mutation permits Mutation.Create, Mutation.Update, Mutat
      * @param expectedVersion the version the caller read, or null to skip the check
      */
     record Delete(ResourceKey key, Long expectedVersion) implements Mutation {}
+
+    /**
+     * Removes a resource whose {@code expireTime} has passed. Only the reaper uses it: a client delete of an expired
+     * resource is absent (404). It fails when the resource is not expired at the store's time, or its version differs.
+     *
+     * @param key the resource
+     * @param expectedVersion the version the reaper read
+     */
+    record Expire(ResourceKey key, long expectedVersion) implements Mutation {}
 }

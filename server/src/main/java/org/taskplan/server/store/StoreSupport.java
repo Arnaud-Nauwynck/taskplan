@@ -84,6 +84,13 @@ public final class StoreSupport {
                     if (current(objects, changes, key, now) != null) {
                         throw new AlreadyExistsException("resource already exists: " + key, key.toString());
                     }
+                    // An expired resource still stored under the key is replaced: its removal is an event of its own,
+                    // so informers that hold it see DELETED before the new ADDED.
+                    Resource lingering = changes.containsKey(key) ? changes.get(key) : objects.get(key);
+                    if (lingering != null) {
+                        events.add(new Event(EventType.DELETED, key, next, lingering));
+                        next++;
+                    }
                     Resource stored = create.resource().withVersion(next);
                     changes.put(key, stored);
                     events.add(new Event(EventType.ADDED, key, next, stored));
@@ -104,6 +111,19 @@ public final class StoreSupport {
                     checkVersion(before, delete.expectedVersion(), key);
                     changes.put(key, null);
                     events.add(new Event(EventType.DELETED, key, next, before));
+                }
+                case Mutation.Expire expire -> {
+                    ResourceKey key = expire.key();
+                    Resource stored = changes.containsKey(key) ? changes.get(key) : objects.get(key);
+                    if (stored == null) {
+                        throw new NotFoundException("no such resource: " + key, key.toString());
+                    }
+                    if (!stored.isExpired(now)) {
+                        throw new VersionConflictException("resource " + key + " has not expired", key.toString());
+                    }
+                    checkVersion(stored, expire.expectedVersion(), key);
+                    changes.put(key, null);
+                    events.add(new Event(EventType.DELETED, key, next, stored));
                 }
             }
         }
@@ -260,6 +280,19 @@ public final class StoreSupport {
 
     private static InvalidException invalidToken(String detail) {
         return new InvalidException(ErrorCode.INVALID, detail, List.of());
+    }
+
+    /**
+     * The resources of {@code objects} whose {@code expireTime} has passed at {@code now}: what the reaper removes.
+     */
+    public static List<Resource> expired(Map<ResourceKey, Resource> objects, Instant now) {
+        List<Resource> out = new ArrayList<>();
+        for (Resource resource : objects.values()) {
+            if (resource.isExpired(now)) {
+                out.add(resource);
+            }
+        }
+        return out;
     }
 
     /** Like {@link #live} but sees the batch's staged state first. */

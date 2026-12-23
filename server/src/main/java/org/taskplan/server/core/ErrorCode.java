@@ -20,6 +20,7 @@ public enum ErrorCode {
     INVALID_TYPE("invalid_type", 422, "Unprocessable Content"),
     SCHEMA_VIOLATION("schema_violation", 422, "Unprocessable Content"),
     CYCLE("cycle", 422, "Unprocessable Content"),
+    IDEMPOTENCY_MISMATCH("idempotency_mismatch", 422, "Unprocessable Content"),
     INVALID_REFERENCE("invalid_reference", 422, "Unprocessable Content"),
     UNAUTHORIZED("unauthorized", 401, "Unauthorized"),
     FORBIDDEN("forbidden", 403, "Forbidden"),
