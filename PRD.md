@@ -160,14 +160,15 @@ taskplan is designed like Kubernetes: a minimal, generic API server over an inte
 | Labels + selectors | Labels on every resource, selector queries |
 | resourceVersion | Optimistic concurrency token on every write |
 | Watch | Change stream per type / plan (also answers the live UI question) |
-| Controllers / operators | Reconcilers outside the core: ready computation, lease expiry, webhooks |
+| Controllers / operators | Reconcilers outside the core: ready computation, DAG validation, webhooks |
 | kubectl | `taskplan` CLI |
 
 **Resource model**
 
 - Identity = `type` + `plan` + `id`; unique, immutable. REST path: `/plans/{plan}/{type}/{id}`, list at `/plans/{plan}/{type}`.
 - A resource is a flat JSON document with very few fields: a small system envelope plus an opaque body.
-- System fields (set by the server): `type`, `plan`, `id`, `version`, `createdTime`, `updatedTime`, `labels`.
+- System fields (set by the server): `type`, `plan`, `id`, `version`, `createdTime`, `updatedTime`, `labels`, `expireTime` (optional, see below).
+- `expireTime` (optional, server time only): an expired resource is treated as absent: reads and lists skip it, a create on its key replaces it, and the core reaper deletes it later. Claims and heartbeats need no special code and no operator.
 - Body fields: anything the type needs (e.g. task: `title`, `status`, `priority`, `blockedBy`); the core stores and returns them without interpreting them, apart from validating them against the type's optional JSON Schema.
 - Generic verbs for every type: create, get, list (label selector + simple field filters), replace (with `version`), merge-patch, delete, watch.
 
@@ -181,7 +182,7 @@ Tasks, comments, claims and the DAG are just types plus reconcilers; none are ha
 | Comment / context | `comment` resources labelled with the task id |
 | Claim (lock) | `lease` resource whose id = task id: create succeeds once, 409 if it exists — the core’s id uniqueness is the lock |
 | Unclaim | Delete the `lease` |
-| Lease TTL | `expiresAt` field in the lease; a reconciler deletes expired leases |
+| Lease TTL | `expireTime` system field on the lease; the core treats an expired lease as absent and its reaper deletes it |
 | Ready computation | A reconciler watches tasks and leases and maintains a `ready=true` label |
 | `next` | List `task` with selector `ready=true` |
 | `next --claim` | `next` then create `lease`; on 409, take the next candidate |
@@ -210,7 +211,7 @@ Every CRUD call on any resource is persisted and then published as a change even
 
 - An operator = informer + reconcile loop that writes back only through the public CRUD API, using `version` for conflict detection. The core never calls operators.
 - Reconcile is level-based and idempotent: it acts on current state, not on single events, so duplicate or missed events are harmless.
-- Built-in operators shipped with the server: ready-label maintenance, lease expiry, DAG validation (dangling ids left by deletes, backstop for cycles), webhook dispatch.
+- Built-in operators shipped with the server: ready-label maintenance, DAG validation (dangling ids left by deletes, backstop for cycles), webhook dispatch. Lease expiry is not an operator: it is the core `expireTime` primitive.
 - Third-party plugins are operators too: new types + their reconcilers, no server change.
 - The web UI and agents can run informers for live updates instead of polling.
 
@@ -520,8 +521,8 @@ References in `parent` and `blockedBy` follow plan visibility: they may point to
   "createdTime": "2026-12-19T09:00:00Z",
   "updatedTime": "2026-12-19T09:15:00Z",
   "labels": { "area": "api", "ready": "true" },
-  "title": "Add lease expiry operator",
-  "spec": "Delete `lease` resources whose `expiresAt` is past. Done when an expired lease disappears within 10 s.",
+  "title": "Add lease renewal to the claim CLI",
+  "spec": "Renew a held `lease` by merge-patching `expireTime` with `If-Match`. Done when a renewed lease outlives its previous expiry and a stale holder gets 409.",
   "status": "unstarted",
   "preprompt": "You are working on the taskplan server, Java 21, Spring Boot.",
   "contextCommands": ["taskplan show 2026-12-18:40", "git log -5 --oneline"],

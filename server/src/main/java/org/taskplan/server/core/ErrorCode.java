@@ -1,0 +1,62 @@
+package org.taskplan.server.core;
+
+/**
+ * Stable error codes of the API (PRD-technical.md, Errors). Each code carries its default HTTP status and title. The
+ * {@code code} string is part of the API contract: clients may switch on it, and it never changes once published.
+ *
+ * <p>CLI exit codes are derived from the HTTP status (PRD.md, Exit codes): 409 to 3, 404 to 4, 400/422 to 5, 401/403
+ * to 6, 5xx to 7.
+ */
+public enum ErrorCode {
+    NOT_FOUND("not_found", 404, "Not Found"),
+    ALREADY_EXISTS("already_exists", 409, "Conflict"),
+    VERSION_CONFLICT("version_conflict", 409, "Conflict"),
+    INVALID("invalid", 400, "Bad Request"),
+    SCHEMA_VIOLATION("schema_violation", 422, "Unprocessable Content"),
+    CYCLE("cycle", 422, "Unprocessable Content"),
+    INVALID_REFERENCE("invalid_reference", 422, "Unprocessable Content"),
+    UNAUTHORIZED("unauthorized", 401, "Unauthorized"),
+    FORBIDDEN("forbidden", 403, "Forbidden"),
+    COMPACTED("compacted", 410, "Gone"),
+    ADMISSION_DENIED("admission_denied", 403, "Forbidden"),
+    TOO_MANY_REQUESTS("too_many_requests", 429, "Too Many Requests"),
+    INTERNAL("internal", 500, "Internal Server Error");
+
+    private final String code;
+    private final int status;
+    private final String title;
+
+    ErrorCode(String code, int status, String title) {
+        this.code = code;
+        this.status = status;
+        this.title = title;
+    }
+
+    /** The stable wire value, e.g. {@code version_conflict}. */
+    public String code() {
+        return code;
+    }
+
+    /** The default HTTP status. {@link #ADMISSION_DENIED} takes its status from the hook instead. */
+    public int status() {
+        return status;
+    }
+
+    /** Short human title used in the problem document. */
+    public String title() {
+        return title;
+    }
+
+    /** The code for a bare HTTP status (framework errors without a taskplan code). */
+    public static ErrorCode forStatus(int status) {
+        return switch (status) {
+            case 401 -> UNAUTHORIZED;
+            case 403 -> FORBIDDEN;
+            case 404 -> NOT_FOUND;
+            case 409 -> VERSION_CONFLICT;
+            case 410 -> COMPACTED;
+            case 429 -> TOO_MANY_REQUESTS;
+            default -> status >= 500 ? INTERNAL : INVALID;
+        };
+    }
+}

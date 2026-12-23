@@ -100,6 +100,24 @@ Proposed: one generic resource handler for every type. With the v1 file backend 
 | Optimistic concurrency | `ETag` = `version`; writes require `If-Match` (or `version` in body); 409 on mismatch |
 | Partial update | JSON Merge Patch (RFC 7396), `Content-Type: application/merge-patch+json` |
 | Errors | Problem Details (RFC 9457), `application/problem+json`, stable `code` field mapped to CLI exit codes |
+
+Error codes (implemented in `server/.../core/ErrorCode`; every problem document carries `code`, `type` = `urn:taskplan:error:<code>`, `instance` = request path; optional `errors[]` (JSON pointer + message), `resourceKey`, and error-specific members such as `hook`):
+
+| code | HTTP | Meaning |
+| --- | --- | --- |
+| `not_found` | 404 | No such resource, or not visible to the caller |
+| `already_exists` | 409 | Create on an existing type + plan + id |
+| `version_conflict` | 409 | Optimistic concurrency check failed (`If-Match` or replace `version`) |
+| `invalid` | 400 | Malformed or invalid request body |
+| `schema_violation` | 422 | Body violates the type's JSON Schema |
+| `cycle` | 422 | Write would close a cycle in `parent` or `blockedBy` |
+| `invalid_reference` | 422 | `parent` or `blockedBy` names a missing or invisible task |
+| `unauthorized` | 401 | No or invalid credentials |
+| `forbidden` | 403 | Authenticated but not allowed |
+| `compacted` | 410 | Watch from a revision older than the retention window |
+| `admission_denied` | hook's choice | A write-time hook rejected the request; `hook` names it |
+| `too_many_requests` | 429 | Rate limit |
+| `internal` | 500 | Unexpected error; details are logged, not returned |
 | Paging | Opaque `continue` token (revision + last key), `limit` max 500 |
 | Selectors | `labelSelector=ready=true,pool=x`, `fieldSelector=status=unstarted` (declared fields only) |
 | Ids in paths | Canonical `2026-12-19:123` as is (`:` legal in path segments) |
@@ -161,7 +179,7 @@ Proposed: one generic resource handler for every type. With the v1 file backend 
 - Run inside the server process but go through an in-process API client with the same informer contract as external operators; no direct table access, so they stay replaceable.
 - Leader election per operator via a `lease` resource when several server instances run.
 - Rate-limited work queue keyed by resource (client-go workqueue analogue): dedup, exponential requeue on error.
-- Set: ready-label, DAG validator (dangling ids after deletes, cycle backstop; labels `dagError=dangling|cycle`), pool, scheduler, workspace health, webhook dispatcher; lease reaper only if `expireTime` is not a core primitive.
+- Set: ready-label, DAG validator (dangling ids after deletes, cycle backstop; labels `dagError=dangling|cycle`), pool, scheduler, workspace health, webhook dispatcher. No lease reaper operator: expiry is the core `expireTime` reaper.
 - Ready-label: in-memory DAG built from the task cache; on a task change, recompute only its dependants; write `ready` via merge-patch.
 - Operator SDKs for plugins: Java (same library as built-ins) and Go (shared with the runner).
 
@@ -244,7 +262,9 @@ Open: AG Grid Community vs Enterprise (server-side row model and grouping need E
 - [x] Revision ordering: single-row counter (proposed for v1) vs snapshot tracking vs logical decoding.
 
   Decided: single-row revision counter for the PostgreSQL backend (the file backend gets strict order from its single writer). Rejected for now: snapshot tracking, logical decoding; revisit only if write throughput requires it.
-- [ ] `expireTime` as a core primitive (proposed) vs lease reaper operator.
+- [x] `expireTime` as a core primitive (proposed) vs lease reaper operator.
+
+  Decided: `expireTime` is an optional core system field on any resource (see "Leases and expiry"). The core treats an expired resource as absent and runs a core reaper that deletes it; no lease reaper operator. Only server time counts. Rejected: a `expiresAt` body field plus a reconciler (every type with a TTL would need its own operator, and expired leases would block claims until the next reconcile).
 - [ ] Watch transport: NDJSON for CLI/operators + SSE for browser (proposed) vs WebSocket everywhere.
 - [x] Local mode storage: SQLite vs embedded PostgreSQL.
 
