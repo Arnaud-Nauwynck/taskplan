@@ -1,10 +1,13 @@
 package org.taskplan.server.admission;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -12,8 +15,16 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.LongSupplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -29,7 +40,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code {uid, verb, type, plan, id, user, object, oldObject, dryRun}}; the response is
  * {@code {uid, allowed, code, message, patch}}, where {@code patch} is an RFC 6902 array for mutating hooks.
  *
- * <p>Every call has the hook's timeout. A call that fails (timeout, transport error, non-2xx status, a body that is not
+ * <p>Every call has the hook's timeout, which covers the whole reply, and a reply is read up to
+ * {@link #MAX_REPLY_BYTES}. A call that fails (timeout, transport error, non-2xx status, a body that is too large or not
  * the contract, or a {@code uid} that does not echo the request) throws, and the registry applies the failure policy. A
  * circuit breaker per hook stops calling a hook that keeps failing: while it is open the call is refused at once.
  */
@@ -41,10 +53,20 @@ final class WebhookClient {
     /** How long an open circuit refuses calls before one probe is let through. */
     static final Duration OPEN_FOR = Duration.ofSeconds(30);
 
+    /** Largest reply that is read; room for a patch that rewrites a resource body of the maximum size. */
+    static final int MAX_REPLY_BYTES = 2 * 1024 * 1024;
+
+    /** Trust settings whose HTTP client is kept; the least recently used one is dropped beyond this. */
+    static final int MAX_CLIENTS = 64;
+
+    /** Circuit breakers kept; the least recently used one is dropped beyond this. */
+    static final int MAX_BREAKERS = 1024;
+
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
-    private final Map<String, HttpClient> clients = new ConcurrentHashMap<>();
-    private final Map<String, CircuitBreaker> breakers = new ConcurrentHashMap<>();
+    // a dropped client is not closed: a call may still be using it, and it stops once it is unreachable
+    private final Map<String, HttpClient> clients = leastRecentlyUsed(MAX_CLIENTS);
+    private final Map<String, CircuitBreaker> breakers = leastRecentlyUsed(MAX_BREAKERS);
     private final CircuitBreakerFactory breakerFactory;
 
     WebhookClient() {
@@ -72,13 +94,18 @@ final class WebhookClient {
         if (!breaker.tryAcquire()) {
             throw new IllegalStateException("circuit open after repeated failures; calls are refused for a while");
         }
+        boolean answered = false;
         try {
             AdmissionResponse response = send(config, request);
-            breaker.recordSuccess();
+            answered = true;
             return response;
-        } catch (RuntimeException failure) {
-            breaker.recordFailure();
-            throw failure;
+        } finally {
+            // whatever was thrown, errors included: a probe without an outcome would leave the breaker half-open
+            if (answered) {
+                breaker.recordSuccess();
+            } else {
+                breaker.recordFailure();
+            }
         }
     }
 
@@ -90,19 +117,33 @@ final class WebhookClient {
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body))
                 .build();
-        HttpResponse<byte[]> reply;
-        try {
-            reply = clientFor(config).send(http, HttpResponse.BodyHandlers.ofByteArray());
-        } catch (IOException transport) {
-            throw new IllegalStateException("webhook call failed: " + transport, transport);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("webhook call interrupted", interrupted);
-        }
+        HttpResponse<byte[]> reply = exchange(clientFor(config), http, config.timeout());
         if (reply.statusCode() < 200 || reply.statusCode() > 299) {
             throw new IllegalStateException("webhook answered HTTP " + reply.statusCode());
         }
         return decode(reply.body(), request.uid());
+    }
+
+    /**
+     * Sends the request and reads the reply within {@code timeout}. The timeout of the request itself ends with the reply
+     * headers, so a hook that sends its body slowly is cut off here.
+     */
+    private static HttpResponse<byte[]> exchange(HttpClient client, HttpRequest request, Duration timeout) {
+        CompletableFuture<HttpResponse<byte[]>> pending =
+                client.sendAsync(request, info -> new CappedBody(MAX_REPLY_BYTES));
+        try {
+            return pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException late) {
+            pending.cancel(true);
+            HttpTimeoutException cause = new HttpTimeoutException("no complete answer within " + timeout);
+            throw new IllegalStateException("webhook call failed: " + cause, cause);
+        } catch (ExecutionException failed) {
+            throw new IllegalStateException("webhook call failed: " + failed.getCause(), failed.getCause());
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("webhook call interrupted", interrupted);
+        }
     }
 
     /** The request body of the webhook contract; secret fields are left out ({@link SecretFields}). */
@@ -220,8 +261,67 @@ final class WebhookClient {
         }
     }
 
+    private static <V> Map<String, V> leastRecentlyUsed(int capacity) {
+        return Collections.synchronizedMap(new LinkedHashMap<String, V>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                return size() > capacity;
+            }
+        });
+    }
+
     private static String textOf(JsonNode node) {
         return node == null || node.isNull() ? null : node.asString();
+    }
+
+    /** Collects a reply body, and gives up on one that grows past {@code limit} bytes. */
+    private static final class CappedBody implements HttpResponse.BodySubscriber<byte[]> {
+        private final int limit;
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private final CompletableFuture<byte[]> body = new CompletableFuture<>();
+        private Flow.Subscription subscription;
+
+        CappedBody(int limit) {
+            this.limit = limit;
+        }
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return body;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription granted) {
+            subscription = granted;
+            granted.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> buffers) {
+            for (ByteBuffer buffer : buffers) {
+                if (body.isDone()) {
+                    return;
+                }
+                if (buffer.remaining() > limit - bytes.size()) {
+                    subscription.cancel();
+                    body.completeExceptionally(new IOException("webhook answer is larger than " + limit + " bytes"));
+                    return;
+                }
+                byte[] chunk = new byte[buffer.remaining()];
+                buffer.get(chunk);
+                bytes.writeBytes(chunk);
+            }
+        }
+
+        @Override
+        public void onError(Throwable failure) {
+            body.completeExceptionally(failure);
+        }
+
+        @Override
+        public void onComplete() {
+            body.complete(bytes.toByteArray());
+        }
     }
 
     @FunctionalInterface

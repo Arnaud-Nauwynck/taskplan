@@ -196,6 +196,10 @@ public final class AdmissionHookRegistry {
                     result = definition.message() != null ? response.withMessage(definition.message()) : response;
                     outcome = AdmissionMetrics.Outcome.REJECTED;
                 } else {
+                    // tried here so that a patch that does not apply is a hook error, under the failure policy
+                    if (definition.phase() == Phase.MUTATING && response.patch() != null && request.object() != null) {
+                        JsonPatch.apply(request.object(), response.patch(), name());
+                    }
                     result = response;
                     outcome = AdmissionMetrics.Outcome.ALLOWED;
                 }

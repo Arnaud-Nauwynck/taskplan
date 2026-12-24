@@ -316,6 +316,24 @@ class AdmissionChainTest {
     }
 
     @Test
+    void patchPathsKeepTheirEscapes() {
+        FakeHook escaped = new FakeHook(
+                "escaped",
+                AdmissionHook.Phase.MUTATING,
+                0,
+                r -> AdmissionResponse.allow(patch("["
+                        + "{\"op\":\"add\",\"path\":\"/a~1b/c\",\"value\":1},"
+                        + "{\"op\":\"replace\",\"path\":\"/m~0n/c\",\"value\":2},"
+                        + "{\"op\":\"remove\",\"path\":\"/a~1b/d\"}"
+                        + "]")));
+        AdmissionChain chain = new AdmissionChain(List.of(escaped));
+
+        ObjectNode admitted = chain.admit(create(object("{\"a/b\":{\"d\":0},\"m~n\":{\"c\":0}}"), false), node -> {});
+
+        assertThat(admitted).isEqualTo(object("{\"a/b\":{\"c\":1},\"m~n\":{\"c\":2}}"));
+    }
+
+    @Test
     void noHooksLeavesTheObjectAsItWas() {
         JsonNode before = object("{\"title\":\"x\"}");
         ObjectNode admitted = AdmissionChain.none().admit(create(object("{\"title\":\"x\"}"), false), node -> {});

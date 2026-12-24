@@ -378,7 +378,7 @@ Admission chain, on every create, update, patch and delete:
 | `mode` | yes | `mutating` or `validating` |
 | `match.types` | yes | Types the hook applies to, e.g. `[task]` |
 | `match.verbs` | no | `create`, `update`, `patch`, `delete`; default all writes |
-| `match.labelSelector` | no | Restrict to labelled objects |
+| `match.labelSelector` | no | Restrict to labelled objects; an update matches when the object matches before or after the write |
 | `expression` | one of | In-process rule (CEL), e.g. `object.status != 'completed' \|\| has(object.closeReason)` |
 | `webhook` | one of | `url`, `caBundle`, `timeout` (default 2 s, max 10 s): external HTTP call |
 | `builtin` | one of | Name of a hook shipped with the server |
@@ -395,7 +395,7 @@ Admission chain, on every create, update, patch and delete:
 **Webhook contract**
 
 - Request: `{uid, verb, type, plan, id, user, object, oldObject, dryRun}`.
-- Response: `{uid, allowed, code, message}`, plus `patch` (JSON Patch) for mutating hooks.
+- Response: `{uid, allowed, code, message}`, plus `patch` (JSON Patch) for mutating hooks. At most 2 MiB, received within the hook's `timeout`; a larger or later reply, or a patch that does not apply, is a hook error and follows `failurePolicy`.
 - Hooks must be side-effect free and idempotent: the same request can be sent twice, and a `dryRun` write runs the chain without persisting.
 
 **Built-in hooks shipped with the server**

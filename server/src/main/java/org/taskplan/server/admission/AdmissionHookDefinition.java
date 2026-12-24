@@ -160,7 +160,10 @@ public record AdmissionHookDefinition(
         return plan + "/" + id;
     }
 
-    /** True when this hook applies to the request: its type, verb and labels all match. */
+    /**
+     * True when this hook applies to the request: its type, verb and labels all match. The labels match when the object
+     * matches before or after the write, so an update cannot avoid a hook by removing or adding a label.
+     */
     public boolean matches(AdmissionRequest request) {
         if (!types.contains(request.type())) {
             return false;
@@ -168,8 +171,12 @@ public record AdmissionHookDefinition(
         if (!verbs.isEmpty() && !verbs.contains(request.verb())) {
             return false;
         }
-        ObjectNode object = request.object() != null ? request.object() : request.oldObject();
-        return labelSelector.matches(labelsOf(object));
+        return selects(request.object()) || selects(request.oldObject());
+    }
+
+    /** True when the object exists and the label selector matches it. */
+    private boolean selects(ObjectNode object) {
+        return object != null && labelSelector.matches(labelsOf(object));
     }
 
     /** The labels of a wire-form object, or none when it has none. */

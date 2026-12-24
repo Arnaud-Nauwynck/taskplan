@@ -15,6 +15,7 @@ import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionRequest;
 import org.taskplan.server.admission.AdmissionResponse;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 
 /**
  * {@code admission-hook} resources on the HTTP write path: plan scope, matching, failure policy, the bypass for hook
@@ -56,6 +57,17 @@ class AdmissionHookEndpointTest extends HttpApiTest {
                 }
                 return AdmissionResponse.allow();
             });
+        }
+
+        /** For a mutating hook: returns a patch that cannot apply to a task titled {@code bad-patch}. */
+        @Bean
+        AdmissionHook badPatch() {
+            return new Builtin(
+                    "bad-patch",
+                    r -> "bad-patch".equals(titleOf(r))
+                            ? AdmissionResponse.allow(
+                                    (ArrayNode) JSON.readTree("[{\"op\":\"remove\",\"path\":\"/missing\"}]"))
+                            : AdmissionResponse.allow());
         }
 
         @Bean
@@ -204,6 +216,38 @@ class AdmissionHookEndpointTest extends HttpApiTest {
         HttpResponse<String> response = createTask("fi", "{\"title\":\"boom\"}");
 
         assertThat(response.statusCode()).isEqualTo(201);
+    }
+
+    @Test
+    void failurePolicyCoversAPatchThatDoesNotApply() throws IOException, InterruptedException {
+        hook("patch-i", "patch-ignore", hookBody("bad-patch", "ignore", "").replace("validating", "mutating"));
+        hook("patch-f", "patch-fail", hookBody("bad-patch", "fail", "").replace("validating", "mutating"));
+
+        HttpResponse<String> ignored = createTask("patch-i", "{\"title\":\"bad-patch\"}");
+        HttpResponse<String> failed = createTask("patch-f", "{\"title\":\"bad-patch\"}");
+
+        assertThat(ignored.statusCode()).isEqualTo(201);
+        assertThat(failed.statusCode()).isEqualTo(500);
+        assertThat(hookNameOf(failed)).isEqualTo("patch-f/patch-fail");
+        assertThat(JSON.readTree(failed.body()).get("detail").stringValue()).contains("invalid patch");
+    }
+
+    @Test
+    void removingTheSelectedLabelDoesNotAvoidTheHook() throws IOException, InterruptedException {
+        hook("lblu", "gold-update", hookBody("deny-probe", "fail", ",\"labelSelector\":\"tier=gold\""));
+        HttpResponse<String> created = createTask("lblu", "{\"title\":\"fine\",\"labels\":{\"tier\":\"gold\"}}");
+        assertThat(created.statusCode()).isEqualTo(201);
+        String id = JSON.readTree(created.body()).get("id").stringValue();
+
+        HttpResponse<String> patched = send(
+                "PATCH",
+                "/api/v1/plans/lblu/task/" + id,
+                "application/merge-patch+json",
+                null,
+                "{\"title\":\"probe\",\"labels\":{\"tier\":null}}");
+
+        assertThat(patched.statusCode()).isEqualTo(403);
+        assertThat(hookNameOf(patched)).isEqualTo("lblu/gold-update");
     }
 
     @Test

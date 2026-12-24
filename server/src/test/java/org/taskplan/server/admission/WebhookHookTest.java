@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -32,6 +33,7 @@ class WebhookHookTest {
     private final AtomicReference<String> lastBody = new AtomicReference<>();
     private final AtomicInteger calls = new AtomicInteger();
     private volatile long delayMillis;
+    private volatile long bodyDelayMillis;
 
     record Reply(int status, String body) {}
 
@@ -53,6 +55,14 @@ class WebhookHookTest {
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(current.status(), bytes.length);
             try (OutputStream out = exchange.getResponseBody()) {
+                if (bodyDelayMillis > 0) {
+                    out.flush();
+                    try {
+                        Thread.sleep(bodyDelayMillis);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 out.write(bytes);
             }
         });
@@ -167,6 +177,28 @@ class WebhookHookTest {
         assertThatThrownBy(() -> new WebhookClient().call("h", config(url(), "300ms"), request("u1")))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(1400));
+    }
+
+    @Test
+    void slowReplyBodyTimesOut() {
+        bodyDelayMillis = 1500;
+        reply.set(new Reply(200, "{\"uid\":\"u1\",\"allowed\":true}"));
+
+        long start = System.nanoTime();
+        assertThatThrownBy(() -> new WebhookClient().call("h", config(url(), "300ms"), request("u1")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseInstanceOf(HttpTimeoutException.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(1400));
+    }
+
+    @Test
+    void oversizedReplyFails() {
+        String message = "x".repeat(WebhookClient.MAX_REPLY_BYTES);
+        reply.set(new Reply(200, "{\"uid\":\"u1\",\"allowed\":true,\"message\":\"" + message + "\"}"));
+
+        assertThatThrownBy(() -> new WebhookClient().call("h", config(url(), "5s"), request("u1")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("larger than");
     }
 
     @Test
