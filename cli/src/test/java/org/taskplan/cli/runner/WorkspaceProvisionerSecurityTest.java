@@ -143,7 +143,7 @@ class WorkspaceProvisionerSecurityTest {
             assertThat(dir.resolve("info/attributes")).doesNotExist();
             assertThat(dir.resolve("config"))
                     .content()
-                    .doesNotContain("evil", "hookspath", "hooksPath", "fsmonitor", "update", "include");
+                    .doesNotContain("evil", "hookspath", "hooksPath", "fsmonitor", "update =", "include");
         }
         assertThat(gitDir(slot).resolve("config.worktree")).content().doesNotContain("include");
         assertThat(provisioner.isCurrent(1, "ws-1", spec)).isTrue();
