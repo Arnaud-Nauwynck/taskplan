@@ -42,7 +42,7 @@ Decided (Dec 21, 2026): storage sits behind a small SPI with two backends. v1 sh
 | Table | Columns (main) | Notes |
 | --- | --- | --- |
 | `resource` | `type`, `plan` (ltree), `id`, `version` bigint, `created_time`, `updated_time`, `created_by`, `updated_by`, `labels` jsonb, `body` jsonb | PK (`type`, `plan`, `id`); the only table holding current state |
-| `event` | `revision` bigint PK, `type`, `plan`, `id`, `event_type`, `object` jsonb, `time` | Outbox and watch log; compacted after the retention window |
+| `event` | `revision` bigint PK, `type`, `plan`, `id`, `event_type`, `object` jsonb, `previous_labels` and `previous_fields` jsonb (state before a modification, for selector transitions), `time` | Outbox and watch log; compacted after the retention window |
 | `audit` | `revision`, actor, `impersonatedBy` (with `Taskplan-As`), verb, resource key, patch or diff, time | Append-only, monthly partitions, never compacted |
 | `type_def` | `type` (PK, name), `plan` (root), `builtin` bool, `id_strategy`, `scope`, `schema` jsonb, `indexed_fields` text[], `text_fields` text[], `printer_columns` jsonb, `references` jsonb, `version` bigint | Derived cache of the root-plan `type` resources (the source of truth is the `resource` table with `type` = `type`); reloaded on each change of a `type` resource (CRD analogue, see PRD.md Built-in type: type) |
 | `id_counter` | day, next | Day-based ids: `UPDATE ... SET next = next + 1 RETURNING` in the create transaction |
@@ -133,7 +133,7 @@ Error codes (implemented in `server/.../core/ErrorCode`; every problem document 
 **Watch implementation**
 
 - One event tailer per server instance: `LISTEN` on a channel notified after each commit, then reads `event` rows after its last revision (notification is only a wake-up, the table is the source of truth).
-- In-memory ring buffer of recent events per instance; each watch is a filter over it: type, plan ancestry, label selector, RBAC.
+- In-memory ring buffer of recent events per instance; each watch is a filter over it: type, plan ancestry, label and field selectors, RBAC.
 - Transport: NDJSON over chunked HTTP for CLI and operators; SSE for the browser (native `EventSource`, auto-reconnect with `Last-Event-ID` = revision).
 - Bookmark events every N seconds carry the current revision so idle watchers can resume without relisting.
 - Endpoints: `GET /plans/{plan}/{type}?watch=true` (list selectors and `inherit` apply) and `GET /watch?types=a,b` across every plan (`plan` is a valid type there). NDJSON by default, SSE with `Accept: text/event-stream`. The matching list is `GET /resources/{type}` (every plan; `labelSelector`, `fieldSelector`, `limit`, `continue`).
@@ -281,7 +281,7 @@ Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the lic
   - Binding `bootstrap-admin` (`roleRef: admin`) grants the bootstrap admin principal `user:admin`. The break-glass principals bypass the table anyway, so the binding is the visible record, not the only grant.
   - The user name `admin` is reserved for the bootstrap token: an OIDC token whose user name (username claim, else `sub`) is `admin` is refused with 401. Migration: a person whose identity-provider user name is `admin` must get another one, and a role binding meant for them must name it (bindings naming user `admin` now apply to the bootstrap token only). Scoped tokens issued from such a login before the upgrade stay valid until they expire (24 h at most); to end them at once, replace the token signing keys and restart (this voids every scoped token; `deploy/helm/README.md` says where the keys are). Also review the API keys and role bindings such a login may have created.
   - `runner` also holds `impersonate`, limited by its admission check to the agent of its taskrun and to comment create (see Security and permissions in PRD.md).
-  - The admission hook `task-field-limit` limits a `runner` patch to the status, outputs and workspace release, and an `agent` patch to the tasks it holds (not field-level RBAC, decided in PRD.md). `set-privileged-fields` is enforced by `privileged-fields` and `bind` by `binding-owner`.
+  - The admission hook `task-field-limit` limits a `runner` patch to the status, outputs, workspace release and a new `review=required` label, and an `agent` patch to the tasks it holds (not field-level RBAC, decided in PRD.md). `set-privileged-fields` is enforced by `privileged-fields` and `bind` by `binding-owner`.
 - Runner tokens can only write taskruns, leases and workspaces of their own pool.
 - `contextCommands`, `preprompt` and `shellCommand`: only principals with a dedicated permission may set them. Runners execute context commands inside the slot sandbox (container executor or OS user per slot), never on the host as root; `shellCommand` runs on the runner host as the runner's user.
 - Secrets never stored in task bodies; executors receive them from the runner host (env or secret store reference).

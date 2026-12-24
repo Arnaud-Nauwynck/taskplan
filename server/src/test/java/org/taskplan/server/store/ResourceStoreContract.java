@@ -222,6 +222,28 @@ public abstract class ResourceStoreContract {
     }
 
     @Test
+    void aModifiedEventCarriesTheStateBeforeTheChange() {
+        ResourceStore store = newStore(new TestClock());
+        Resource before = store.create(res(
+                "task",
+                "proj",
+                "a",
+                "{\"status\":\"started\",\"same\":1,\"gone\":{\"x\":[1,2]}}",
+                Map.of("k", "v"),
+                T0.plusSeconds(60)));
+        store.update(res("task", "proj", "a", "{\"status\":\"unstarted\",\"same\":1,\"new\":true}"), before.version());
+        List<ResourceStore.Subscription> subs = new ArrayList<>();
+        List<Event> events = collect(store, 0, subs);
+
+        assertThat(events.getFirst().previousFields()).isNull();
+        Event modified = events.getLast();
+        assertThat(modified.previous()).isEqualTo(before);
+        assertThat(modified.previousFields().propertyNames())
+                .containsExactlyInAnyOrder("version", "expireTime", "status", "gone", "new");
+        subs.forEach(ResourceStore.Subscription::close);
+    }
+
+    @Test
     void watchResumesAfterARevisionAndThenDeliversLiveEvents() {
         ResourceStore store = newStore(new TestClock());
         store.create(res("task", "proj", "a", "{}"));

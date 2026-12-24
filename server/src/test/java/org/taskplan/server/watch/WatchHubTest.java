@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.taskplan.server.core.ApiExceptions.GoneException;
 import org.taskplan.server.core.Event;
 import org.taskplan.server.core.Resource;
+import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.Selectors;
 import org.taskplan.server.store.memory.InMemoryResourceStore;
@@ -267,6 +268,68 @@ class WatchHubTest {
 
         assertThat(sub.next(Duration.ofMillis(50))).isEqualTo(new WatchItem.Bookmark(aBack.version()));
         sub.close();
+    }
+
+    private static Resource item(String id, String status, Map<String, String> labels) {
+        ObjectNode body = JSON.createObjectNode().put("status", status);
+        return new Resource("item", "proj", id, 0, T0, T0, "agent", "agent", labels, null, body);
+    }
+
+    private static WatchFilter filter(String labels, String fields) {
+        return new WatchFilter(
+                "item",
+                java.util.Set.of(),
+                false,
+                Selectors.LabelSelector.parse(labels),
+                Selectors.FieldSelector.parse(fields),
+                null);
+    }
+
+    @Test
+    void fieldSelectorTransitionsAreDeliveredAsAddedModifiedAndSyntheticDeleted() throws Exception {
+        WatchSubscription sub = hub(WatchHub.DEFAULT_RING_CAPACITY).subscribe(0, filter(null, "status=started"), 100);
+
+        store.create(item("a", "unstarted", Map.of())); // 1: nothing
+        store.update(item("a", "started", Map.of()), null); // 2: enters
+        store.update(item("a", "started", Map.of("n", "1")), null); // 3: stays
+        store.update(item("a", "unstarted", Map.of()), null); // 4: leaves
+        store.update(item("a", "closed", Map.of()), null); // 5: nothing
+
+        assertThat(next(sub)).isEqualTo("ADDED 2");
+        assertThat(next(sub)).isEqualTo("MODIFIED 3");
+        assertThat(next(sub)).isEqualTo("DELETED 4");
+        assertThat(sub.next(Duration.ofMillis(50))).isEqualTo(new WatchItem.Bookmark(5));
+        sub.close();
+    }
+
+    @Test
+    void labelAndFieldSelectorsTransitionTogether() throws Exception {
+        WatchSubscription sub = hub(WatchHub.DEFAULT_RING_CAPACITY).subscribe(0, filter("k=v", "status=started"), 100);
+
+        store.create(item("a", "started", Map.of())); // 1: nothing
+        store.update(item("a", "unstarted", Map.of("k", "v")), null); // 2: each selector flips, never both at once
+        store.update(item("a", "started", Map.of("k", "v")), null); // 3: enters by its field
+        store.update(item("a", "unstarted", Map.of()), null); // 4: leaves by both
+        store.update(item("a", "started", Map.of("k", "v")), null); // 5: enters by both
+
+        assertThat(next(sub)).isEqualTo("ADDED 3");
+        assertThat(next(sub)).isEqualTo("DELETED 4");
+        assertThat(next(sub)).isEqualTo("ADDED 5");
+        sub.close();
+    }
+
+    @Test
+    void anEventWithoutItsPreviousFieldsIsJudgedOnTheNewState() {
+        Resource now = item("a", "started", Map.of()).withVersion(2);
+        Event recordedBefore = new Event(Event.EventType.MODIFIED, ResourceKey.of(now), 2, now, Map.of(), null);
+
+        assertThat(filter(null, "status=started").deliver(recordedBefore)).isEqualTo(recordedBefore);
+        assertThat(filter(null, "status=unstarted").deliver(recordedBefore)).isNull();
+    }
+
+    private static String next(WatchSubscription sub) throws Exception {
+        Event event = change(sub.next(Duration.ofSeconds(1))).event();
+        return event.type() + " " + event.version();
     }
 
     @Test

@@ -247,6 +247,21 @@ class WatchApiTest extends HttpApiTest {
     }
 
     @Test
+    void fieldSelectorTransitionReachesTheStreamAsDeletedThenAdded() throws Exception {
+        create(plan, "w-item", plan + "-f", ",\"status\":\"open\"");
+        String since = "&sinceVersion=" + store.currentRevision();
+        try (Stream stream = open(items(plan) + "?watch=true&fieldSelector=status%3Dopen" + since, null)) {
+            send("PATCH", items(plan) + "/" + plan + "-f", PATCH_TYPE, null, "{\"status\":\"done\"}");
+            JsonNode left = stream.change();
+            assertThat(left.get("event").stringValue()).isEqualTo("DELETED");
+            assertThat(left.get("object").get("status").stringValue()).isEqualTo("done");
+            assertThat(left.has("previousFields")).isFalse();
+            send("PATCH", items(plan) + "/" + plan + "-f", PATCH_TYPE, null, "{\"status\":\"open\"}");
+            assertThat(stream.change().get("event").stringValue()).isEqualTo("ADDED");
+        }
+    }
+
+    @Test
     void sendInitialEventsListsTheCurrentStateThenLiveEvents() throws Exception {
         create(plan, "w-item", plan + "-a", ",\"status\":\"open\"");
         create(plan, "w-item", plan + "-b", ",\"status\":\"done\"");

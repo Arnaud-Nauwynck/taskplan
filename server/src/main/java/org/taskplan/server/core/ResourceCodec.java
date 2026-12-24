@@ -143,6 +143,11 @@ public final class ResourceCodec {
         } catch (JacksonException e) {
             throw new ResourceValidationException("stored resource is not valid JSON: " + e.getOriginalMessage());
         }
+        return fromNode(node);
+    }
+
+    /** Same as {@link #fromJson(byte[])} for an already parsed document. */
+    static Resource fromNode(JsonNode node) {
         if (node == null || !node.isObject()) {
             throw new ResourceValidationException("stored resource must be a JSON object");
         }

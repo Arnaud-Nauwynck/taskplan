@@ -122,7 +122,7 @@ public final class StoreSupport {
                     checkVersion(before, update.expectedVersion(), key);
                     Resource stored = update.resource().withVersion(next);
                     changes.put(key, stored);
-                    events.add(new Event(EventType.MODIFIED, key, next, stored, before.labels()));
+                    events.add(Event.modified(before, stored));
                     audit.add(auditOf(context, true, AuditRecord.REPLACE, next, now, stored, change(before, stored)));
                     results.add(stored);
                 }

@@ -470,9 +470,10 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
             event.previousLabels().forEach(labels::put);
             previous = labels.toString();
         }
-        jdbc.sql("INSERT INTO event (revision, type, plan, id, event_type, object, previous_labels, time)"
+        jdbc.sql("INSERT INTO event (revision, type, plan, id, event_type, object, previous_labels,"
+                        + " previous_fields, time)"
                         + " VALUES (:revision, :type, :plan, :id, :eventType, CAST(:object AS jsonb),"
-                        + " CAST(:previousLabels AS jsonb), :time)")
+                        + " CAST(:previousLabels AS jsonb), CAST(:previousFields AS jsonb), :time)")
                 .param("revision", event.version())
                 .param("type", event.key().type())
                 .param("plan", event.key().plan())
@@ -480,6 +481,12 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
                 .param("eventType", event.type().name())
                 .param("object", ResourceCodec.toJson(event.object()))
                 .param("previousLabels", previous, Types.VARCHAR)
+                .param(
+                        "previousFields",
+                        event.previousFields() == null
+                                ? null
+                                : event.previousFields().toString(),
+                        Types.VARCHAR)
                 .param("time", utc(now))
                 .update();
     }

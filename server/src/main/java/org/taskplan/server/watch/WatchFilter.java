@@ -1,5 +1,6 @@
 package org.taskplan.server.watch;
 
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import org.taskplan.server.core.Event;
@@ -18,7 +19,7 @@ import org.taskplan.server.core.Selectors;
  * @param plans the plans in scope; empty means every plan
  * @param includeSubPlans true to match sub-plans of the plans too
  * @param labels label requirements on the changed object (its last state for a delete)
- * @param fields field requirements on the changed object
+ * @param fields field requirements on the changed object (its last state for a delete)
  * @param access extra predicate, the RBAC hook; {@code e -> true} when no authorization applies
  */
 public record WatchFilter(
@@ -58,7 +59,8 @@ public record WatchFilter(
 
     /**
      * The event this watch delivers for {@code event}, or {@code null} when it sees nothing of it. The result differs from
-     * {@code event} only for a label selector transition (PRD.md, Watch semantics):
+     * {@code event} only for a transition of the label and field selectors, taken together
+     * (PRD.md, Watch semantics):
      *
      * <ul>
      *   <li>a MODIFIED that stops matching becomes a DELETED with the same object (its new state) and version;
@@ -67,7 +69,7 @@ public record WatchFilter(
      *   <li>any other event is delivered as is when its object matches now.
      * </ul>
      *
-     * A MODIFIED without its previous labels is judged on the new state alone, as before transitions were tracked.
+     * An event recorded before its previous labels or fields were tracked is judged on the new state alone for that part.
      */
     public Event deliver(Event event) {
         if (!types.contains(event.key().type())) {
@@ -77,24 +79,31 @@ public record WatchFilter(
                 && plans.stream().noneMatch(p -> inScope(p, event.key().plan()))) {
             return null;
         }
-        if (!fields.matches(event.object())) {
-            return null;
-        }
         Event out = event;
-        boolean matchesNow = labels.matches(event.object().labels());
-        if (event.type() == Event.EventType.MODIFIED && event.previousLabels() != null) {
-            boolean matchedBefore = labels.matches(event.previousLabels());
-            if (matchedBefore && !matchesNow) {
-                out = new Event(Event.EventType.DELETED, event.key(), event.version(), event.object());
-            } else if (!matchedBefore && matchesNow) {
-                out = new Event(Event.EventType.ADDED, event.key(), event.version(), event.object());
-            } else if (!matchedBefore) {
-                return null;
-            }
+        boolean matchesNow = labels.matches(event.object().labels()) && fields.matches(event.object());
+        boolean matchedBefore = event.type() == Event.EventType.MODIFIED ? matchedBefore(event) : matchesNow;
+        if (matchedBefore && !matchesNow) {
+            out = new Event(Event.EventType.DELETED, event.key(), event.version(), event.object());
+        } else if (!matchedBefore && matchesNow) {
+            out = new Event(Event.EventType.ADDED, event.key(), event.version(), event.object());
         } else if (!matchesNow) {
             return null;
         }
         return access.test(out) ? out : null;
+    }
+
+    /** Whether the object matched both selectors before a MODIFIED; a part whose previous state is unknown is judged now. */
+    private boolean matchedBefore(Event event) {
+        Map<String, String> labelsBefore =
+                event.previousLabels() == null ? event.object().labels() : event.previousLabels();
+        if (!labels.matches(labelsBefore)) {
+            return false;
+        }
+        // the previous object is only rebuilt when the write changed a selected field
+        boolean selectedFieldChanged = event.previousFields() != null
+                && fields.requirements().stream()
+                        .anyMatch(r -> event.previousFields().has(r.path().split("\\.", 2)[0]));
+        return fields.matches(selectedFieldChanged ? event.previous() : event.object());
     }
 
     private boolean inScope(String plan, String candidate) {

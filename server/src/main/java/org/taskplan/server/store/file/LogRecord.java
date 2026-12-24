@@ -44,6 +44,9 @@ sealed interface LogRecord {
                         ObjectNode labels = item.putObject("previousLabels");
                         event.previousLabels().forEach(labels::put);
                     }
+                    if (event.previousFields() != null) {
+                        item.set("previousFields", event.previousFields());
+                    }
                 }
             }
             case Counter counter -> {
@@ -78,7 +81,9 @@ sealed interface LogRecord {
                             previousLabels.put(label.getKey(), label.getValue().stringValue());
                         }
                     }
-                    events.add(new Event(type, ResourceKey.of(object), rev, object, previousLabels));
+                    // absent in logs written before it existed
+                    ObjectNode previousFields = (ObjectNode) item.get("previousFields");
+                    events.add(new Event(type, ResourceKey.of(object), rev, object, previousLabels, previousFields));
                 }
                 yield new Batch(events);
             }

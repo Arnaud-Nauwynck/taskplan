@@ -42,8 +42,8 @@ import org.taskplan.client.model.Resource;
  * watch event, say) is applied once. Everything runs on one virtual thread, so handlers are called one at a time and in
  * order. Handlers and indexers are registered before {@link #start}. A 401 or 403 stops the informer: retrying cannot help.
  *
- * <p>Known limit (PRD.md, watch semantics): the label selector is evaluated on the new state of each change, so an object
- * that leaves the selector is reported as deleted only on the next relist.
+ * <p>An object that leaves the label or field selector is reported as deleted, with its new state (PRD.md, Watch
+ * semantics).
  *
  * @param <T> the cached object, built from each resource by the converter
  */

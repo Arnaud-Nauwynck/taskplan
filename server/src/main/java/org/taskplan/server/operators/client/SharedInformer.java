@@ -38,8 +38,8 @@ import org.taskplan.server.watch.WatchItem;
  * in a watch event, say) is applied once. Handlers run on the informer's thread, outside its lock. Indexers and handlers
  * are registered before {@link #start}.
  *
- * <p>Known limit: the label selector is evaluated on the new state of each change, so an object that leaves the selector is
- * not reported as deleted on the watch (only on the next relist). See the watch engine notes in PRD.md.
+ * <p>An object that leaves the label or field selector is reported as deleted, with its new state (PRD.md, Watch
+ * semantics).
  *
  * @param <T> the cached object: a {@link Resource}, a {@code JsonNode} or a type the converter builds
  */

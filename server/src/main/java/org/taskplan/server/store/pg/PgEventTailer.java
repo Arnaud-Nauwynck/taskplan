@@ -25,6 +25,7 @@ import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The watch side of the PostgreSQL backend: reads the {@code event} table in revision order and hands each event to the
@@ -187,7 +188,7 @@ final class PgEventTailer implements AutoCloseable {
                 throw new GoneException("revision " + resumeFrom + " is compacted; oldest retained is " + compacted);
             }
             List<Event> events = jdbc.sql(
-                            "SELECT revision, type, plan, id, event_type, object, previous_labels"
+                            "SELECT revision, type, plan, id, event_type, object, previous_labels, previous_fields"
                                     + " FROM event WHERE revision > :after AND revision <= :upTo ORDER BY revision LIMIT :limit")
                     .param("after", after)
                     .param("upTo", upTo)
@@ -206,12 +207,14 @@ final class PgEventTailer implements AutoCloseable {
 
     private static Event toEvent(ResultSet rs, int rowNum) throws SQLException {
         String previous = rs.getString("previous_labels");
+        String previousFields = rs.getString("previous_fields");
         return new Event(
                 EventType.valueOf(rs.getString("event_type")),
                 new ResourceKey(rs.getString("type"), rs.getString("plan"), rs.getString("id")),
                 rs.getLong("revision"),
                 ResourceCodec.fromJson(rs.getString("object").getBytes(StandardCharsets.UTF_8)),
-                previous == null ? null : ResourceCodec.parseLabels(json(previous)));
+                previous == null ? null : ResourceCodec.parseLabels(json(previous)),
+                previousFields == null ? null : (ObjectNode) json(previousFields));
     }
 
     private static JsonNode json(String text) {

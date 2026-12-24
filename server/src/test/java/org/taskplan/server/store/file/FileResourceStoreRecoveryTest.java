@@ -19,6 +19,7 @@ import java.util.concurrent.Future;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.taskplan.server.core.Event;
 import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.Mutation;
 import org.taskplan.server.core.Resource;
@@ -58,6 +59,21 @@ class FileResourceStoreRecoveryTest {
             assertThat(reopened.list(ListQuery.all("task")).items()).isEqualTo(expected);
             assertThat(reopened.nextDayId(LocalDate.parse("2026-12-19"))).isEqualTo("2026-12-19:2");
             assertThatThrownBy(() -> reopened.watch(0, e -> {})).hasMessageContaining("compacted");
+        }
+    }
+
+    @Test
+    void replayedModificationsKeepTheStateBeforeTheChange() {
+        Resource before;
+        try (FileResourceStore store = new FileResourceStore(dir, CLOCK)) {
+            before = store.create(task("t", "{\"status\":\"started\"}"));
+            store.update(task("t", "{\"status\":\"unstarted\"}"), before.version());
+        }
+        try (FileResourceStore reopened = new FileResourceStore(dir, CLOCK)) {
+            List<Event> events = new ArrayList<>();
+            reopened.watch(before.version(), events::add);
+            assertThat(events).hasSize(1);
+            assertThat(events.getFirst().previous()).isEqualTo(before);
         }
     }
 
