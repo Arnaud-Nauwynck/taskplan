@@ -27,7 +27,7 @@
               "items": {
                 "enum": [
                   "*", "get", "list", "watch", "create", "update", "patch", "delete",
-                  "set-privileged-fields", "bind", "manage-security"
+                  "set-privileged-fields", "bind", "manage-security", "lead-operator"
                 ]
               }
             }

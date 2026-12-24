@@ -326,6 +326,19 @@ public abstract class ResourceStoreContract {
     }
 
     @Test
+    void theSubtreeOfTheRootPlanIsEveryPlan() {
+        ResourceStore store = newStore(new TestClock());
+        store.create(res("task", "root", "a", "{}", null, null));
+        store.create(res("task", "proj", "b", "{}", null, null));
+        store.create(res("task", "other.sub", "c", "{}", null, null));
+
+        assertThat(ids(store.list(new ListQuery("task", Set.of("root"), true, null, null, 0, null))))
+                .containsExactlyInAnyOrder("a", "b", "c");
+        assertThat(ids(store.list(new ListQuery("task", Set.of("root"), false, null, null, 0, null))))
+                .containsExactly("a");
+    }
+
+    @Test
     void withIdFindsTheResourceInEveryPlanAndIgnoresOtherTypesAndExpired() {
         TestClock clock = new TestClock();
         ResourceStore store = newStore(clock);
@@ -375,11 +388,71 @@ public abstract class ResourceStoreContract {
 
         List<String> byPriorityDesc = ids(store.list(new ListQuery(
                 "task", null, false, null, null, List.of(new Selectors.SortKey("priority", true)), 0, null)));
-        assertThat(byPriorityDesc).containsExactly("b", "c", "a", "d");
+        assertThat(byPriorityDesc).containsExactly("d", "b", "c", "a");
 
         List<String> byId = ids(store.list(
                 new ListQuery("task", null, false, null, null, List.of(new Selectors.SortKey("id", true)), 0, null)));
         assertThat(byId).containsExactly("d", "c", "b", "a");
+    }
+
+    @Test
+    void missingSortValuesComeLastAscendingAndFirstDescendingAcrossPages() {
+        ResourceStore store = newStore(new TestClock());
+        store.create(res("task", "proj", "a", "{}"));
+        store.create(res("task", "proj", "b", "{\"priority\":1}"));
+        store.create(res("task", "proj", "c", "{\"priority\":null}"));
+        store.create(res("task", "proj", "d", "{\"priority\":0}"));
+        store.create(res("task", "proj", "e", "{}"));
+
+        // short pages put continue tokens after items with and without a value
+        for (int limit : new int[] {0, 1, 2}) {
+            assertThat(sortedIds(store, new Selectors.SortKey("priority", false), limit))
+                    .containsExactly("d", "b", "a", "c", "e");
+            // equal values, the missing ones included, stay in key order in both directions
+            assertThat(sortedIds(store, new Selectors.SortKey("priority", true), limit))
+                    .containsExactly("a", "c", "e", "b", "d");
+        }
+    }
+
+    @Test
+    void resourcesWithoutExpireTimeSortLastAscendingAndFirstDescending() {
+        ResourceStore store = newStore(new TestClock());
+        store.create(res("task", "proj", "a", "{}"));
+        store.create(res("task", "proj", "b", "{}", null, T0.plusSeconds(7200)));
+        store.create(res("task", "proj", "c", "{}", null, T0.plusSeconds(3600)));
+
+        for (int limit : new int[] {0, 1}) {
+            assertThat(sortedIds(store, new Selectors.SortKey("expireTime", false), limit))
+                    .containsExactly("c", "b", "a");
+            assertThat(sortedIds(store, new Selectors.SortKey("expireTime", true), limit))
+                    .containsExactly("a", "b", "c");
+        }
+    }
+
+    @Test
+    void expireTimesBeyondNanosecondRangeSortByInstantAcrossPages() {
+        ResourceStore store = newStore(new TestClock());
+        store.create(res("task", "proj", "a", "{}", null, Instant.parse("9999-01-01T00:00:00Z")));
+        store.create(res("task", "proj", "b", "{}", null, T0.plusSeconds(3600)));
+        store.create(res("task", "proj", "c", "{}", null, Instant.parse("2263-01-01T00:00:00.000001Z")));
+
+        for (int limit : new int[] {0, 1}) {
+            assertThat(sortedIds(store, new Selectors.SortKey("expireTime", false), limit))
+                    .containsExactly("b", "c", "a");
+            assertThat(sortedIds(store, new Selectors.SortKey("expireTime", true), limit))
+                    .containsExactly("a", "c", "b");
+        }
+    }
+
+    private static List<String> sortedIds(ResourceStore store, Selectors.SortKey key, int limit) {
+        List<String> seen = new ArrayList<>();
+        String token = null;
+        do {
+            var page = store.list(new ListQuery("task", null, false, null, null, List.of(key), limit, token));
+            seen.addAll(ids(page));
+            token = page.continueToken();
+        } while (token != null);
+        return seen;
     }
 
     @Test

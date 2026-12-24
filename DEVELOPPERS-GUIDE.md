@@ -184,7 +184,10 @@ Settings live in `server/src/main/resources/application.yaml` under `taskplan.*`
 | --- | --- | --- |
 | `taskplan.data-dir` | `.taskplan-data` | File backend directory: log, snapshots, secrets, idempotency records |
 | `taskplan.store.backend` | `file` | `file` or `postgresql` (`TASKPLAN_STORE_POSTGRES_URL`, `..._USERNAME`, `..._PASSWORD`) |
-| `taskplan.store.postgres.event-retention` | `24h` | Events older than this are compacted; watches from before get 410 |
+| `taskplan.store.file.snapshot-every-writes` / `.snapshot-on-close` | `10000` / `true` | File backend snapshots (0 writes: no periodic ones) |
+| `taskplan.store.file.event-retention` / `.retain-revisions` | `24h` / `10000000` | Log segments covered by a snapshot and past either limit are deleted; watches from before get 410 |
+| `taskplan.store.file.segment-bytes` | `67108864` | Log segment size; retention deletes whole segments |
+| `taskplan.store.postgres.event-retention` / `.retain-revisions` | `24h` / `10000000` | Events past either limit are compacted; watches from before get 410 |
 | `taskplan.ids.timezone` | `UTC` | Time zone of the day part of ids |
 | `taskplan.admission.cel.cost-limit` | `10000` | CEL evaluation steps per expression hook |
 | `taskplan.watch.heartbeat` / `.timeout` | `15s` / `1h` | Keep-alive interval and maximum life of a watch stream |

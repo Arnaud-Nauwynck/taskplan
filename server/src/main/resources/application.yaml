@@ -42,6 +42,15 @@ taskplan:
   store:
     # file: one instance, state in data-dir. postgresql: several instances share one database (migrated on start).
     backend: file
+    file:
+      # A snapshot every this many log records (0: none) and on shutdown; a log segment rotates at segment-bytes.
+      snapshot-every-writes: 10000
+      snapshot-on-close: true
+      segment-bytes: 67108864
+      # Log segments covered by a snapshot are deleted once older than event-retention or more than retain-revisions
+      # behind, whichever comes first; a watch from before them gets 410 Gone. Audit records are kept.
+      event-retention: 24h
+      retain-revisions: 10000000
     postgres:
       # JDBC URL, user and password; set with TASKPLAN_STORE_POSTGRES_URL and so on, not in this file.
       url: ${TASKPLAN_STORE_POSTGRES_URL:}
@@ -49,6 +58,8 @@ taskplan:
       password: ${TASKPLAN_STORE_POSTGRES_PASSWORD:}
       # Events older than this are compacted; a watch from before them gets 410 Gone. Audit records are kept.
       event-retention: 24h
+      # Events this many revisions behind are compacted too, even when newer (0: no limit).
+      retain-revisions: 10000000
       # How often each instance compacts.
       compaction-interval: 1m
   ids:

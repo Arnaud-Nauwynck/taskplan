@@ -11,6 +11,7 @@ import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
 import org.taskplan.server.core.ListQuery;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.Selectors;
@@ -175,7 +176,8 @@ final class ResourceIndex {
         String type = query.type();
         Choice best = Choice.of(List.of(byType.getOrDefault(type, Set.of())));
 
-        if (!query.plans().isEmpty()) {
+        boolean everyPlan = query.includeSubPlans() && query.plans().stream().anyMatch(PlanPath::coversEveryPlan);
+        if (!query.plans().isEmpty() && !everyPlan) {
             NavigableMap<String, Set<ResourceKey>> plans = byPlan.getOrDefault(type, new TreeMap<>());
             List<Set<ResourceKey>> sets = new ArrayList<>();
             for (String plan : query.plans()) {

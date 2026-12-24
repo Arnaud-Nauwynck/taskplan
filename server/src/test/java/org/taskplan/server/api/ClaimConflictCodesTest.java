@@ -42,7 +42,7 @@ class ClaimConflictCodesTest extends HttpApiTest {
     }
 
     @Test
-    void secondClaimOfAnotherLeaseAlreadyExists()throws IOException, InterruptedException {
+    void secondClaimOfAnotherLeaseAlreadyExists() throws IOException, InterruptedException {
         ensurePlan(PLAN);
         assertThat(claim("operator.claim-codes", "operator").statusCode()).isEqualTo(201);
 

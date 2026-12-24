@@ -193,6 +193,22 @@ class PgTwoInstancesTest {
     }
 
     @Test
+    void retentionByRevisionsKeepsTheNewestOnes() {
+        a.create(task("first"));
+        a.create(task("second"));
+        a.create(task("third"));
+
+        a.compactBeyond(0); // no limit
+        a.watch(0, event -> {}).close();
+        a.compactBeyond(2);
+
+        assertThatThrownBy(() -> a.watch(0, event -> {})).isInstanceOf(GoneException.class);
+        List<Event> seen = new ArrayList<>();
+        a.watch(1, seen::add).close();
+        assertThat(seen).extracting(event -> event.key().id()).containsExactly("second", "third");
+    }
+
+    @Test
     void auditRecordsGoToMonthlyPartitions() {
         a.create(task("december"));
         try (PgResourceStore january =

@@ -252,7 +252,11 @@ class AdmissionHookEndpointTest extends HttpApiTest {
     void expressionHookEnforcesItsRule() throws IOException, InterruptedException {
         // The PRD example: a completed task must say why it closed.
         ensurePlan("cel");
-        hook("cel", "close-reason", expressionBody("object.status != 'completed' || has(object.closeReason)", "fail"));
+        // not "close-reason": the built-in hook of that id is in the root plan, and ids are unique down the tree
+        hook(
+                "cel",
+                "cel-close-reason",
+                expressionBody("object.status != 'completed' || has(object.closeReason)", "fail"));
 
         HttpResponse<String> unexplained = createTask("cel", "{\"title\":\"a\",\"status\":\"completed\"}");
         HttpResponse<String> explained = createTask(
@@ -262,7 +266,7 @@ class AdmissionHookEndpointTest extends HttpApiTest {
         HttpResponse<String> open = createTask("cel", "{\"title\":\"c\",\"status\":\"unstarted\"}");
 
         assertThat(unexplained.statusCode()).isEqualTo(422);
-        assertThat(hookNameOf(unexplained)).isEqualTo("cel/close-reason");
+        assertThat(hookNameOf(unexplained)).isEqualTo("cel/cel-close-reason");
         assertThat(explained.statusCode()).isEqualTo(201);
         assertThat(open.statusCode()).isEqualTo(201);
     }

@@ -91,8 +91,8 @@ import org.taskplan.server.store.StoreSupport;
  *
  * <p>Retention: after a snapshot is written, log segments are deleted only when (a) they are older than the second-newest
  * snapshot's segment, so the older snapshot can still be replayed if the newest one is corrupt, and (b) they fall outside
- * every configured retention window (revision count and/or age). Before deleting, a {@code compact} record is made
- * durable so that a restart never serves a watch that would silently skip the dropped history; watches from before it
+ * a configured retention window (revision count or age, whichever is reached first). Before deleting, a {@code compact}
+ * record is made durable so that a restart never serves a watch that would silently skip the dropped history; watches from before it
  * get {@link GoneException}.
  *
  * <p>Recovery: the newest valid snapshot is loaded (a corrupt one is skipped with a warning, falling back to the previous
@@ -111,6 +111,15 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
     /** Default size at which the log rotates to a new segment. */
     public static final long DEFAULT_SEGMENT_BYTES = 64L << 20;
 
+    /** Default number of log records between two background snapshots. */
+    public static final long DEFAULT_SNAPSHOT_EVERY_WRITES = 10_000;
+
+    /** Default number of revisions of watch history kept (PRD.md, Retention). */
+    public static final long DEFAULT_RETAIN_REVISIONS = 10_000_000;
+
+    /** Default age of watch history kept (PRD.md, Retention). */
+    public static final Duration DEFAULT_RETAIN_TIME = Duration.ofHours(24);
+
     static final String LOCK_FILE = "LOCK";
     static final String LOG_DIR = "log";
     /** Snapshots kept on disk; the older one is the fallback and the coverage bound for log deletion. */
@@ -124,7 +133,7 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
      * @param snapshotOnClose take a snapshot when the store closes, if anything was written since the last one
      * @param retainRevisions keep log segments holding the last N revisions for watches; 0 disables this criterion
      * @param retainTime keep log segments modified within this duration; null disables this criterion. When both
-     *     criteria are enabled, a segment is deleted only when it is outside both
+     *     criteria are enabled, a segment is deleted as soon as it is outside one of them
      * @param archiveHook called with the path of each segment just before it is deleted (the hook point for archiving
      *     closed tasks); null for none
      */
@@ -153,9 +162,18 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
             return new Options(segmentBytes, 0, false, 0, null, null);
         }
 
-        /** Snapshots every 10000 records and on close; keeps the last 100000 revisions of watch history. */
+        /**
+         * The production tuning: snapshots every 10000 records and on close; keeps 24 h of watch history, at most 10
+         * million revisions.
+         */
         public static Options defaults() {
-            return new Options(DEFAULT_SEGMENT_BYTES, 10_000, true, 100_000, null, null);
+            return new Options(
+                    DEFAULT_SEGMENT_BYTES,
+                    DEFAULT_SNAPSHOT_EVERY_WRITES,
+                    true,
+                    DEFAULT_RETAIN_REVISIONS,
+                    DEFAULT_RETAIN_TIME,
+                    null);
         }
     }
 
@@ -195,6 +213,7 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
     private boolean closed; // guarded by lock
     private long baseRevision; // set during recovery only: state at or below it came from the snapshot
     private long replayedRecords; // set during recovery only
+    private long replayedUpTo; // set during recovery only: the newest event revision replayed so far
 
     /**
      * Opens the store in {@code dataDir} with log only (no snapshots), creating it when absent, and replays the log.
@@ -773,7 +792,7 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
             dayCounters.putAll(base.dayCounters());
             baseRevision = base.revision();
         }
-        eventLog.recover(this::replay, () -> revision, base == null ? 1 : base.segment());
+        eventLog.recover(this::replay, () -> replayedUpTo, base == null ? 1 : base.segment());
         appendsSinceSnapshot = replayedRecords;
     }
 
@@ -791,6 +810,7 @@ public final class FileResourceStore implements ResourceStore, AutoCloseable {
                     }
                     history.add(event);
                     revision = Math.max(revision, event.version());
+                    replayedUpTo = Math.max(replayedUpTo, event.version());
                 }
             }
             case LogRecord.Counter counter -> dayCounters.merge(counter.day(), counter.n(), Math::max);

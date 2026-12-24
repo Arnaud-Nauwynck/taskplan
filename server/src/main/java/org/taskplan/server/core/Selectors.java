@@ -1,6 +1,7 @@
 package org.taskplan.server.core;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -435,12 +436,15 @@ public final class Selectors {
     public static JsonNode sortValue(Resource resource, String path) {
         if (SYSTEM.get(path) == Kind.TIME) {
             Instant time = timeOf(resource, path);
-            return time == null ? null : numberNode(nanos(time));
+            return time == null ? null : NODES.numberNode(nanos(time));
         }
         return fieldValue(resource, path);
     }
 
-    /** Total order over sort values: null first, then booleans, numbers, strings, and anything else by text. */
+    /**
+     * Total order over sort values: booleans, numbers, strings, anything else by text, then null. A missing value so sorts
+     * last ascending and, the order being reversed, first descending.
+     */
     public static int compareValues(JsonNode a, JsonNode b) {
         int rank = Integer.compare(rank(a), rank(b));
         if (rank != 0) {
@@ -471,22 +475,36 @@ public final class Selectors {
         };
     }
 
-    /** Nanoseconds since the epoch: exact for every instant a resource can carry, and ordered like the instant. */
-    static long nanos(Instant instant) {
-        return Math.addExact(Math.multiplyExact(instant.getEpochSecond(), 1_000_000_000L), instant.getNano());
+    private static final BigInteger NANOS_PER_SECOND = BigInteger.valueOf(1_000_000_000L);
+
+    /**
+     * Nanoseconds since the epoch: exact for every instant, and ordered like the instant. A long only holds them up to the
+     * year 2262, and a stored time may be later.
+     */
+    static BigInteger nanos(Instant instant) {
+        return BigInteger.valueOf(instant.getEpochSecond())
+                .multiply(NANOS_PER_SECOND)
+                .add(BigInteger.valueOf(instant.getNano()));
+    }
+
+    /** The instant of a time {@link #sortValue}, as a continue token carries it. */
+    public static Instant instantOfSortValue(JsonNode value) {
+        BigInteger[] parts = value.bigIntegerValue().divideAndRemainder(NANOS_PER_SECOND);
+        // the remainder is negative before the epoch; ofEpochSecond normalizes it
+        return Instant.ofEpochSecond(parts[0].longValueExact(), parts[1].longValue());
     }
 
     private static int rank(JsonNode node) {
         if (node == null || node.isNull()) {
-            return 0;
+            return 4;
         }
         if (node.isBoolean()) {
-            return 1;
+            return 0;
         }
         if (node.isNumber()) {
-            return 2;
+            return 1;
         }
-        return node.isString() ? 3 : 4;
+        return node.isString() ? 2 : 3;
     }
 
     private static boolean textEquals(JsonNode node, String value) {

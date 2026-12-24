@@ -99,6 +99,25 @@ class ExecutionTypesApiTest extends HttpApiTest {
     }
 
     @Test
+    void workspacePoolDurationsTheServerCannotReadAreRejected() throws IOException, InterruptedException {
+        String pool = poolBody("pull").replace("monorepo-pool", "duration-pool");
+        for (String bad : new String[] {"P1Y", "P1M", "P1W"}) {
+            for (String body : new String[] {
+                pool.replace("\"PT30M\"", "\"" + bad + "\""),
+                pool.replace("\"maxReuses\"", "\"shutdownGracePeriod\":\"" + bad + "\",\"maxReuses\"")
+            }) {
+                HttpResponse<String> response = send("POST", POOLS, JSON_TYPE, null, body);
+                assertThat(response.statusCode()).as(body).isEqualTo(422);
+                assertThat(problemCode(response)).isEqualTo("schema_violation");
+            }
+        }
+        // runTimeout is read by the runner, which counts calendar units
+        assertThat(send("POST", POOLS, JSON_TYPE, null, pool.replace("\"PT1H\"", "\"P1W\""))
+                        .statusCode())
+                .isEqualTo(201);
+    }
+
+    @Test
     void taskrunWithPrdFieldsIsAcceptedAndInvalidPhaseOrExecutorIsRejected() throws IOException, InterruptedException {
         assertThat(send("POST", WORKSPACES, JSON_TYPE, null, workspaceBody(RUN_WORKSPACE_ID, "busy"))
                         .statusCode())

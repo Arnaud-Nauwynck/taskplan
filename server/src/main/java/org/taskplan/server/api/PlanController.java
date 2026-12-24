@@ -95,6 +95,7 @@ public class PlanController {
         PlanPath.parent(id).ifPresent(plans::requireExists);
         plans.requireNotTerminating(id);
         ResourceCodec.Input input = ResourceCodec.parseInput(node);
+        ResourceCodec.checkExpireTime(input.expireTime());
         Instant now = clock.instant();
         Resource created = store.create(new Resource(
                 Plans.TYPE,
@@ -129,6 +130,9 @@ public class PlanController {
             @PathVariable String plan, @RequestParam(name = "cascade", defaultValue = "false") boolean cascade) {
         authorizer.checkWrite(Plans.TYPE, Verb.DELETE);
         Resource last = existing(plan);
+        if (PlanPath.ROOT.equals(plan)) {
+            throw new InvalidException("the server root plan cannot be deleted");
+        }
         if (!plans.hasContents(plan)) {
             store.delete(ResourceKey.of(last), null);
             return ResourceController.written(HttpStatus.OK, last, null);

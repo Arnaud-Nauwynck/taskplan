@@ -61,7 +61,7 @@ public final class TypeCatalog {
     public static final String DEFINITION_TYPE = "type";
 
     /** The server root plan, where type definitions live. */
-    public static final String ROOT_PLAN = "root";
+    public static final String ROOT_PLAN = PlanPath.ROOT;
 
     private final ResourceStore store;
     private final TreeMap<String, TypeDefinition> definitions = new TreeMap<>();

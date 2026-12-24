@@ -78,7 +78,7 @@ A third-party operator is a separate process that watches resources through an i
 - `org.taskplan.operator.LeaderElector`: leader election through the lease `operator.<name>` in the root plan (create to acquire, merge-patch with `If-Match` every TTL/3 to renew, released on close), so only one replica reconciles.
 - `org.taskplan.operator.Controller`: informers feed the queue through the keys their events map to; workers run only while the replica leads.
 
-See `examples/operator-hello` for a complete operator: it registers the type `greeting` and sets the label `greeted=true` on each greeting. Build it with `./mvnw -pl examples/operator-hello -am package`, then run it with `TASKPLAN_SERVER`, `TASKPLAN_PLAN` and optionally `TASKPLAN_TOKEN` (a service account allowed to write `type` and `lease` in the root plan, and `greeting` in the plan). Run the `main` class `org.taskplan.examples.hello.HelloOperator` from the module's classpath.
+See `examples/operator-hello` for a complete operator: it registers the type `greeting` and sets the label `greeted=true` on each greeting. Build it with `./mvnw -pl examples/operator-hello -am package`, then run it with `TASKPLAN_SERVER`, `TASKPLAN_PLAN` and optionally `TASKPLAN_TOKEN` (a service account allowed to write `type` and `lease` in the root plan, with `lead-operator` on `lease`, and `greeting` in the plan). Run the `main` class `org.taskplan.examples.hello.HelloOperator` from the module's classpath.
 
 Limits in this version: a restarted replica waits for its previous lease to expire before it can lead again (the lease holder is the token's principal, which the SDK does not know); there is no metrics exporter yet, only the `Controller.Metrics` hook.
 

@@ -56,8 +56,9 @@ final class PgTypeIndexes implements AutoCloseable {
             String value = PgExpressions.value(path);
             String where = " WHERE type = '" + type + "'";
             wanted.put(prefix + hash(path) + "_eq", "USING gin (" + value + " jsonb_path_ops)" + where);
+            // an index is kept by its name, so a change of these expressions needs a new one (hence "_ord2")
             wanted.put(
-                    prefix + hash(path) + "_ord",
+                    prefix + hash(path) + "_ord2",
                     "(" + PgExpressions.rank(value) + ", " + PgExpressions.number(value) + ", "
                             + PgExpressions.prefix(PgExpressions.text(value))
                             + ", plan COLLATE \"C\", id COLLATE \"C\")"

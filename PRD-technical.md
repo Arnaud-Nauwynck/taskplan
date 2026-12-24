@@ -72,9 +72,9 @@ A single server process keeps all resources in memory and persists them as an ap
 | --- | --- |
 | Event log | `log/00000001.jsonl` segments; one line per write = the change event; `revision` = position in the log |
 | Durability | `fsync` per write, with group commit (batch concurrent writes into one fsync) |
-| Snapshot | `snapshot-<revision>.json` every N writes; startup = load latest snapshot + replay later log lines; truncate a partial last line after a crash |
+| Snapshot | `snapshot-<revision>.json` every N writes (`taskplan.store.file.snapshot-every-writes`, default 10000) and on shutdown; startup = load latest snapshot + replay later log lines; truncate a partial last line after a crash |
 | Indexes | In-memory maps: by key, by label, by plan ancestry, reverse `blockedBy`; rebuilt at startup |
-| Watch | Tail of the in-memory log; resume by revision; segments older than retention deleted (410 Gone) |
+| Watch | Tail of the in-memory log; resume by revision; segments covered by a snapshot and older than 24 h or more than 10M revisions behind are deleted (410 Gone) |
 | Archive | Closed tasks exported per day: `archive/2026/12/19.jsonl` (day ids make this natural); readable, greppable, git-friendly |
 
 | Pros | Cons |
@@ -276,7 +276,7 @@ Never add `ag-grid-enterprise` or `highcharts` to `ui/package.json` (see the lic
   - `planner`: `plan`, `task`, `comment`: READ, WRITE, `set-privileged-fields`.
   - `agent`: `task`: READ, `patch`; `comment`: `create`; `lease`: `create`, `delete`.
   - `runner`: `task`: READ, `patch`; `taskrun`, `workspace`, `lease`: READ, WRITE; `workspace-pool`: READ.
-  - `scheduler`: `task`, `workspace`: READ; `task`: `bind`.
+  - `scheduler`: `task`, `workspace`: READ; `task`: `bind`; `lease`: `lead-operator` (with its lease verbs). Only principals with `lead-operator` or `manage-security`, and `system:*`, may create `operator.<name>` leases (`lease-ready-check`). A data directory created before this verb keeps its old `role` type and roles: grant an external operator the verb `*` on `lease` there.
   - `viewer`: `*`: READ. The security types are excluded by the authorizer, not by the rule: a read of `role`, `role-binding`, `service-account`, `api-key` or `admission-hook` also needs `manage-security`, so a wildcard read grant does not expose them.
   - Binding `bootstrap-admin` (`roleRef: admin`) grants the bootstrap admin principal `user:admin`. The break-glass principals bypass the table anyway, so the binding is the visible record, not the only grant.
   - The user name `admin` is reserved for the bootstrap token: an OIDC token whose user name (username claim, else `sub`) is `admin` is refused with 401. Migration: a person whose identity-provider user name is `admin` must get another one, and a role binding meant for them must name it (bindings naming user `admin` now apply to the bootstrap token only). Scoped tokens issued from such a login before the upgrade stay valid until they expire (24 h at most); to end them at once, replace the token signing keys and restart (this voids every scoped token; `deploy/helm/README.md` says where the keys are). Also review the API keys and role bindings such a login may have created.

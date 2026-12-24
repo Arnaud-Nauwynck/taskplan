@@ -6,8 +6,8 @@ import java.util.regex.Pattern;
  * The SQL expressions over a body field. Queries and expression indexes are built from the same text, which is what lets
  * PostgreSQL match one against the other.
  *
- * <p>Sort order is that of {@code Selectors.compareValues}: absent or null first, then booleans, numbers, strings, and
- * arrays and objects. It is split into {@link #rank}, {@link #number} and {@link #text}, none of which is ever NULL.
+ * <p>Sort order is that of {@code Selectors.compareValues}: booleans, numbers, strings, arrays and objects, then absent
+ * or null. It is split into {@link #rank}, {@link #number} and {@link #text}, none of which is ever NULL.
  */
 final class PgExpressions {
 
@@ -36,8 +36,8 @@ final class PgExpressions {
     }
 
     static String rank(String value) {
-        return "(CASE coalesce(jsonb_typeof(" + value + "), 'null') WHEN 'null' THEN 0 WHEN 'boolean' THEN 1"
-                + " WHEN 'number' THEN 2 WHEN 'string' THEN 3 ELSE 4 END)";
+        return "(CASE coalesce(jsonb_typeof(" + value + "), 'null') WHEN 'boolean' THEN 0 WHEN 'number' THEN 1"
+                + " WHEN 'string' THEN 2 WHEN 'null' THEN 4 ELSE 3 END)";
     }
 
     static String number(String value) {

@@ -33,6 +33,7 @@ import org.taskplan.server.core.ResourceCodec;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceNames;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.TemporalFields;
 import org.taskplan.server.core.TypeCatalog;
 import org.taskplan.server.core.TypeDefinition;
 import org.taskplan.server.core.TypeDefinition.IdStrategy;
@@ -194,6 +195,7 @@ final class ResourceWriteService {
         Admitted admitted =
                 admission.admit(AdmissionRequest.Verb.CREATE, type, plan, id, null, candidate, dryRun, r -> {
                     types.validateBody(type, r.body());
+                    TemporalFields.validate(type, null, r.body());
                     if (type.equals(TypeCatalog.DEFINITION_TYPE)) {
                         types.validateCreate(r, false);
                     }
@@ -423,6 +425,7 @@ final class ResourceWriteService {
             boolean dryRun) {
         return admission.admit(verb, type, plan, id, current, candidate, dryRun, r -> {
             types.validateBody(type, r.body());
+            TemporalFields.validate(type, current.body(), r.body());
             if (type.equals(TypeCatalog.DEFINITION_TYPE)) {
                 types.validateUpdate(current, r);
             }

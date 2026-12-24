@@ -106,6 +106,14 @@ spec:
               value: {{ .Values.server.idsTimezone | quote }}
             - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
               value: "true"
+            {{- if not $pg }}
+            - name: TASKPLAN_STORE_FILE_SNAPSHOTEVERYWRITES
+              value: {{ .Values.storage.file.snapshotEveryWrites | int64 | quote }}
+            - name: TASKPLAN_STORE_FILE_EVENTRETENTION
+              value: {{ .Values.storage.file.eventRetention | quote }}
+            - name: TASKPLAN_STORE_FILE_RETAINREVISIONS
+              value: {{ .Values.storage.file.retainRevisions | int64 | quote }}
+            {{- end }}
             {{- if $pg }}
             - name: TASKPLAN_STORE_POSTGRES_URL
               value: {{ .Values.storage.postgresql.url | quote }}

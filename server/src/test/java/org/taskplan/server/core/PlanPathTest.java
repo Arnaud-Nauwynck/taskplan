@@ -12,8 +12,18 @@ class PlanPathTest {
     void parentAndAncestorsAreSelfFirst() {
         assertThat(PlanPath.parent("a.b.c")).contains("a.b");
         assertThat(PlanPath.parent("a")).isEmpty();
-        assertThat(PlanPath.ancestorsOrSelf("a.b.c")).isEqualTo(List.of("a.b.c", "a.b", "a"));
-        assertThat(PlanPath.ancestorsOrSelf("a")).isEqualTo(List.of("a"));
+        assertThat(PlanPath.ancestorsOrSelf("a.b.c")).isEqualTo(List.of("a.b.c", "a.b", "a", "root"));
+        assertThat(PlanPath.ancestorsOrSelf("a")).isEqualTo(List.of("a", "root"));
+        assertThat(PlanPath.ancestorsOrSelf("root")).isEqualTo(List.of("root"));
+    }
+
+    @Test
+    void theRootPlanIsTheImplicitAncestorOfEveryPlan() {
+        assertThat(PlanPath.isAncestorOrSelf("root", "a.b.c")).isTrue();
+        assertThat(PlanPath.isWithin("a", "root")).isTrue();
+        assertThat(PlanPath.isAncestorOrSelf("a", "root")).isFalse();
+        // only the plan named "root" itself: a shared prefix is no root
+        assertThat(PlanPath.isAncestorOrSelf("roots", "a")).isFalse();
     }
 
     @Test

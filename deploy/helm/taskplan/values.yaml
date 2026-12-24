@@ -34,6 +34,13 @@ server:
 storage:
   # file: one replica, data on a ReadWriteOnce volume. postgresql: several replicas share one database.
   backend: file
+  # Snapshots and log retention of the file backend (ignored with postgresql).
+  file:
+    # Log records between two snapshots; 0 disables them, and then old log segments are deleted far less often.
+    snapshotEveryWrites: 10000
+    # Watch history kept: a duration and a number of revisions, whichever is reached first (0 revisions: no limit).
+    eventRetention: 24h
+    retainRevisions: 10000000
   # Volume of the file backend (ignored with postgresql, whose replicas use an emptyDir).
   persistence:
     # false: emptyDir, all data is lost with the pod. For smoke tests only.

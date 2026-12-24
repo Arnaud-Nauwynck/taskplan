@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.taskplan.server.core.ListQuery;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.ResourceNames;
 import org.taskplan.server.core.ResourceValidationException;
 import org.taskplan.server.core.Selectors;
@@ -133,7 +134,8 @@ final class PgListSql {
     }
 
     private void plans(ListQuery query) {
-        if (query.plans().isEmpty()) {
+        if (query.plans().isEmpty()
+                || query.includeSubPlans() && query.plans().stream().anyMatch(PlanPath::coversEveryPlan)) {
             return;
         }
         List<String> any = new ArrayList<>();
@@ -239,14 +241,14 @@ final class PgListSql {
         List<String> any = new ArrayList<>();
         BigDecimal number = decimal(value);
         if (number != null) {
-            any.add("(" + PgExpressions.rank(field) + " = 2 AND " + PgExpressions.number(field) + " " + operator(op)
+            any.add("(" + PgExpressions.rank(field) + " = 1 AND " + PgExpressions.number(field) + " " + operator(op)
                     + " " + bind(number) + ")");
         }
         String text = PgExpressions.text(field);
         String bound = bind(value);
         // the prefix condition lets the index narrow; the full text decides
         String narrow = op == FieldOp.GT || op == FieldOp.GE ? ">=" : "<=";
-        any.add("(" + PgExpressions.rank(field) + " = 3 AND " + PgExpressions.prefix(text) + " " + narrow + " "
+        any.add("(" + PgExpressions.rank(field) + " = 2 AND " + PgExpressions.prefix(text) + " " + narrow + " "
                 + PgExpressions.prefix(bound) + " AND " + text + " " + operator(op) + " " + bound + ")");
         and("(" + String.join(" OR ", any) + ")");
     }
@@ -364,13 +366,13 @@ final class PgListSql {
         switch (kind) {
             case TIME -> {
                 String expression =
-                        path.equals("expireTime") ? "coalesce(expire_time, CAST('-infinity' AS timestamptz))" : column;
+                        path.equals("expireTime") ? "coalesce(expire_time, CAST('infinity' AS timestamptz))" : column;
                 String bound = null;
                 if (after != null) {
                     // the token holds nanoseconds since the epoch
                     bound = node == null
-                            ? "CAST('-infinity' AS timestamptz)"
-                            : bind(Instant.ofEpochSecond(0, node.longValue()).atOffset(ZoneOffset.UTC));
+                            ? "CAST('infinity' AS timestamptz)"
+                            : bind(Selectors.instantOfSortValue(node).atOffset(ZoneOffset.UTC));
                 }
                 columns.add(new Column(expression, bound, descending));
             }

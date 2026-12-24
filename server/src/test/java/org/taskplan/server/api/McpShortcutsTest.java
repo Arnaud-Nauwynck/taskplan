@@ -230,7 +230,7 @@ class McpShortcutsTest extends HttpApiTest {
                 .contains(id);
 
         JsonNode claimed = structured(callTool("claim_next", "{\"plan\":\"" + plan + "\",\"agent\":\"beta\"}"));
-        assertThat(claimed.path("id").stringValue()).isEqualTo(id);
+        assertThat(claimed.path("id").asString()).as(claimed.toString()).isEqualTo(id);
         assertThat(claimed.path("status").stringValue()).isEqualTo("started");
     }
 

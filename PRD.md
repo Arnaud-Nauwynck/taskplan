@@ -287,7 +287,7 @@ taskplan is designed like Kubernetes: a minimal, generic API server over an inte
 - A resource is a flat JSON document with very few fields: a small system envelope plus an opaque body.
 - System fields (set by the server): `type`, `plan`, `id`, `version`, `createdTime`, `updatedTime`, `createdBy`, `updatedBy`, `labels`, `expireTime` (optional, see below).
 - `createdBy` / `updatedBy` (server time only, never client-supplied): the principal name of the request that created the resource and that last wrote it. Needed for audit and for permissions (for example the comment author check); the same principals appear in the audit log.
-- `expireTime` (optional, server time only): an expired resource is treated as absent: reads and lists skip it, a create on its key replaces it, and the core reaper deletes it later. Claims and heartbeats need no special code and no operator.
+- `expireTime` (optional, server time only): a write may set it within the years 0000 to 9999 (else 422 `schema_violation`); an expired resource is treated as absent: reads and lists skip it, a create on its key replaces it, and the core reaper deletes it later. Claims and heartbeats need no special code and no operator.
 - Body fields: anything the type needs (e.g. task: `title`, `status`, `priority`, `blockedBy`); the core stores and returns them without interpreting them, apart from validating them against the type's optional JSON Schema.
 - Generic verbs for every type: create, get, list (label selector + simple field filters), replace (with `version`), merge-patch, delete, watch.
 - Concurrency (C10): a merge-patch may be sent without a `version` precondition. The server applies it atomically to the latest version inside the write transaction, so writers that touch disjoint fields (agent fields, scheduler `workspace`, runner status, the ready operator's `labels.ready`) never conflict; for the same field, the last writer wins. Replace and compare-and-set writes (lease renew, workspace `usage` admission, the scheduler's task bind) must send the expected `version` and get 409 on mismatch.
@@ -1040,9 +1040,9 @@ A workspace-pool is the factory for workspaces: it holds the template every work
 | `contextCommandAllowlist` | no | Argv prefixes allowed in tasks’ `contextCommands` on this pool (default `taskplan`, `git log`, `git diff`, `git status`, `git show`; empty = none); see Privileged task fields |
 | `min` / `max` | yes | Bounds on total workspaces |
 | `minIdle` | no | Warm workspaces kept ready for instant binding |
-| `idleTimeout` | no | Idle workspaces above `min` are deleted after this duration |
+| `idleTimeout` | no | Idle workspaces above `min` are deleted after this duration (ISO 8601; days and smaller units, no years, months or weeks) |
 | `maxReuses` | no | Forced reprovision after N tasks |
-| `shutdownGracePeriod` | no | ISO 8601 duration, default `PT1H`: how long a workspace drained by a runner shutdown, or broken without a runner lease, waits for its runner before the pool deletes it |
+| `shutdownGracePeriod` | no | ISO 8601 duration in days and smaller units, default `PT1H`: how long a workspace drained by a runner shutdown, or broken without a runner lease, waits for its runner before the pool deletes it |
 | `runTimeout` | no | ISO 8601 duration, default `PT1H`: default run timeout for tasks bound to this pool when the task sets no `timeout` |
 
 **Pool operator**
@@ -1158,7 +1158,7 @@ A lease is a lock with an expiry. It is the single claim primitive: a task claim
 
 **Id and owner**
 
-- Id: name-based, equal to the id of the resource it holds: a task id (`2026-12-19:123`), a workspace id, or `operator.<name>` for a server operator. A create of a `workspace` lease with no such workspace, or of an `operator` lease whose id is not `operator.<name>`, is refused with 422. Only a lease with `resourceType: task` is a claim of a task. The lease type's `idPattern` allows `:`, `.`, `_` and `-` and is otherwise the default.
+- Id: name-based, equal to the id of the resource it holds: a task id (`2026-12-19:123`), a workspace id, or `operator.<name>` for a server operator. A create of a `workspace` lease with no such workspace, or of an `operator` lease whose id is not `operator.<name>`, is refused with 422. Operator leases are reserved: creating one, or any lease whose id starts with `operator.`, needs `lead-operator` on `lease` or `manage-security` (403 otherwise; built-in operators are `system:*` principals and pass). Only a lease with `resourceType: task` is a claim of a task. The lease type's `idPattern` allows `:`, `.`, `_` and `-` and is otherwise the default.
 - A lease sits in the plan of the resource it holds (the task's plan, the root plan for operators). Because ids are unique across the plan tree (no shadowing), a lease id can never name two leases.
 - Owner: an `ownerReference` to the task (for `resourceType: task`) or to the workspace (for `workspace`), so deleting the held resource removes the lease. Operator leases have no owner.
 
@@ -1482,6 +1482,7 @@ Special verbs for sensitive operations:
 | `bind` | Setting `task.workspace` (scheduler) |
 | `manage-security` | Writing `role`, `role-binding`, `service-account`, `api-key`, `admission-hook` |
 | `impersonate` | Sending `Taskplan-As: <principal>` (see Open points); held by `admin` and `runner` |
+| `lead-operator` | Creating an operator’s leader lease (`resourceType: operator`, or any id starting with `operator.`); held by `admin` and `scheduler`, and granted on `lease` to each external operator. `manage-security` allows it too |
 
 Evaluation: default deny, allow rules are additive (no deny rules), checked in the admission chain for writes and on every read, list, watch and MCP call. The audit log records the principal of each write.
 
@@ -1493,7 +1494,7 @@ Evaluation: default deny, allow rules are additive (no deny rules), checked in t
 | `planner` | Full read/write on plans, tasks, comments; `set-privileged-fields` |
 | `agent` | Read and watch tasks; patch tasks; create comments; create and delete leases |
 | `runner` | Read and watch tasks; read workspace pools; write taskruns, workspaces, leases; patch task status; `impersonate` (limited to the agent of its taskrun, comments only) |
-| `scheduler` | Read tasks, taskruns, workspaces, workspace pools; `bind` and patch tasks; its leader lease |
+| `scheduler` | Read tasks, taskruns, workspaces, workspace pools; `bind` and patch tasks; its leader lease (`lead-operator`) |
 | `viewer` | `get`, `list`, `watch` on everything except security resources |
 
 Consequence: a principal allowed to read tasks reads them in every plan. Strict tenant isolation (separate customers) requires separate taskplan deployments.
@@ -1637,7 +1638,7 @@ The p99 API latency success metric above (10 000 tasks in one plan) is a subset 
 
 ### Retention
 
-- **Watch stream**: kept for 24 h by default (`taskplan.watch.retention`) and at most 10 million revisions, whichever is reached first. Older revisions are compacted; a watch from a compacted revision returns 410 Gone. A watcher that falls behind must relist; it never receives a gap silently.
+- **Watch stream**: kept for 24 h by default (`taskplan.store.file.event-retention`, `taskplan.store.postgres.event-retention`) and at most 10 million revisions (`.retain-revisions`), whichever is reached first. The file backend drops whole log segments, after a snapshot covers them, so it can keep somewhat more. Older revisions are compacted; a watch from a compacted revision returns 410 Gone. A watcher that falls behind must relist; it never receives a gap silently.
 - **Audit log**: kept forever by default. Records are partitioned by month (file backend: one file per month under `audit/`; PostgreSQL: one partition per month). The server never deletes audit records itself; an operator may export and drop a partition older than a configured age (`taskplan.audit.retention`, default unset, meaning forever). Secret values (a subscription's `secret`, a key's `secretHash`) are never written to it, only the fact that they changed; records written before this rule are redacted when read, but keep the value on disk, so rotate those secrets.
 - **Backups**: 14 days, as above. Backups are not a substitute for the audit log, which is part of the data and is included in every backup.
 

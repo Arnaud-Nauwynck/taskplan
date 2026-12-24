@@ -125,8 +125,9 @@ public final class BuiltinRoles {
                 rules(
                         rule(new String[] {"task", "workspace", "workspace-pool", "taskrun"}, READ),
                         rule(new String[] {"task"}, new String[] {"bind", "patch"}),
-                        rule(new String[] {"lease"}, new String[] {"get", "list", "watch", "create", "patch", "delete"
-                        })));
+                        rule(
+                                new String[] {"lease"},
+                                new String[] {"get", "list", "watch", "create", "patch", "delete", "lead-operator"})));
         ROLE_RULES.put(VIEWER, rules(rule(new String[] {"*"}, READ)));
         // Dependents of any type are patched (orphans) and deleted (background propagation); no create.
         ROLE_RULES.put(

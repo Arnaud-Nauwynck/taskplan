@@ -4,7 +4,6 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -20,7 +19,6 @@ import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceStore;
-import org.taskplan.server.core.TypeCatalog;
 
 /**
  * Builds the admission chain of a write from the {@code admission-hook} resources in scope (PRD.md, Admission hooks).
@@ -86,11 +84,11 @@ public final class AdmissionHookRegistry {
     }
 
     /**
-     * The chain of the hooks in scope for a write to {@code plan}: the plan's own, its ancestors' and the root plan's.
+     * The chain of the hooks in scope for a write to {@code plan}: the plan's own and its ancestors', the root plan
+     * included.
      */
     public AdmissionChain chainFor(String plan) {
-        Set<String> scope = new HashSet<>(PlanPath.ancestorsOrSelf(plan));
-        scope.add(TypeCatalog.ROOT_PLAN);
+        Set<String> scope = Set.copyOf(PlanPath.ancestorsOrSelf(plan));
         ListResult page = store.list(new ListQuery(AdmissionHookDefinition.TYPE, scope, false, null, null, 0, null));
         List<AdmissionHook> hooks = page.items().stream().map(this::scoped).toList();
         return new AdmissionChain(hooks);

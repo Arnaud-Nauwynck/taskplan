@@ -13,7 +13,7 @@ import java.util.TreeMap;
 import java.util.function.IntFunction;
 
 /**
- * Which log segments may be deleted: those covered by a snapshot and outside every enabled retention window.
+ * Which log segments may be deleted: those covered by a snapshot and outside at least one enabled retention window.
  *
  * @param retainRevisions keep the last N revisions; 0 disables this criterion
  * @param retainTime keep segments modified within this duration; null disables this criterion
@@ -46,23 +46,19 @@ record LogRetention(long retainRevisions, Duration retainTime, Clock clock) {
         return victims;
     }
 
-    /** True when the segment is outside every enabled criterion; with none enabled it never is. */
+    /** True when the segment is outside one of the enabled criteria; with none enabled it never is. */
     private boolean outside(Path segment, long stampRevision, long currentRevision) {
-        boolean enabled = false;
-        boolean outside = true;
-        if (retainRevisions > 0) {
-            enabled = true;
-            outside &= stampRevision <= currentRevision - retainRevisions;
+        if (retainRevisions > 0 && stampRevision <= currentRevision - retainRevisions) {
+            return true;
         }
-        if (retainTime != null) {
-            enabled = true;
-            try {
-                FileTime modified = Files.getLastModifiedTime(segment);
-                outside &= modified.toInstant().isBefore(clock.instant().minus(retainTime));
-            } catch (IOException e) {
-                return false; // unknown age: keep it
-            }
+        if (retainTime == null) {
+            return false;
         }
-        return enabled && outside;
+        try {
+            FileTime modified = Files.getLastModifiedTime(segment);
+            return modified.toInstant().isBefore(clock.instant().minus(retainTime));
+        } catch (IOException e) {
+            return false; // unknown age: keep it
+        }
     }
 }

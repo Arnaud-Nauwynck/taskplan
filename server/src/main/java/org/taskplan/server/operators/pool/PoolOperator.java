@@ -353,7 +353,10 @@ public final class PoolOperator implements AutoCloseable {
             Instant now) {
         String plan = pool.plan();
         Set<String> planIds = new HashSet<>();
-        workspaces.stream().filter(ws -> plan.equals(ws.plan())).forEach(ws -> planIds.add(ws.id()));
+        // an id is unique across the plan tree: the ancestors and sub-plans of the pool's plan count too
+        workspaces.stream()
+                .filter(ws -> PlanPath.isWithin(ws.plan(), plan) || PlanPath.isWithin(plan, ws.plan()))
+                .forEach(ws -> planIds.add(ws.id()));
         Map<String, Integer> load = new HashMap<>();
         mine.forEach(ws -> {
             String host = text(ws.body(), "host");

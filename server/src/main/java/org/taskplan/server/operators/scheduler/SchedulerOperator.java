@@ -148,7 +148,7 @@ public final class SchedulerOperator implements AutoCloseable {
             if (bound != null
                     && !released.contains(Ref.of(task, task.id()))
                     && SchedulerRules.isOpen(SchedulerRules.text(task.body().path("status")))) {
-                taken.add(Ref.of(task, bound));
+                taken.add(Ref.resolve(task, bound, views));
             }
         }
         views.forEach((ref, placement) -> {
@@ -207,7 +207,7 @@ public final class SchedulerOperator implements AutoCloseable {
                     free.add(placement.view());
                 }
             });
-            Context context = new Context(pools.getOrDefault(Ref.tree(task.plan()), Map.of()), busyPerHost);
+            Context context = new Context(visiblePools(pools, task.plan()), busyPerHost);
             List<WorkspaceView> ranked = SchedulerRules.rank(
                     view, free, context, SchedulerRules.DEFAULT_FILTERS, SchedulerRules.DEFAULT_SCORERS);
             if (ranked.isEmpty()) {
@@ -219,7 +219,7 @@ public final class SchedulerOperator implements AutoCloseable {
             }
             WorkspaceView chosen = ranked.get(0);
             if (bind(task, chosen.id())) {
-                taken.add(Ref.of(task, chosen.id()));
+                taken.add(Ref.resolve(task, chosen.id(), views));
                 if (chosen.host() != null) {
                     busyPerHost.merge(chosen.host(), 1, Integer::sum);
                 }
@@ -411,9 +411,16 @@ public final class SchedulerOperator implements AutoCloseable {
         return modes;
     }
 
+    /** The pool modes a task of {@code plan} sees: those of its tree and of the root plan. */
+    private static Map<String, String> visiblePools(Map<String, Map<String, String>> pools, String plan) {
+        Map<String, String> modes = new HashMap<>(pools.getOrDefault(PlanPath.ROOT, Map.of()));
+        modes.putAll(pools.getOrDefault(Ref.tree(plan), Map.of()));
+        return modes;
+    }
+
     private static Resource parentOf(Resource task, Map<Ref, Resource> tasksById) {
         String parent = SchedulerRules.text(task.body().path("parent"));
-        return parent == null ? null : tasksById.get(Ref.of(task, parent));
+        return parent == null ? null : tasksById.get(Ref.resolve(task, parent, tasksById));
     }
 
     private static int maxAttempts(Resource task) {
@@ -473,12 +480,19 @@ public final class SchedulerOperator implements AutoCloseable {
 
     /**
      * A resource of one type, by top-level plan tree and id: ids are unique within a tree but repeat across trees, and a
-     * reference never leaves its tree.
+     * reference never leaves its tree, except to the root plan (a tree of its own here).
      */
     private record Ref(String tree, String id) {
-        /** The resource {@code id} as referenced by {@code from}, which is in the same tree. */
+        /** The resource {@code id} in the tree of {@code from}. */
         static Ref of(Resource from, String id) {
             return new Ref(tree(from.plan()), id);
+        }
+
+        /** The resource {@code id} as referenced by {@code from}: in its own tree, else in the root plan. */
+        static Ref resolve(Resource from, String id, Map<Ref, ?> known) {
+            Ref own = of(from, id);
+            Ref inRoot = new Ref(PlanPath.ROOT, id);
+            return !known.containsKey(own) && known.containsKey(inRoot) ? inRoot : own;
         }
 
         static String tree(String plan) {

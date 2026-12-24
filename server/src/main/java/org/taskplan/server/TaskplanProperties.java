@@ -96,16 +96,52 @@ public record TaskplanProperties(
      * postgresql} shares one database between server instances.
      *
      * @param backend the backend to open
+     * @param file settings of the file backend, used when {@code backend} is {@code file}
      * @param postgres settings of the PostgreSQL backend, used when {@code backend} is {@code postgresql}
      */
     public record Store(
             @DefaultValue("file") Backend backend,
+            @DefaultValue FileBackend file,
             @DefaultValue Postgres postgres) {
 
         /** The storage backends. */
         public enum Backend {
             FILE,
             POSTGRESQL
+        }
+
+        /**
+         * File backend settings (PRD-technical.md, "Alternative: file-based store"). Log segments are deleted only when a
+         * snapshot covers them, so disabling the automatic snapshots also stops the deletion.
+         *
+         * @param segmentBytes size at which a log segment rotates; retention deletes whole segments
+         * @param snapshotEveryWrites log records between two background snapshots; 0 disables them
+         * @param snapshotOnClose whether a snapshot is taken on shutdown
+         * @param eventRetention log segments older than this are deleted: a watch from before them is Gone
+         * @param retainRevisions segments more than this many revisions old are deleted too; 0 disables this limit
+         */
+        public record FileBackend(
+                @DefaultValue("67108864") long segmentBytes,
+                @DefaultValue("10000") long snapshotEveryWrites,
+                @DefaultValue("true") boolean snapshotOnClose,
+                @DefaultValue("PT24H") Duration eventRetention,
+                @DefaultValue("10000000") long retainRevisions) {
+
+            public FileBackend {
+                if (segmentBytes <= 0) {
+                    throw new IllegalArgumentException("taskplan.store.file.segment-bytes must be positive");
+                }
+                if (snapshotEveryWrites < 0) {
+                    throw new IllegalArgumentException(
+                            "taskplan.store.file.snapshot-every-writes must not be negative");
+                }
+                if (eventRetention == null || eventRetention.isNegative()) {
+                    throw new IllegalArgumentException("taskplan.store.file.event-retention must not be negative");
+                }
+                if (retainRevisions < 0) {
+                    throw new IllegalArgumentException("taskplan.store.file.retain-revisions must not be negative");
+                }
+            }
         }
 
         /**
@@ -116,6 +152,7 @@ public record TaskplanProperties(
          * @param password database password
          * @param eventRetention events older than this are compacted: a watch from before them is Gone, while audit records
          *     are kept
+         * @param retainRevisions events this many revisions behind are compacted too; 0 disables this limit
          * @param compactionInterval how often each instance runs the compaction
          */
         public record Postgres(
@@ -123,11 +160,15 @@ public record TaskplanProperties(
                 String username,
                 String password,
                 @DefaultValue("PT24H") Duration eventRetention,
+                @DefaultValue("10000000") long retainRevisions,
                 @DefaultValue("PT1M") Duration compactionInterval) {
 
             public Postgres {
                 if (eventRetention == null || eventRetention.isNegative()) {
                     throw new IllegalArgumentException("taskplan.store.postgres.event-retention must not be negative");
+                }
+                if (retainRevisions < 0) {
+                    throw new IllegalArgumentException("taskplan.store.postgres.retain-revisions must not be negative");
                 }
                 if (compactionInterval == null || !compactionInterval.isPositive()) {
                     throw new IllegalArgumentException("taskplan.store.postgres.compaction-interval must be positive");

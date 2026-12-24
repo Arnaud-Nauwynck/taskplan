@@ -183,6 +183,18 @@ class ReadyLabelReconcilerTest {
     }
 
     @Test
+    void unreadableStoredNotBeforeKeepsTaskNotReadyWithoutRequeue() {
+        Resource task = task(A, "unstarted");
+        ObjectNode body = task.body();
+        body.put("notBefore", "2026-13-45T10:00:00Z");
+        putTask(new Resource(task.type(), task.plan(), A, 1, T0, T0, "u", "u", Map.of(), null, body));
+
+        Result result = reconciler.reconcile(A);
+        assertThat(ready(A)).isFalse();
+        assertThat(result.requeueAfter()).isEqualTo(Duration.ZERO);
+    }
+
+    @Test
     void completedTaskIsNeverMarkedReady() {
         putTask(task(A, "completed"));
         reconcileAll(A);

@@ -85,6 +85,15 @@ class RateLimitedWorkQueueTest {
     }
 
     @Test
+    void addAfterAcceptsADelayBeyondNanosecondRange() {
+        RateLimitedWorkQueue<String> queue = new RateLimitedWorkQueue<>();
+        queue.addAfter("never", Duration.ofDays(365_000));
+
+        assertThat(queue.delayedCount()).isEqualTo(1);
+        assertThat(queue.length()).isZero();
+    }
+
+    @Test
     void addAfterHandsTheKeyOutOnlyWhenItsDelayHasPassed() throws InterruptedException {
         RateLimitedWorkQueue<String> queue = new RateLimitedWorkQueue<>();
         queue.addAfter("late", Duration.ofMillis(150));

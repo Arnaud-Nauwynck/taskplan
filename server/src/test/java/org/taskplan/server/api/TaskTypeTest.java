@@ -126,6 +126,31 @@ class TaskTypeTest extends HttpApiTest {
     }
 
     @Test
+    void notBeforeWithImpossibleDateIsRejected() throws IOException, InterruptedException {
+        assertRejected("{\"title\":\"t\",\"spec\":\"s\",\"notBefore\":\"2026-13-45T10:00:00Z\"}");
+        assertRejected("{\"title\":\"t\",\"spec\":\"s\",\"notBefore\":\"2027-02-30T10:00:00Z\"}");
+    }
+
+    @Test
+    void patchToImpossibleNotBeforeIsRejected() throws IOException, InterruptedException {
+        HttpResponse<String> created = send("POST", TASKS, JSON_TYPE, null, "{\"title\":\"t\",\"spec\":\"s\"}");
+        String id = JSON.readTree(created.body()).get("id").stringValue();
+        HttpResponse<String> patched = send(
+                "PATCH",
+                TASKS + "/" + id,
+                "application/merge-patch+json",
+                null,
+                "{\"notBefore\":\"2026-13-45T10:00:00Z\"}");
+        assertThat(patched.statusCode()).isEqualTo(422);
+        assertThat(problemCode(patched)).isEqualTo("schema_violation");
+    }
+
+    @Test
+    void timeoutOutOfRangeIsRejected() throws IOException, InterruptedException {
+        assertRejected("{\"title\":\"t\",\"spec\":\"s\",\"timeout\":\"P99999999999D\"}");
+    }
+
+    @Test
     void invalidTimeoutIsRejected() throws IOException, InterruptedException {
         assertRejected("{\"title\":\"t\",\"spec\":\"s\",\"timeout\":\"thirty minutes\"}");
     }

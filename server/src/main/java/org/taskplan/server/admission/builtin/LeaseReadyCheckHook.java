@@ -16,6 +16,10 @@ import org.taskplan.server.operators.ready.DagIndex;
 import org.taskplan.server.operators.ready.DagIndex.TaskNode;
 import org.taskplan.server.operators.ready.ReadyRules;
 import org.taskplan.server.operators.reconcile.LeaderElection;
+import org.taskplan.server.security.Authorizer;
+import org.taskplan.server.security.Principal;
+import org.taskplan.server.security.Principals;
+import org.taskplan.server.security.Verb;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -33,6 +37,10 @@ import tools.jackson.databind.JsonNode;
  * <p>A lease is named after what it locks, so the other types are checked for their id: a {@code workspace} lease needs a
  * workspace of that id, visible from the plan, and an {@code operator} lease the id {@code operator.<name>}. Both are refused
  * with 422 otherwise, so that they cannot take the lease id of a task.
+ *
+ * <p>The leader lease of an operator is reserved: a create of an {@code operator} lease, or of any lease whose id starts
+ * with {@code operator.}, needs the {@code lead-operator} verb on {@code lease} or {@code manage-security}, else 403. Whoever
+ * holds such a lease stops that operator. The server's own operators (system principals and in-process calls) pass.
  *
  * <p>Only creates of leases are checked. Renewals and releases are not: the holder check and the lease id uniqueness guard
  * them. Validating: it never changes the object.
@@ -56,16 +64,19 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
     private final DagIndex index;
     private final ResourceStore store;
     private final Clock clock;
+    private final Authorizer authorizer;
 
     /**
      * @param index the task graph and lease index, fed by the ready-label operator's informers
      * @param store reads the task when the index does not hold it yet: a task created a moment ago is not indexed at once
      * @param clock the server clock, used to tell expired leases and pending {@code notBefore} times apart
+     * @param authorizer decides whether the current principal may take the leader lease of an operator
      */
-    public LeaseReadyCheckHook(DagIndex index, ResourceStore store, Clock clock) {
+    public LeaseReadyCheckHook(DagIndex index, ResourceStore store, Clock clock, Authorizer authorizer) {
         this.index = Objects.requireNonNull(index, "index");
         this.store = Objects.requireNonNull(store, "store");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
     }
 
     @Override
@@ -86,6 +97,14 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
             return AdmissionResponse.allow();
         }
         String resourceType = textOf(request.object().get("resourceType"));
+        boolean operatorLease =
+                OPERATOR_TYPE.equals(resourceType) || request.id().startsWith(LeaderElection.leaseId(""));
+        if (operatorLease && !mayLeadOperators()) {
+            return AdmissionResponse.deny(
+                    403,
+                    "an operator lease needs the " + Verb.LEAD_OPERATOR.wire() + " verb on " + LEASE_TYPE
+                            + " or manage-security");
+        }
         if (!TASK_TYPE.equals(resourceType)) {
             return checkHeldId(request.plan(), request.id(), resourceType);
         }
@@ -111,8 +130,7 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
             view.putTask(task.get());
             for (JsonNode blocker : task.get().body().path("blockedBy")) {
                 if (blocker.isString()) {
-                    store.get(new ResourceKey(TASK_TYPE, request.plan(), blocker.stringValue()))
-                            .ifPresent(view::putTask);
+                    visible(TASK_TYPE, request.plan(), blocker.stringValue()).ifPresent(view::putTask);
                 }
             }
             store.get(new ResourceKey(LEASE_TYPE, request.plan(), taskId)).ifPresent(view::putLease);
@@ -127,6 +145,15 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
                             + "', or it has a live claim, an unsatisfied blocker, or a notBefore in the future");
         }
         return AdmissionResponse.allow();
+    }
+
+    /** Whether the current principal may create the leader lease of an operator. */
+    private boolean mayLeadOperators() {
+        Principal principal = Principals.current().orElse(null);
+        return principal == null
+                || principal.kind() == Principal.PrincipalKind.SYSTEM
+                || authorizer.allows(principal, LEASE_TYPE, Verb.LEAD_OPERATOR)
+                || authorizer.allowsAllTypes(principal, Verb.MANAGE_SECURITY);
     }
 
     /** The id of a lease that is not a task claim must name a resource of its own {@code resourceType}. */

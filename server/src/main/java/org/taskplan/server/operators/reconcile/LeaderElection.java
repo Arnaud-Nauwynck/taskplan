@@ -145,7 +145,7 @@ public final class LeaderElection {
         if (current == null) {
             return create();
         }
-        if (identity.equals(current.body().path("agent").stringValue())) {
+        if (identity.equals(current.body().path("agent").stringValue(null))) {
             // a restart of this identity, or a lease left by a previous step: adopt it and renew
             version = current.version();
             return renew();

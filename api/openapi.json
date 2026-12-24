@@ -9161,7 +9161,8 @@
                       "delete",
                       "set-privileged-fields",
                       "bind",
-                      "manage-security"
+                      "manage-security",
+                      "lead-operator"
                     ]
                   }
                 }
@@ -9271,7 +9272,8 @@
                       "delete",
                       "set-privileged-fields",
                       "bind",
-                      "manage-security"
+                      "manage-security",
+                      "lead-operator"
                     ]
                   }
                 }
@@ -9361,7 +9363,8 @@
                       "delete",
                       "set-privileged-fields",
                       "bind",
-                      "manage-security"
+                      "manage-security",
+                      "lead-operator"
                     ]
                   }
                 }
@@ -9445,7 +9448,8 @@
                       "delete",
                       "set-privileged-fields",
                       "bind",
-                      "manage-security"
+                      "manage-security",
+                      "lead-operator"
                     ]
                   }
                 }

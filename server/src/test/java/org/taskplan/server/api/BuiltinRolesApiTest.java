@@ -109,11 +109,44 @@ class BuiltinRolesApiTest extends HttpApiTest {
                     secret,
                     JSON_TYPE,
                     "{\"id\":\"" + blocked + "\",\"resourceType\":\"" + resourceType + "\"}");
-            assertThat(lease.statusCode()).as(lease.body()).isEqualTo(422);
+            // an operator lease is reserved, so the agent is refused before its id is looked at
+            assertThat(lease.statusCode()).as(lease.body()).isEqualTo("operator".equals(resourceType) ? 403 : 422);
         }
         assertThat(call("PATCH", TASKS + "/" + blocked, secret, PATCH_TYPE, "{\"status\":\"started\"}")
                         .statusCode())
                 .isEqualTo(403);
+    }
+
+    @Test
+    void onlyAGrantedPrincipalOrAnAdminTakesAnOperatorLease() throws Exception {
+        String leases = "/api/v1/plans/root/lease";
+        String lease = "{\"id\":\"operator.builtin-ext\",\"resourceType\":\"operator\"}";
+        String agent = keyWithRole("builtin-squatter", "agent");
+        String runner = keyWithRole("builtin-squatting-runner", "runner");
+
+        for (String secret : new String[] {agent, runner}) {
+            HttpResponse<String> refused = call("POST", leases, secret, JSON_TYPE, lease);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+            assertThat(refused.body()).contains("lead-operator");
+            // the name is reserved whatever the resourceType says
+            HttpResponse<String> disguised = call(
+                    "POST",
+                    leases,
+                    secret,
+                    JSON_TYPE,
+                    "{\"id\":\"operator.builtin-ext\",\"resourceType\":\"workspace\"}");
+            assertThat(disguised.statusCode()).as(disguised.body()).isEqualTo(403);
+        }
+
+        String role = "{\"id\":\"builtin-test-leader\",\"rules\":[{\"types\":[\"lease\"],"
+                + "\"verbs\":[\"create\",\"patch\",\"delete\",\"lead-operator\"]}]}";
+        assertThat(admin("POST", ROLES, JSON_TYPE, role).statusCode()).isEqualTo(201);
+        String external = keyWithRole("builtin-operator", "builtin-test-leader");
+        HttpResponse<String> granted = call("POST", leases, external, JSON_TYPE, lease);
+        assertThat(granted.statusCode()).as(granted.body()).isEqualTo(201);
+        assertThat(admin("POST", leases, JSON_TYPE, "{\"id\":\"operator.builtin-adm\",\"resourceType\":\"operator\"}")
+                        .statusCode())
+                .isEqualTo(201);
     }
 
     @Test

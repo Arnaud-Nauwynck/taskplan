@@ -73,7 +73,9 @@ public final class ReadyRules {
         }
         boolean leased = index.liveLease(node.id(), now).isPresent();
         Duration wakeAfter = Duration.ZERO;
-        if (node.notBefore() != null && now.isBefore(node.notBefore())) {
+        boolean deferred = node.notBefore() != null && now.isBefore(node.notBefore());
+        // an unreadable notBefore never passes: there is no time to wake at
+        if (deferred && !DagIndex.NEVER.equals(node.notBefore())) {
             wakeAfter = Duration.between(now, node.notBefore());
         }
         // a task with a DAG error (dangling reference or cycle, see the DAG validator) is never ready
@@ -81,7 +83,7 @@ public final class ReadyRules {
         // D8: a started task under review is finished work, not abandoned work
         boolean inReview =
                 "started".equals(node.status()) && node.resource().labels().containsKey(REVIEW_LABEL);
-        boolean ready = satisfied && !leased && wakeAfter.isZero() && !dagBroken && !inReview;
+        boolean ready = satisfied && !leased && !deferred && !dagBroken && !inReview;
         return new Decision(ready, blockedByCanceled, wakeAfter);
     }
 }

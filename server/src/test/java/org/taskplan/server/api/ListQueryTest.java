@@ -120,6 +120,32 @@ class ListQueryTest extends HttpApiTest {
         assertThat(names).hasSize(1);
     }
 
+    @Test
+    void expireTimeIsBoundedAndSortsUpToTheBound() throws IOException, InterruptedException {
+        ensurePlan("lqx");
+        ensureType("{\"id\":\"lqx-item\",\"idStrategy\":\"name\",\"scope\":\"plan\"}");
+        String items = "/api/v1/plans/lqx/lqx-item";
+        String late = "{\"id\":\"late\",\"expireTime\":\"9999-01-01T00:00:00Z\"}";
+        String soon = "{\"id\":\"soon\",\"expireTime\":\"2200-01-01T00:00:00Z\"}";
+        assertThat(send("POST", items, JSON_TYPE, null, late).statusCode()).isEqualTo(201);
+        assertThat(send("POST", items, JSON_TYPE, null, soon).statusCode()).isEqualTo(201);
+
+        HttpResponse<String> sorted = send("GET", items + "?sort=expireTime&limit=1", null, null, null);
+        assertThat(sorted.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(sorted.body()).get("items").get(0).get("id").stringValue())
+                .isEqualTo("soon");
+
+        String tooLate = "\"expireTime\":\"+99999-01-01T00:00:00Z\"";
+        List<HttpResponse<String>> refused = List.of(
+                send("POST", items, JSON_TYPE, null, "{\"id\":\"x\"," + tooLate + "}"),
+                send("PATCH", items + "/soon", "application/merge-patch+json", null, "{" + tooLate + "}"),
+                send("POST", "/api/v1/plans", JSON_TYPE, null, "{\"id\":\"lqy\"," + tooLate + "}"));
+        for (HttpResponse<String> response : refused) {
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(422);
+            assertThat(problemCode(response)).isEqualTo("schema_violation");
+        }
+    }
+
     private void assertInvalid(String path) throws IOException, InterruptedException {
         assertRejected(path, "invalid");
     }

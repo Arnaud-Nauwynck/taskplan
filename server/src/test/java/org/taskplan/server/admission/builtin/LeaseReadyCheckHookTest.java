@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionRequest;
@@ -15,6 +16,7 @@ import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.operators.ready.DagIndex;
+import org.taskplan.server.security.Authorizer;
 import org.taskplan.server.store.memory.InMemoryResourceStore;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -30,7 +32,8 @@ class LeaseReadyCheckHookTest {
 
     private final DagIndex index = new DagIndex();
     private final ResourceStore store = new InMemoryResourceStore(Clock.systemUTC());
-    private final LeaseReadyCheckHook hook = new LeaseReadyCheckHook(index, store, CLOCK);
+    private final LeaseReadyCheckHook hook =
+            new LeaseReadyCheckHook(index, store, CLOCK, new Authorizer(store, Set.of()));
 
     /** Stores a task in the store only: the index does not hold it yet, as when its informer lags. */
     private void storeTask(String id, String status, String... blockedBy) {

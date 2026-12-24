@@ -6,26 +6,33 @@ import java.util.Optional;
 
 /**
  * Dotted plan paths (PRD.md, Built-in type: plan): {@code a}, {@code a.b}, {@code a.b.c}. The parent of {@code a.b.c} is
- * {@code a.b}; visibility flows from parent to child only.
+ * {@code a.b}; visibility flows from parent to child only. The server root plan {@link #ROOT} is the implicit ancestor of
+ * every plan, so its objects are visible server-wide.
  */
 public final class PlanPath {
 
+    /** The server root plan: the implicit ancestor of every plan (PRD.md, Server root plan). */
+    public static final String ROOT = "root";
+
     private PlanPath() {}
 
-    /** The parent path, or empty for a top-level plan. */
+    /** The parent in the dotted path, or empty for a one-segment plan: its implicit parent {@link #ROOT} is not named. */
     public static Optional<String> parent(String plan) {
         ResourceNames.checkPlan(plan);
         int dot = plan.lastIndexOf('.');
         return dot < 0 ? Optional.empty() : Optional.of(plan.substring(0, dot));
     }
 
-    /** The plan itself followed by its ancestors, nearest first: {@code a.b.c}, {@code a.b}, {@code a}. */
+    /** The plan itself followed by its ancestors, nearest first: {@code a.b.c}, {@code a.b}, {@code a}, {@code root}. */
     public static List<String> ancestorsOrSelf(String plan) {
         List<String> chain = new ArrayList<>();
         Optional<String> current = Optional.of(ResourceNames.checkPlan(plan));
         while (current.isPresent()) {
             chain.add(current.get());
             current = parent(current.get());
+        }
+        if (!chain.contains(ROOT)) {
+            chain.add(ROOT);
         }
         return List.copyOf(chain);
     }
@@ -43,6 +50,14 @@ public final class PlanPath {
      * {@link #isAncestorOrSelf} for input that is not.
      */
     public static boolean isWithin(String plan, String ancestor) {
-        return plan.equals(ancestor) || plan.startsWith(ancestor + ".");
+        return coversEveryPlan(ancestor) || plan.equals(ancestor) || plan.startsWith(ancestor + ".");
+    }
+
+    /**
+     * True when the subtree of {@code plan} is the whole server. A store that selects subtrees by name prefix or by path
+     * must ask this first: the plans under {@link #ROOT} do not carry its name.
+     */
+    public static boolean coversEveryPlan(String plan) {
+        return ROOT.equals(plan);
     }
 }

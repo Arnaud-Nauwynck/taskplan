@@ -88,7 +88,7 @@ public final class RateLimitedWorkQueue<K> implements AutoCloseable {
                         }
                         add(key);
                     },
-                    delay.toNanos(),
+                    TimeUnit.NANOSECONDS.convert(delay), // saturates where delay.toNanos() overflows
                     TimeUnit.NANOSECONDS);
             delayed.put(key, future);
         }

@@ -229,6 +229,25 @@ public final class ResourceCodec {
         return ResourceNames.checkLabels(labels);
     }
 
+    /** The first and the last {@code expireTime} a write may set: the years RFC 3339 can write. */
+    private static final Instant MIN_EXPIRE_TIME = Instant.parse("0000-01-01T00:00:00Z");
+
+    private static final Instant MAX_EXPIRE_TIME = Instant.parse("9999-12-31T23:59:59.999999999Z");
+
+    /**
+     * Checks that an {@code expireTime} a write sets is within the years 0000 to 9999.
+     *
+     * @throws ApiExceptions.InvalidException {@code schema_violation} (422)
+     */
+    public static void checkExpireTime(Instant expireTime) {
+        if (expireTime != null && (expireTime.isBefore(MIN_EXPIRE_TIME) || expireTime.isAfter(MAX_EXPIRE_TIME))) {
+            throw new ApiExceptions.InvalidException(
+                    ErrorCode.SCHEMA_VIOLATION,
+                    "expireTime must be within the years 0000 to 9999",
+                    List.of(new ApiException.FieldError("/expireTime", "'" + expireTime + "' is out of range")));
+        }
+    }
+
     /** Parses an ISO-8601 UTC string field such as {@code expireTime}. */
     public static Instant parseTime(JsonNode value, String field) {
         if (value == null || !value.isString()) {

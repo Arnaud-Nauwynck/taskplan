@@ -72,6 +72,9 @@ final class WriteAdmission {
      * long as the write does not touch what exceeds it.
      */
     private static void checkLimits(Resource current, Resource next) {
+        if (current == null || !Objects.equals(next.expireTime(), current.expireTime())) {
+            ResourceCodec.checkExpireTime(next.expireTime());
+        }
         if (next.labels().size() > ResourceNames.MAX_RESOURCE_LABELS
                 && (current == null || !next.labels().equals(current.labels()))) {
             throw new InvalidException(

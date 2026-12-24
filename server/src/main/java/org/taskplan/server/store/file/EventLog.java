@@ -67,7 +67,7 @@ final class EventLog {
      * none. A torn or unparseable last line of the last segment is truncated; any other bad line fails.
      *
      * @param apply receives each record
-     * @param revision the revision after the records applied so far, stamped on each segment
+     * @param revision the newest event revision replayed so far, stamped on each segment
      */
     void recover(Consumer<LogRecord> apply, LongSupplier revision, int first) throws IOException {
         List<Path> found = segments();

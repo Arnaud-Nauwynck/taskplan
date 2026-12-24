@@ -96,6 +96,13 @@ class RateLimitedWorkQueueTest {
     }
 
     @Test
+    void addAfterAcceptsADelayBeyondNanosecondRange() {
+        queue.addAfter("never", Duration.ofDays(365_000));
+
+        assertThat(queue.size()).isZero();
+    }
+
+    @Test
     void addAfterWithZeroDelayQueuesNow() throws Exception {
         queue.addAfter("now", Duration.ZERO);
 

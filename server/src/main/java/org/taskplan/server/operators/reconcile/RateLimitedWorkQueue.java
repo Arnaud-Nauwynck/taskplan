@@ -28,6 +28,9 @@ public final class RateLimitedWorkQueue<K> {
 
     private record Delayed<K>(long readyAtNanos, long sequence, K key) {}
 
+    /** Longer delays are cut to this, so a ready time in nanoseconds does not overflow. */
+    private static final Duration MAX_DELAY = Duration.ofDays(36_500);
+
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
     private final ExponentialBackoff<K> backoff;
@@ -82,7 +85,8 @@ public final class RateLimitedWorkQueue<K> {
             if (shuttingDown) {
                 return;
             }
-            long readyAt = System.nanoTime() + delay.toNanos();
+            Duration capped = delay.compareTo(MAX_DELAY) > 0 ? MAX_DELAY : delay;
+            long readyAt = System.nanoTime() + capped.toNanos();
             delayed.add(new Delayed<>(readyAt, sequence++, key));
             changed.signalAll();
         } finally {

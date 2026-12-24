@@ -390,11 +390,28 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
                 .forEach(this::compact);
     }
 
+    /** Compacts the events at least {@code retainRevisions} revisions behind the current one; 0 compacts none. */
+    public void compactBeyond(long retainRevisions) {
+        if (retainRevisions <= 0) {
+            return;
+        }
+        jdbc
+                .sql("SELECT max(revision) FROM event"
+                        + " WHERE revision <= (SELECT value FROM revision WHERE id = 1) - :retain")
+                .param("retain", retainRevisions)
+                .query((rs, row) -> rs.getObject(1, Long.class))
+                .list()
+                .stream()
+                .filter(Objects::nonNull)
+                .forEach(this::compact);
+    }
+
     /**
-     * Runs {@link #compactOlderThan} every {@code interval} until {@link #close()}. Every instance may run it: compactions
-     * are serialized by the revision row lock.
+     * Runs {@link #compactOlderThan} and {@link #compactBeyond} every {@code interval} until {@link #close()}, so that
+     * whichever limit is reached first applies. Every instance may run it: compactions are serialized by the revision row
+     * lock.
      */
-    public synchronized void startCompaction(Duration retention, Duration interval) {
+    public synchronized void startCompaction(Duration retention, long retainRevisions, Duration interval) {
         if (compaction != null) {
             throw new IllegalStateException("compaction is already started");
         }
@@ -407,6 +424,7 @@ public final class PgResourceStore implements ResourceStore, AutoCloseable {
                 () -> {
                     try {
                         compactOlderThan(retention);
+                        compactBeyond(retainRevisions);
                     } catch (RuntimeException e) {
                         LOG.warn("event compaction failed; retrying at the next interval", e);
                     }

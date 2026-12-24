@@ -70,7 +70,8 @@ public final class LeaderElector implements AutoCloseable {
     private Instant lastRenewal;
 
     /**
-     * @param api the client, with a principal allowed to create, patch and delete {@code lease} in the root plan
+     * @param api the client, with a principal allowed to create, patch and delete {@code lease} in the root plan, and holding
+     *     {@code lead-operator} on {@code lease}
      * @param operator the operator name; the lease is {@code operator.<operator>}
      * @param ttl the lease lifetime; renewals run every {@code ttl / 3}
      * @param clock the local clock, used only for the give-up rule

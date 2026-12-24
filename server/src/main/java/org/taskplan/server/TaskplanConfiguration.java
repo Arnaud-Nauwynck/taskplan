@@ -81,7 +81,17 @@ class TaskplanConfiguration {
     @Bean
     @ConditionalOnProperty(prefix = "taskplan.store", name = "backend", havingValue = "file", matchIfMissing = true)
     ResourceStore fileResourceStore(Clock clock, TaskplanProperties properties) {
-        return new FileResourceStore(properties.dataDir(), clock);
+        TaskplanProperties.Store.FileBackend settings = properties.store().file();
+        return new FileResourceStore(
+                properties.dataDir(),
+                clock,
+                new FileResourceStore.Options(
+                        settings.segmentBytes(),
+                        settings.snapshotEveryWrites(),
+                        settings.snapshotOnClose(),
+                        settings.retainRevisions(),
+                        settings.eventRetention(),
+                        null));
     }
 
     /**
@@ -110,7 +120,7 @@ class TaskplanConfiguration {
         PgResourceStore.migrate(dataSource);
         PgResourceStore store = new PgResourceStore(dataSource, clock);
         TaskplanProperties.Store.Postgres settings = properties.store().postgres();
-        store.startCompaction(settings.eventRetention(), settings.compactionInterval());
+        store.startCompaction(settings.eventRetention(), settings.retainRevisions(), settings.compactionInterval());
         return store;
     }
 
@@ -479,8 +489,8 @@ class TaskplanConfiguration {
 
     /** Refuses a task claim unless the task is ready in the ready operator's DAG index (decision taskplan-hde.13). */
     @Bean
-    AdmissionHook leaseReadyCheckHook(DagIndex index, ResourceStore store, Clock clock) {
-        return new LeaseReadyCheckHook(index, store, clock);
+    AdmissionHook leaseReadyCheckHook(DagIndex index, ResourceStore store, Clock clock, Authorizer authorizer) {
+        return new LeaseReadyCheckHook(index, store, clock, authorizer);
     }
 
     @Bean

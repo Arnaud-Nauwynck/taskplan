@@ -1,6 +1,7 @@
 package org.taskplan.server.operators.ready;
 
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -9,6 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.taskplan.server.core.Resource;
 import tools.jackson.databind.JsonNode;
 
@@ -30,6 +33,11 @@ public final class DagIndex {
     /** The resource type of leases. */
     public static final String LEASE_TYPE = "lease";
 
+    /** The {@code notBefore} of a task whose stored value cannot be read: a time that never passes. */
+    static final Instant NEVER = Instant.MAX;
+
+    private static final Logger LOG = LoggerFactory.getLogger(DagIndex.class);
+
     /**
      * The fields of a task the ready computation reads, read once when the task changes.
      *
@@ -37,7 +45,7 @@ public final class DagIndex {
      * @param status the status, {@code unstarted} when absent
      * @param closeReason the close reason, or null
      * @param blockedBy the ids listed in {@code blockedBy}, in order
-     * @param notBefore the {@code notBefore} time, or null
+     * @param notBefore the {@code notBefore} time, or null; {@link #NEVER} when the stored value is not a time
      * @param parent the {@code parent} id, or null
      */
     public record TaskNode(
@@ -173,14 +181,27 @@ public final class DagIndex {
                 blockedBy.add(id);
             }
         }
-        String notBefore = text(body.path("notBefore"));
         return new TaskNode(
                 task,
                 status == null ? "unstarted" : status,
                 closeReason,
                 List.copyOf(blockedBy),
-                notBefore == null ? null : Instant.parse(notBefore),
+                notBefore(task),
                 text(body.path("parent")));
+    }
+
+    /** A value stored before writes checked it must not fail the readers: the task is then not ready. */
+    private static Instant notBefore(Resource task) {
+        String value = text(task.body().path("notBefore"));
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(value);
+        } catch (DateTimeParseException e) {
+            LOG.warn("task {} is not ready: its notBefore is not a time: {}", task.id(), value);
+            return NEVER;
+        }
     }
 
     /** The string value of {@code node}, or null when it is missing or not a string. */

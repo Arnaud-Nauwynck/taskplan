@@ -21,7 +21,9 @@ public enum Verb {
     /** Writing role, role-binding, service-account, api-key and admission-hook resources. */
     MANAGE_SECURITY("manage-security"),
     /** Sending {@code Taskplan-As}: on every type, any principal; on {@code comment} only, the agent of an own taskrun. */
-    IMPERSONATE("impersonate");
+    IMPERSONATE("impersonate"),
+    /** Creating the leader lease of an operator ({@code operator.<name>}), for external operators. */
+    LEAD_OPERATOR("lead-operator");
 
     /** The wildcard that matches every verb (or every type) in a rule. */
     public static final String WILDCARD = "*";

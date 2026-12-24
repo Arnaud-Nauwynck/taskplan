@@ -180,6 +180,46 @@ class FileResourceStoreSnapshotTest {
     }
 
     @Test
+    void eitherRetentionLimitIsEnoughToDropASegment() {
+        List<Path> archived = new ArrayList<>();
+        FileResourceStore.Options both =
+                new FileResourceStore.Options(SMALL_SEGMENTS, 0, false, 5, Duration.ofDays(1), archived::add);
+        try (FileResourceStore store = new FileResourceStore(dir, CLOCK, both)) {
+            for (int i = 0; i < 30; i++) {
+                store.create(task("e" + i, PAD_BODY));
+            }
+            store.snapshot();
+            store.create(task("last", PAD_BODY));
+            store.snapshot();
+            assertThat(archived).isNotEmpty(); // recent, but more than 5 revisions behind
+        }
+    }
+
+    @Test
+    void pruningAfterARestartKeepsTheHistoryOfTheSegmentsItKeeps() throws IOException {
+        List<Path> archived = new ArrayList<>();
+        FileResourceStore.Options byAge =
+                new FileResourceStore.Options(SMALL_SEGMENTS, 0, false, 0, Duration.ofDays(1), archived::add);
+        try (FileResourceStore store = new FileResourceStore(dir, CLOCK, byAge)) {
+            for (int i = 0; i < 30; i++) {
+                store.create(task("h" + i, PAD_BODY));
+            }
+            store.snapshot();
+        }
+        Files.setLastModifiedTime(
+                dir.resolve("log").resolve("00000001.jsonl"), FileTime.from(Instant.parse("2000-01-01T00:00:00Z")));
+        try (FileResourceStore reopened = new FileResourceStore(dir, CLOCK, byAge)) {
+            reopened.create(task("after", PAD_BODY));
+            reopened.snapshot();
+            assertThat(archived).extracting(p -> p.getFileName().toString()).containsExactly("00000001.jsonl");
+            // only the first segment's events are gone, not everything up to the snapshot loaded at start
+            List<Event> kept = new ArrayList<>();
+            reopened.watch(20, kept::add).close();
+            assertThat(kept).hasSize(11);
+        }
+    }
+
+    @Test
     void snapshotsAreTakenInTheBackgroundAndOnCloseWithoutLosingWrites() throws Exception {
         int threads = 8;
         int perThread = 100;
