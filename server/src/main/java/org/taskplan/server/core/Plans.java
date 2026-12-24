@@ -160,7 +160,10 @@ public final class Plans {
         }
     }
 
-    /** True when the plan still has sub-plans or resources of any served type. */
+    /**
+     * True when the plan still has sub-plans or resources of any defined type. It reads only the store, so a commit guard
+     * may call it.
+     */
     public boolean hasContents(String plan) {
         for (Resource candidate : store.list(new ListQuery(TYPE, Set.of(plan), true, null, null, 0, null))
                 .items()) {
@@ -168,7 +171,7 @@ public final class Plans {
                 return true;
             }
         }
-        for (String type : types.names()) {
+        for (String type : types.storedNames()) {
             if (!store.list(new ListQuery(type, Set.of(plan), true, null, null, 0, null))
                     .items()
                     .isEmpty()) {

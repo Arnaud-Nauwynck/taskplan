@@ -163,6 +163,20 @@
         "tags" : [
           "plan"
         ],
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name" : "dryRun",
+            "in" : "query",
+            "description" : "Check the write, admission included, without storing it.",
+            "schema" : {
+              "type" : "boolean",
+              "default" : false
+            }
+          }
+        ],
         "requestBody" : {
           "required" : true,
           "content" : {
@@ -206,6 +220,9 @@
           },
           "409" : {
             "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
           },
           "default" : {
             "$ref" : "#/components/responses/Error"
@@ -255,6 +272,140 @@
           }
         }
       },
+      "put" : {
+        "operationId" : "replacePlan",
+        "summary" : "Replace a plan",
+        "tags" : [
+          "plan"
+        ],
+        "description" : "Needs the expected version, in If-Match or in the version member; both must agree if sent.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "dryRun",
+            "in" : "query",
+            "description" : "Check the write, admission included, without storing it.",
+            "schema" : {
+              "type" : "boolean",
+              "default" : false
+            }
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Plan_Replace"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
+      "patch" : {
+        "operationId" : "patchPlan",
+        "summary" : "Change some fields of a plan",
+        "tags" : [
+          "plan"
+        ],
+        "description" : "JSON merge-patch (RFC 7396): null removes a field, arrays are replaced whole.",
+        "parameters" : [
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "dryRun",
+            "in" : "query",
+            "description" : "Check the write, admission included, without storing it.",
+            "schema" : {
+              "type" : "boolean",
+              "default" : false
+            }
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/merge-patch+json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Api_MergePatch"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The resource",
+            "headers" : {
+              "ETag" : {
+                "description" : "The version, quoted.",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/BadRequest"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          },
+          "422" : {
+            "$ref" : "#/components/responses/Unprocessable"
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          }
+        }
+      },
       "delete" : {
         "operationId" : "deletePlan",
         "summary" : "Delete a plan; returns its last state",
@@ -266,6 +417,18 @@
             "name" : "cascade",
             "in" : "query",
             "description" : "Also delete the sub-plans and resources (admin only). Without it a plan that is not empty is refused with 409.",
+            "schema" : {
+              "type" : "boolean",
+              "default" : false
+            }
+          },
+          {
+            "$ref" : "#/components/parameters/IfMatch"
+          },
+          {
+            "name" : "dryRun",
+            "in" : "query",
+            "description" : "Check the write, admission included, without storing it.",
             "schema" : {
               "type" : "boolean",
               "default" : false
@@ -307,7 +470,7 @@
             "$ref" : "#/components/responses/Error"
           },
           "202" : {
-            "description" : "The plan was not empty: it is terminating and is removed once its contents are deleted",
+            "description" : "The plan is terminating: it is removed once its contents and finalizers are gone",
             "headers" : {
               "ETag" : {
                 "description" : "The version, quoted.",
@@ -7328,11 +7491,47 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "From this time on the resource is absent."
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
           }
         },
         "required" : [
           "id"
         ]
+      },
+      "Plan_Replace" : {
+        "type" : "object",
+        "description" : "The whole new state; fields left out are removed. Plan_Body has the full rules of the body.",
+        "properties" : {
+          "version" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "The version to replace, when If-Match is not sent."
+          },
+          "labels" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "expireTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "From this time on the resource is absent."
+          },
+          "finalizers" : {
+            "type" : "array",
+            "description" : "Names that block the removal of a deleted resource until they are removed.",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
       },
       "AdmissionHook_Body" : {
         "type" : "object",

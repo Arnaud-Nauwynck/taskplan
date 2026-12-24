@@ -28,6 +28,7 @@ import type {
   OidcClient,
   Plan,
   PlanCreate,
+  PlanReplace,
   ResourceList,
   Role,
   RoleBinding,
@@ -132,8 +133,8 @@ export class ApiService {
   }
 
   /** Create a plan under an existing parent plan. */
-  createPlan(body: PlanCreate): Observable<Plan> {
-    return this.http.request<Plan>('POST', `${this.base}/plans`, { body });
+  createPlan(body: PlanCreate, options: { dryRun?: boolean; idempotencyKey?: string } = {}): Observable<Plan> {
+    return this.http.request<Plan>('POST', `${this.base}/plans`, { body, params: queryParams({ dryRun: options.dryRun }), headers: headerValues({ "Idempotency-Key": options.idempotencyKey }) });
   }
 
   /** Get a plan. */
@@ -141,9 +142,19 @@ export class ApiService {
     return this.http.request<Plan>('GET', `${this.base}/plans/${encodeURIComponent(plan)}`);
   }
 
+  /** Replace a plan. */
+  replacePlan(plan: string, body: PlanReplace, options: { dryRun?: boolean; ifMatch?: string } = {}): Observable<Plan> {
+    return this.http.request<Plan>('PUT', `${this.base}/plans/${encodeURIComponent(plan)}`, { body, params: queryParams({ dryRun: options.dryRun }), headers: headerValues({ "If-Match": options.ifMatch }) });
+  }
+
+  /** Change some fields of a plan. */
+  patchPlan(plan: string, body: MergePatch, options: { dryRun?: boolean; ifMatch?: string } = {}): Observable<Plan> {
+    return this.http.request<Plan>('PATCH', `${this.base}/plans/${encodeURIComponent(plan)}`, { body, params: queryParams({ dryRun: options.dryRun }), headers: headerValues({ "If-Match": options.ifMatch, 'Content-Type': 'application/merge-patch+json' }) });
+  }
+
   /** Delete a plan; returns its last state. */
-  deletePlan(plan: string, options: { cascade?: boolean } = {}): Observable<Plan> {
-    return this.http.request<Plan>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}`, { params: queryParams({ cascade: options.cascade }) });
+  deletePlan(plan: string, options: { cascade?: boolean; dryRun?: boolean; ifMatch?: string } = {}): Observable<Plan> {
+    return this.http.request<Plan>('DELETE', `${this.base}/plans/${encodeURIComponent(plan)}`, { params: queryParams({ cascade: options.cascade, dryRun: options.dryRun }), headers: headerValues({ "If-Match": options.ifMatch }) });
   }
 
   /** Outputs of the preceding tasks of a task: its blockedBy predecessors, and optionally its parents. */

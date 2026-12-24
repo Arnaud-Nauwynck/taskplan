@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.taskplan.client.Json;
@@ -50,8 +51,10 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>heartbeat every TTL/3: renew each lease and mirror {@code lastHeartbeatTime} on its workspace;
  *   <li>provision each slot and keep it provisioned ({@link #reconcile}): at start, then every TTL/3; a workspace left
  *       {@code cleaning} by a read-write run has its work kept (branch or {@code artifact}) and its slot reset;
- *   <li>run one informer per slot on the tasks bound to that workspace ({@code fieldSelector=workspace=<id>}). The
- *       informer only logs bindings: running the bound tasks (with {@link ShellExecutor} or {@link PromptExecutor}) is taskplan-98b.12.
+ *   <li>run one informer per slot on the tasks bound to that workspace ({@code fieldSelector=workspace=<id>}): it logs the
+ *       bindings, and a bound task that can now run wakes the slot's loop, which runs it ({@link TaskRuns}). The loop also
+ *       passes every TTL/3, should an event be missed, and at once after a run, to clean the workspace and take the next
+ *       task. A {@code pull} slot claims unbound tasks, which this informer does not see: it finds them on those passes.
  * </ol>
  *
  * <p>Each workspace and each running taskrun carries the finalizer {@code runner.taskplan/cleanup}. A deleted workspace
@@ -187,6 +190,8 @@ public final class Runner {
 
     private final Provisioner provisioner;
     private final Map<String, Object> slotLocks = new ConcurrentHashMap<>();
+    /** Ends the pause between two passes of a slot's loop, by workspace: released when a bound task can run. */
+    private final Map<String, Semaphore> wakeups = new ConcurrentHashMap<>();
     /** The spec whose provisioning failed, by workspace: it is not tried again until the pool changes. */
     private final Map<String, Provisioner.Spec> failed = new ConcurrentHashMap<>();
     /** The workspaces seen once: a draining one is reactivated only when the runner starts. */
@@ -384,7 +389,7 @@ public final class Runner {
         return false;
     }
 
-    /** Logs the tasks bound to a held workspace, until {@link #closeInformer}. */
+    /** Watches the tasks bound to a held workspace, until {@link #closeInformer}. */
     private void startInformer(String workspace) {
         synchronized (lifecycle) {
             if (stopped || informers.containsKey(workspace)) {
@@ -400,6 +405,17 @@ public final class Runner {
             @Override
             public void onAdd(Resource task) {
                 log.info("task.bound", "task", task.id(), "workspace", workspace);
+                if (TaskRuns.isRunnable(task)) {
+                    wakeup(workspace).release();
+                }
+            }
+
+            @Override
+            public void onUpdate(Resource before, Resource task) {
+                // On the change only: a task that stays runnable but cannot be claimed is left to the periodic pass.
+                if (!TaskRuns.isRunnable(before) && TaskRuns.isRunnable(task)) {
+                    wakeup(workspace).release();
+                }
             }
 
             @Override
@@ -423,6 +439,10 @@ public final class Runner {
         }
     }
 
+    private Semaphore wakeup(String workspace) {
+        return wakeups.computeIfAbsent(workspace, id -> new Semaphore(0));
+    }
+
     /** Serves one slot until the runner stops: provisions it and runs its tasks while held, else takes it again. */
     private void reconcileLoop(String workspace) {
         try {
@@ -431,10 +451,13 @@ public final class Runner {
                     takeAgain(workspace);
                     continue;
                 }
+                boolean again = false;
                 try {
+                    // This pass sees everything reported so far: only a later event calls for another one.
+                    wakeup(workspace).drainPermits();
                     reconcile(workspace);
                     if (taskRuns != null && held.contains(workspace)) {
-                        runTask(workspace);
+                        again = runTask(workspace);
                     }
                     // A shutdown during a run does not interrupt this thread: it must not sleep on.
                     if (stopping()) {
@@ -446,7 +469,9 @@ public final class Runner {
                     }
                     log.warn("provision.error", "workspace", workspace, "message", String.valueOf(e.getMessage()));
                 }
-                Thread.sleep(config.heartbeatPeriod());
+                if (!again) {
+                    wakeup(workspace).tryAcquire(config.heartbeatPeriod().toNanos(), TimeUnit.NANOSECONDS);
+                }
             }
         } catch (InterruptedException e) {
             // shutdown
@@ -490,11 +515,13 @@ public final class Runner {
      * Runs at most one task on the workspace, unless the runner is stopping. Meanwhile a shutdown does not interrupt this
      * thread: an interrupted thread sends no request, so the run could not be reported. The run sees the shutdown through
      * {@link #stopping} and cancels itself.
+     *
+     * @return whether the next pass is due at once: a bound task ran, so the workspace is to be cleaned and others may wait
      */
-    private void runTask(String workspace) throws InterruptedException {
+    private boolean runTask(String workspace) throws InterruptedException {
         synchronized (lifecycle) {
             if (stopped) {
-                return;
+                return false;
             }
             runningTasks.add(Thread.currentThread());
         }
@@ -502,10 +529,11 @@ public final class Runner {
             JsonNode pool = readPool();
             Path dir = WorkspaceProvisioner.slotPath(config.root(), workspaces.indexOf(workspace) + 1);
             if (MODE_PULL.equals(Json.text(pool.get("mode")))) {
+                // No pass at once: a failed run stays ready, and would be claimed again without a pause.
                 taskRuns.pullOne(workspace, dir, pool);
-            } else {
-                taskRuns.runOne(workspace, dir, pool);
+                return false;
             }
+            return taskRuns.runOne(workspace, dir, pool);
         } finally {
             synchronized (lifecycle) {
                 runningTasks.remove(Thread.currentThread());

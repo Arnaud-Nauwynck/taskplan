@@ -141,15 +141,33 @@ public final class OpenApiGenerator {
         errors(listPlans, 400, 403);
         ObjectNode create =
                 operation(plans, "post", "createPlan", "plan", "Create a plan under an existing parent plan");
+        parameters(create, "IdempotencyKey");
+        dryRunParameter(create);
         body(create, JSON, ref("Plan_Create"));
         written(create, "201", "Plan", true);
-        errors(create, 400, 404, 409);
+        errors(create, 400, 404, 409, 422);
 
         ObjectNode plan = paths.putObject("/plans/{plan}");
         parameters(plan, "Plan");
         ObjectNode get = operation(plan, "get", "getPlan", "plan", "Get a plan");
         written(get, "200", "Plan", false);
         errors(get, 400, 404);
+        ObjectNode replacePlan = operation(plan, "put", "replacePlan", "plan", "Replace a plan");
+        replacePlan.put(
+                "description",
+                "Needs the expected version, in If-Match or in the version member; both must agree if sent.");
+        parameters(replacePlan, "IfMatch");
+        dryRunParameter(replacePlan);
+        body(replacePlan, JSON, ref("Plan_Replace"));
+        written(replacePlan, "200", "Plan", false);
+        errors(replacePlan, 400, 404, 409, 422);
+        ObjectNode patchPlan = operation(plan, "patch", "patchPlan", "plan", "Change some fields of a plan");
+        patchPlan.put("description", "JSON merge-patch (RFC 7396): null removes a field, arrays are replaced whole.");
+        parameters(patchPlan, "IfMatch");
+        dryRunParameter(patchPlan);
+        body(patchPlan, "application/merge-patch+json", ref("Api_MergePatch"));
+        written(patchPlan, "200", "Plan", false);
+        errors(patchPlan, 400, 404, 409, 422);
         ObjectNode delete = operation(plan, "delete", "deletePlan", "plan", "Delete a plan; returns its last state");
         queryParameter(
                 parametersOf(delete),
@@ -157,9 +175,11 @@ public final class OpenApiGenerator {
                 schema("boolean").put("default", false),
                 "Also delete the sub-plans and resources (admin only). Without it a plan that is not empty is refused"
                         + " with 409.");
+        parameters(delete, "IfMatch");
+        dryRunParameter(delete);
         written(delete, "200", "Plan", false);
         errors(delete, 400, 403, 404, 409);
-        accepted(delete, "The plan was not empty: it is terminating and is removed once its contents are deleted");
+        accepted(delete, "The plan is terminating: it is removed once its contents and finalizers are gone");
 
         ObjectNode taskContext = paths.putObject("/plans/{plan}/task/{id}/context");
         parameters(taskContext, "Plan", "Id");
@@ -503,14 +523,13 @@ public final class OpenApiGenerator {
             create.putArray("required").add("id");
         }
         writableMembers(createProperties);
-        if (!type.equals(Plans.TYPE)) {
+        if (type.equals(Plans.TYPE)) {
+            finalizersMember(createProperties); // a plan cannot have owners
+        } else {
             ownershipMembers(createProperties);
         }
         schemas.set(name + "_Create", BodySchemas.merge(create, body));
 
-        if (type.equals(Plans.TYPE)) {
-            return; // plans cannot be replaced
-        }
         ObjectNode replace = schema("object");
         replace.put(
                 "description",
@@ -522,7 +541,11 @@ public final class OpenApiGenerator {
                 .put("format", "int64")
                 .put("description", "The version to replace, when If-Match is not sent.");
         writableMembers(replaceProperties);
-        ownershipMembers(replaceProperties);
+        if (type.equals(Plans.TYPE)) {
+            finalizersMember(replaceProperties);
+        } else {
+            ownershipMembers(replaceProperties);
+        }
         schemas.set(name + "_Replace", BodySchemas.merge(replace, body));
     }
 
@@ -727,11 +750,23 @@ public final class OpenApiGenerator {
         return envelope;
     }
 
-    /** The garbage collection fields a client may set; a plan create ignores them. */
+    private static void dryRunParameter(ObjectNode operation) {
+        queryParameter(
+                parametersOf(operation),
+                "dryRun",
+                schema("boolean").put("default", false),
+                "Check the write, admission included, without storing it.");
+    }
+
+    /** The garbage collection fields a client may set. */
     private static void ownershipMembers(ObjectNode properties) {
         ObjectNode owners = properties.putObject("ownerReferences").put("type", "array");
         owners.put("description", "The resources that own this one.");
         owners.set("items", ref("Api_OwnerReference"));
+        finalizersMember(properties);
+    }
+
+    private static void finalizersMember(ObjectNode properties) {
         ObjectNode finalizers = properties.putObject("finalizers").put("type", "array");
         finalizers.put("description", "Names that block the removal of a deleted resource until they are removed.");
         finalizers.putObject("items").put("type", "string");

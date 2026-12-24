@@ -174,19 +174,20 @@ final class TaskRuns {
      *
      * @param dir the slot directory
      * @param pool the workspace-pool, as read from the server
+     * @return whether a command was run; a failed run unbinds its task, so it is not offered here again by itself
      * @throws InterruptedException when the runner's thread is interrupted; the run in progress is then canceled first
      */
-    void runOne(String workspace, Path dir, JsonNode pool) throws InterruptedException {
+    boolean runOne(String workspace, Path dir, JsonNode pool) throws InterruptedException {
         if (stopping.getAsBoolean() || !isIdle(workspace)) {
-            return;
+            return false;
         }
         for (Resource task : candidates(workspace)) {
             Claim claim = claim(task, workspace);
             if (claim != null) {
-                runClaimed(task, claim, workspace, dir, pool);
-                return;
+                return runClaimed(task, claim, workspace, dir, pool);
             }
         }
+        return false;
     }
 
     /**
@@ -273,6 +274,11 @@ final class TaskRuns {
                     "message",
                     "no shellCommand: the shell executor never runs spec");
         }
+    }
+
+    /** Whether a bound task waits for its runner: it has not started and has a command. */
+    static boolean isRunnable(Resource task) {
+        return unstarted(task) && hasCommand(task);
     }
 
     /** A task without a status is unstarted: the ready computation reads it so. */
@@ -406,8 +412,12 @@ final class TaskRuns {
         }
     }
 
-    /** Admits the workspace, runs the command and reports; undoes the claim when it cannot. */
-    private void runClaimed(Resource task, Claim claim, String workspace, Path dir, JsonNode pool)
+    /**
+     * Admits the workspace, runs the command and reports; undoes the claim when it cannot.
+     *
+     * @return whether the command was run and its run reported
+     */
+    private boolean runClaimed(Resource task, Claim claim, String workspace, Path dir, JsonNode pool)
             throws InterruptedException {
         Resource run = claim.run();
         String runId = run.id();
@@ -424,10 +434,11 @@ final class TaskRuns {
                         "taskrun.end", task.id(), () -> finishTaskrun(run.plan(), runId, CANCELED, "error", null, end));
                 untilDone("task.unclaim", task.id(), () -> unclaim(task.plan(), task.id()));
                 untilDone("lease.release", task.id(), () -> releaseLease(task.plan(), task.id()));
-                return;
+                return false;
             }
             recordRun.accept(workspace, new RunRef(run.plan(), runId, task.id()));
             execute(task, claim, workspace, dir, pool);
+            return true;
         } catch (ApiException e) {
             log.error(
                     "task.run.failed",
@@ -442,6 +453,7 @@ final class TaskRuns {
             untilDone("usage.release", task.id(), () -> releaseUsage(workspace, runId));
             untilDone("lease.release", task.id(), () -> releaseLease(task.plan(), task.id()));
             untilDone("task.unclaim", task.id(), () -> unclaim(task.plan(), task.id()));
+            return false;
         }
     }
 

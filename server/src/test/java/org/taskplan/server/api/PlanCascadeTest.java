@@ -60,6 +60,32 @@ class PlanCascadeTest extends HttpApiTest {
     }
 
     @Test
+    void cascadeWaitsForTheFinalizersOfASubPlan() throws IOException, InterruptedException {
+        ensurePlan("pc.f");
+        HttpResponse<String> held = send(
+                "POST", "/api/v1/plans", JSON_TYPE, null, "{\"id\":\"pc.f.g\",\"finalizers\":[\"" + FINALIZER + "\"]}");
+        assertThat(held.statusCode()).as(held.body()).isEqualTo(201);
+        assertThat(send("DELETE", "/api/v1/plans/pc.f?cascade=true", null, null, null)
+                        .statusCode())
+                .isEqualTo(202);
+
+        HttpResponse<String> marked = null;
+        for (int i = 0; i < 100; i++) {
+            marked = send("GET", "/api/v1/plans/pc.f.g", null, null, null);
+            if (marked.body().contains("deletionTime")) {
+                break;
+            }
+            Thread.sleep(100);
+        }
+        assertThat(marked.body()).contains("deletionTime");
+
+        String etag = marked.headers().firstValue("ETag").orElseThrow();
+        HttpResponse<String> cleared = send("PATCH", "/api/v1/plans/pc.f.g", PATCH_TYPE, etag, "{\"finalizers\":[]}");
+        assertThat(cleared.statusCode()).as(cleared.body()).isEqualTo(200);
+        awaitStatus("/api/v1/plans/pc.f", status -> status == 404);
+    }
+
+    @Test
     void terminatingPlanRefusesCreatesUntilItsSubtreeIsGone() throws IOException, InterruptedException {
         ensurePlan("pc.c");
         ensurePlan("pc.c.d");

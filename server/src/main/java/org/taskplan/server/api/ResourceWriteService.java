@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.taskplan.server.admission.AdmissionHookRegistry;
 import org.taskplan.server.admission.AdmissionRequest;
@@ -19,6 +20,8 @@ import org.taskplan.server.api.WriteAdmission.Admitted;
 import org.taskplan.server.core.ApiExceptions.ForbiddenException;
 import org.taskplan.server.core.ApiExceptions.IdempotencyMismatchException;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
+import org.taskplan.server.core.ApiExceptions.NotFoundException;
+import org.taskplan.server.core.ApiExceptions.PlanNotEmptyException;
 import org.taskplan.server.core.ApiExceptions.VersionConflictException;
 import org.taskplan.server.core.IdGenerator;
 import org.taskplan.server.core.IdempotencyCache;
@@ -27,6 +30,7 @@ import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.MergePatch;
 import org.taskplan.server.core.Mutation;
 import org.taskplan.server.core.OwnerReference;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.Plans;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceCodec;
@@ -48,13 +52,13 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Create, replace, merge-patch and delete of any resource type: authorization, validation, admission and the commit. It
+ * Create, replace, merge-patch and delete of any resource type and of plans: authorization, validation, admission and the commit. It
  * knows nothing of HTTP responses; {@link ResourceController} builds them.
  */
 final class ResourceWriteService {
 
-    /** Attempts of an unconditional merge-patch before it reports a conflict. */
-    static final int MAX_PATCH_ATTEMPTS = 10;
+    /** Attempts of an unconditional merge-patch or delete before it reports a conflict. */
+    static final int MAX_WRITE_ATTEMPTS = 10;
 
     private static final String WORKSPACE_TYPE = "workspace";
     private static final String TASKRUN_TYPE = "taskrun";
@@ -109,9 +113,42 @@ final class ResourceWriteService {
         plans.requireNotTerminating(plan);
         ObjectNode node = RequestBodies.parseObject(body);
         authorizer.checkResource(type, Verb.CREATE, plan, null, node, true);
+        return idempotent(
+                plan, type, idempotencyKey, dryRun, node, () -> createResource(plan, type, definition, node, dryRun));
+    }
+
+    /**
+     * Creates a plan (PRD.md, Built-in type: plan). The body carries the id as a dotted path; its parent must already
+     * exist, a top-level plan has no parent to check. A plan is not a registered type, so it has no schema; everything
+     * else is as for any resource.
+     */
+    Created createPlan(String idempotencyKey, boolean dryRun, byte[] body) {
+        authorizer.checkWrite(Plans.TYPE, Verb.CREATE);
+        ObjectNode node = RequestBodies.parseObject(body);
+        JsonNode requested = node.get("id");
+        if (requested == null || !requested.isString()) {
+            throw new InvalidException("a plan needs a string id: its dotted path");
+        }
+        String id = ResourceNames.checkPlan(requested.stringValue());
+        PlanPath.parent(id).ifPresent(plans::requireExists);
+        plans.requireNotTerminating(id);
+        return idempotent(id, Plans.TYPE, idempotencyKey, dryRun, node, () -> createPlanResource(id, node, dryRun));
+    }
+
+    /**
+     * Runs {@code create} once per idempotency key: a repeat of the same request returns the first result. The
+     * fingerprint is taken from {@code node} before {@code create} consumes it.
+     */
+    private Created idempotent(
+            String plan,
+            String type,
+            String idempotencyKey,
+            boolean dryRun,
+            ObjectNode node,
+            Supplier<Created> create) {
         // A dry run persists nothing, so it is not recorded under the idempotency key either.
         if (idempotencyKey == null || dryRun) {
-            return createResource(plan, type, definition, node, dryRun);
+            return create.get();
         }
         String key = checkIdempotencyKey(idempotencyKey);
         String fingerprint = IdempotencyCache.fingerprint(plan, type, node.toString());
@@ -128,7 +165,7 @@ final class ResourceWriteService {
                 // The secret of an api-key is not kept, so a replay returns the key without it.
                 return new Created(first.get().resource(), null);
             }
-            Created created = createResource(plan, type, definition, node, false);
+            Created created = create.get();
             reservation.record(fingerprint, created.resource());
             return created;
         }
@@ -211,13 +248,65 @@ final class ResourceWriteService {
         }
         boolean named = requestedId != null;
         List<Resource> stored = store.commit(List.of(new Mutation.Create(admitted.resource())), () -> {
-            // checked again where no concurrent create can come between the check and the commit
+            // checked again where no concurrent write can come between the check and the commit
+            plans.requireExists(plan);
+            plans.requireNotTerminating(plan);
+            types.requireStored(type);
             if (named) {
                 plans.requireUniqueInTree(type, plan, id);
             }
             admitted.recheck().run();
         });
         return new Created(stored.getFirst(), secret);
+    }
+
+    /** Like {@link #createResource}, for a plan; {@code node} is consumed. */
+    private Created createPlanResource(String id, ObjectNode node, boolean dryRun) {
+        node.remove("id");
+        ResourceCodec.Input input = ResourceCodec.parseInput(node);
+        Instant now = clock.instant();
+        Resource candidate = new Resource(
+                Plans.TYPE,
+                id,
+                id,
+                0,
+                now,
+                now,
+                RequestActor.actor(),
+                RequestActor.actor(),
+                labelsOf(input),
+                input.expireTime(),
+                input.body(),
+                orEmpty(input.ownerReferences()),
+                orEmpty(input.finalizers()),
+                null);
+        Admitted admitted = admission.admit(
+                AdmissionRequest.Verb.CREATE,
+                Plans.TYPE,
+                id,
+                id,
+                null,
+                candidate,
+                dryRun,
+                ResourceWriteService::checkPlanResource);
+        if (dryRun) {
+            return new Created(admitted.resource(), null);
+        }
+        List<Resource> stored = store.commit(List.of(new Mutation.Create(admitted.resource())), () -> {
+            // the parent may have been deleted, or a cascade started, since the checks above
+            PlanPath.parent(id).ifPresent(plans::requireExists);
+            plans.requireNotTerminating(id);
+            admitted.recheck().run();
+        });
+        return new Created(stored.getFirst(), null);
+    }
+
+    /** A plan cannot have owners: the garbage collector does not collect plans, so they would be without effect. */
+    private static void checkPlanResource(Resource plan) {
+        if (!plan.ownerReferences().isEmpty()) {
+            throw new InvalidException("a plan cannot have ownerReferences");
+        }
+        TemporalFields.validate(Plans.TYPE, null, plan.body());
     }
 
     /**
@@ -337,7 +426,7 @@ final class ResourceWriteService {
                 return storeUpdate(admitted, expected == null ? current.version() : expected);
             } catch (VersionConflictException conflict) {
                 // With an If-Match the conflict is the answer; without one, re-read the latest version and merge again.
-                if (expected != null || attempt >= MAX_PATCH_ATTEMPTS) {
+                if (expected != null || attempt >= MAX_WRITE_ATTEMPTS) {
                     throw conflict;
                 }
             }
@@ -350,6 +439,25 @@ final class ResourceWriteService {
         authorizer.checkWrite(type, Verb.DELETE);
         boolean orphan = parseOrphan(propagation);
         Long expected = ifMatch == null ? null : RequestBodies.parseEtag(ifMatch);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return deleteLatest(plan, type, id, expected, dryRun, orphan, force);
+            } catch (VersionConflictException conflict) {
+                // With an If-Match the conflict is the answer; without one, re-read the latest version and decide
+                // again.
+                if (expected != null || attempt >= MAX_WRITE_ATTEMPTS) {
+                    throw conflict;
+                }
+            }
+        }
+    }
+
+    /**
+     * One attempt of a delete: reads the object, decides how to delete it and writes against the version read, so a write
+     * in between (a new finalizer, another change) is a version conflict rather than lost.
+     */
+    private Deleted deleteLatest(
+            String plan, String type, String id, Long expected, boolean dryRun, boolean orphan, boolean force) {
         Resource last = plans.findWritable(type, plan, id);
         authorizer.checkResource(type, Verb.DELETE, plan, id, last.body(), true);
         if (type.equals(TypeCatalog.DEFINITION_TYPE)) {
@@ -358,24 +466,22 @@ final class ResourceWriteService {
         if (type.equals(WORKSPACE_TYPE)) {
             busyWorkspace.check(last, force);
         }
-        admission.admit(AdmissionRequest.Verb.DELETE, type, plan, id, last, null, dryRun, r -> {});
+        Admitted admitted = admission.admit(AdmissionRequest.Verb.DELETE, type, plan, id, last, null, dryRun, r -> {});
+        if (expected != null) {
+            checkExpectedVersion(last, expected);
+        }
         boolean addOrphan = orphan && !last.finalizers().contains(Resource.ORPHAN_FINALIZER);
         if (last.finalizers().isEmpty() && !orphan) {
-            if (dryRun) {
-                if (expected != null) {
-                    checkExpectedVersion(last, expected);
-                }
-                return new Deleted(last, false);
+            if (!dryRun) {
+                store.commit(
+                        List.of(new Mutation.Delete(ResourceKey.of(last), last.version())),
+                        deleteGuard(last, admitted.recheck()));
             }
-            store.delete(ResourceKey.of(last), expected);
             return new Deleted(last, false);
         }
         // Finalizers present (or orphan): the object stays until its finalizers are gone.
         if (last.isDeleting() && !addOrphan) {
             // Already being deleted: nothing to change, so a repeated delete writes nothing.
-            if (expected != null) {
-                checkExpectedVersion(last, expected);
-            }
             return new Deleted(last, true);
         }
         List<String> finalizers = new ArrayList<>(last.finalizers());
@@ -399,12 +505,118 @@ final class ResourceWriteService {
                 finalizers,
                 last.deletionTime() != null ? last.deletionTime() : now);
         if (dryRun) {
-            if (expected != null) {
-                checkExpectedVersion(last, expected);
-            }
             return new Deleted(marked, true);
         }
-        return new Deleted(store.update(marked, expected), true);
+        Resource stored = store.commit(
+                        List.of(new Mutation.Update(marked, last.version())), deleteGuard(last, admitted.recheck()))
+                .getFirst();
+        return new Deleted(stored, true);
+    }
+
+    /**
+     * Deletes a plan. An empty plan without finalizers is removed at once. With finalizers it gets its
+     * {@code deletionTime} and goes once they are removed. A plan that is not empty needs {@code cascade}: it is marked
+     * the same way, and the garbage collector empties and removes it.
+     */
+    Deleted deletePlan(String id, boolean cascade, String ifMatch, boolean dryRun) {
+        authorizer.checkWrite(Plans.TYPE, Verb.DELETE);
+        Long expected = ifMatch == null ? null : RequestBodies.parseEtag(ifMatch);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return deleteLatestPlan(id, cascade, expected, dryRun);
+            } catch (VersionConflictException conflict) {
+                // the plan changed since it was read: read it again and decide again
+                if (expected != null || attempt >= MAX_WRITE_ATTEMPTS) {
+                    throw conflict;
+                }
+            } catch (PlanNotEmptyException notEmpty) {
+                // something was created in the plan before the commit: a cascade goes on with a non-empty plan
+                if (!cascade || attempt >= MAX_WRITE_ATTEMPTS) {
+                    throw notEmpty;
+                }
+            }
+        }
+    }
+
+    /** One attempt of a plan delete, written against the version read. */
+    private Deleted deleteLatestPlan(String id, boolean cascade, Long expected, boolean dryRun) {
+        ResourceNames.checkPlan(id);
+        Resource last =
+                plans.find(id).orElseThrow(() -> new NotFoundException("plan '" + id + "' does not exist", null));
+        if (PlanPath.ROOT.equals(id)) {
+            throw new InvalidException("the server root plan cannot be deleted");
+        }
+        boolean empty = !plans.hasContents(id);
+        if (!empty) {
+            if (!cascade) {
+                throw new PlanNotEmptyException(id);
+            }
+            authorizer.checkAllTypes(Verb.DELETE);
+        }
+        Admitted admitted =
+                admission.admit(AdmissionRequest.Verb.DELETE, Plans.TYPE, id, id, last, null, dryRun, r -> {});
+        if (expected != null) {
+            checkExpectedVersion(last, expected);
+        }
+        if (empty && last.finalizers().isEmpty()) {
+            if (!dryRun) {
+                store.commit(List.of(new Mutation.Delete(ResourceKey.of(last), last.version())), () -> {
+                    requireEmpty(id);
+                    admitted.recheck().run();
+                });
+            }
+            return new Deleted(last, false);
+        }
+        if (last.isDeleting()) {
+            return new Deleted(last, true);
+        }
+        Instant now = clock.instant();
+        Resource terminating = new Resource(
+                last.type(),
+                last.plan(),
+                last.id(),
+                last.version(),
+                last.createdTime(),
+                now,
+                last.createdBy(),
+                RequestActor.actor(),
+                last.labels(),
+                last.expireTime(),
+                last.body(),
+                last.ownerReferences(),
+                last.finalizers(),
+                now);
+        if (dryRun) {
+            return new Deleted(terminating, true);
+        }
+        Resource stored = store.commit(List.of(new Mutation.Update(terminating, last.version())), () -> {
+                    if (!cascade) {
+                        requireEmpty(id);
+                    }
+                    admitted.recheck().run();
+                })
+                .getFirst();
+        return new Deleted(stored, true);
+    }
+
+    private void requireEmpty(String plan) {
+        if (plans.hasContents(plan)) {
+            throw new PlanNotEmptyException(plan);
+        }
+    }
+
+    /**
+     * The commit guard of a delete: a type is checked again for resources, which a concurrent create may have added since
+     * the first check.
+     */
+    private Runnable deleteGuard(Resource target, Runnable recheck) {
+        if (!TypeCatalog.DEFINITION_TYPE.equals(target.type())) {
+            return recheck;
+        }
+        return () -> {
+            types.validateDelete(target);
+            recheck.run();
+        };
     }
 
     /** {@code background} (the default) or {@code orphan}: true for orphan; other values are rejected. */
@@ -427,6 +639,10 @@ final class ResourceWriteService {
             Resource candidate,
             boolean dryRun) {
         return admission.admit(verb, type, plan, id, current, candidate, dryRun, r -> {
+            if (Plans.TYPE.equals(type)) {
+                checkPlanResource(r);
+                return;
+            }
             types.validateBody(type, r.body());
             TemporalFields.validate(type, current.body(), r.body());
             if (type.equals(TypeCatalog.DEFINITION_TYPE)) {
@@ -463,8 +679,16 @@ final class ResourceWriteService {
      */
     private Resource storeUpdate(Admitted admitted, Long expected) {
         Resource resource = admitted.resource();
-        if (resource.isDeleting() && resource.finalizers().isEmpty()) {
-            store.commit(List.of(new Mutation.Delete(ResourceKey.of(resource), expected)), admitted.recheck());
+        boolean isPlan = Plans.TYPE.equals(resource.type());
+        // A terminating plan that still has contents stays: the garbage collector removes it once it is empty.
+        if (resource.isDeleting() && resource.finalizers().isEmpty() && !(isPlan && plans.hasContents(resource.id()))) {
+            Runnable guard = deleteGuard(resource, admitted.recheck());
+            store.commit(List.of(new Mutation.Delete(ResourceKey.of(resource), expected)), () -> {
+                if (isPlan) {
+                    requireEmpty(resource.id());
+                }
+                guard.run();
+            });
             return resource;
         }
         return store.commit(List.of(new Mutation.Update(resource, expected)), admitted.recheck())

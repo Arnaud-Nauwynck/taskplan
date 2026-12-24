@@ -12,13 +12,19 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.taskplan.server.core.ApiExceptions.ForbiddenException;
 import org.taskplan.server.core.Event;
 import org.taskplan.server.core.Event.EventType;
 import org.taskplan.server.core.ListResult;
@@ -161,6 +167,79 @@ class WebhookDispatcherTest {
     }
 
     @Test
+    void same_name_subscriptions_in_two_plans_have_their_own_cursor_and_delivery_ids() throws Exception {
+        for (String plan : List.of("a", "b")) {
+            api.put(plan, WebhookSubscriptions.TYPE, SUBSCRIPTION, subscription(receiver.url(), List.of("task")));
+        }
+        WebhookDispatcher dispatcher = dispatcher();
+        dispatcher.runCycle();
+
+        api.put("a", "task", "t1", JSON.createObjectNode());
+        api.put("b", "task", "t2", JSON.createObjectNode());
+
+        assertThat(dispatcher.runCycle()).isEqualTo(2);
+        assertThat(receiver.accepted()).extracting(Attempt::keyId).containsExactlyInAnyOrder("t1", "t2");
+        assertThat(receiver.accepted()).extracting(Attempt::delivery).doesNotHaveDuplicates();
+        assertThat(WebhookSender.deliveryId("webhook-subscription/a/hooks", 7))
+                .isNotEqualTo(WebhookSender.deliveryId("webhook-subscription/b/hooks", 7));
+        dispatcher.close();
+    }
+
+    @Test
+    void slow_subscriber_does_not_block_the_others() throws Exception {
+        subscribe(List.of("task"));
+        api.put(WebhookSubscriptions.TYPE, "slow", subscription(receiver.slowUrl(), List.of("task")));
+        WebhookDispatcher dispatcher = dispatcher();
+        dispatcher.runCycle();
+
+        for (String id : List.of("t1", "t2")) {
+            api.put("task", id, id);
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (receiver.accepted().stream().noneMatch(a -> id.equals(a.keyId())) && System.nanoTime() < deadline) {
+                dispatcher.tickSafely(); // does not wait for the deliveries
+                Thread.sleep(10);
+            }
+            assertThat(receiver.accepted()).extracting(Attempt::keyId).contains(id);
+        }
+        dispatcher.close();
+    }
+
+    @Test
+    void quiet_cursor_is_saved_periodically_and_watches_stay_open() throws Exception {
+        subscribe(List.of("task"));
+        WebhookDispatcher dispatcher = dispatcher();
+        dispatcher.runCycle();
+        long stored = api.statusOf(SUBSCRIPTION).path("revision").asLong();
+
+        api.put("comment", "c1", "another type");
+        dispatcher.runCycle();
+        assertThat(api.statusOf(SUBSCRIPTION).path("revision").asLong()).isEqualTo(stored);
+
+        clock.advance(WebhookDispatcher.CHECKPOINT_PERIOD);
+        dispatcher.runCycle();
+        assertThat(api.statusOf(SUBSCRIPTION).path("revision").asLong()).isGreaterThan(stored);
+        assertThat(api.watchesOpened).hasValue(1);
+        dispatcher.close();
+    }
+
+    @Test
+    void forbidden_type_is_reported_and_the_other_types_are_delivered() throws Exception {
+        api.forbidden.add("api-key");
+        subscribe(List.of("api-key", "task"));
+        WebhookDispatcher dispatcher = dispatcher();
+        dispatcher.runCycle();
+        api.put("task", "t1", "a");
+
+        assertThat(dispatcher.runCycle()).isEqualTo(1);
+        assertThat(api.statusOf(SUBSCRIPTION).path("typeError").asString()).contains("api-key");
+
+        api.forbidden.clear();
+        dispatcher.runCycle();
+        assertThat(api.statusOf(SUBSCRIPTION).has("typeError")).isFalse();
+        dispatcher.close();
+    }
+
+    @Test
     void backoff_doubles_from_one_second_up_to_one_hour() {
         assertThat(WebhookDispatcher.backoff(1)).isEqualTo(Duration.ofSeconds(1));
         assertThat(WebhookDispatcher.backoff(2)).isEqualTo(Duration.ofSeconds(2));
@@ -169,11 +248,15 @@ class WebhookDispatcherTest {
     }
 
     private void subscribe(List<String> types) {
+        api.put(WebhookSubscriptions.TYPE, SUBSCRIPTION, subscription(receiver.url(), types));
+    }
+
+    private static ObjectNode subscription(String url, List<String> types) {
         ObjectNode body = JSON.createObjectNode();
-        body.put("url", receiver.url());
+        body.put("url", url);
         body.put("secret", SECRET);
         body.set("types", JSON.valueToTree(types));
-        api.put(WebhookSubscriptions.TYPE, SUBSCRIPTION, body);
+        return body;
     }
 
     private WebhookDispatcher dispatcher() {
@@ -189,6 +272,7 @@ class WebhookDispatcherTest {
         final AtomicInteger status = new AtomicInteger(200);
         final List<Attempt> attempts = new CopyOnWriteArrayList<>();
         final HttpServer server;
+        final CountDownLatch release = new CountDownLatch(1);
 
         Receiver() throws IOException {
             server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -207,7 +291,22 @@ class WebhookDispatcherTest {
                 exchange.sendResponseHeaders(answer, -1);
                 exchange.close();
             });
+            server.createContext("/slow", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+            });
+            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             server.start();
+        }
+
+        String slowUrl() {
+            return "http://localhost:" + server.getAddress().getPort() + "/slow";
         }
 
         String url() {
@@ -223,6 +322,7 @@ class WebhookDispatcherTest {
         }
 
         void close() {
+            release.countDown();
             server.stop(0);
         }
     }
@@ -260,6 +360,8 @@ class WebhookDispatcherTest {
         private final Map<String, Resource> store = new HashMap<>();
         private final List<Event> events = new ArrayList<>();
         private long revision = 1;
+        final Set<String> forbidden = new HashSet<>();
+        final AtomicInteger watchesOpened = new AtomicInteger();
 
         /** Stores a resource with a {@code title}, as a test change. */
         Resource put(String type, String id, String title) {
@@ -273,26 +375,31 @@ class WebhookDispatcherTest {
             throw new UnsupportedOperationException("use put(type, id, title) in tests");
         }
 
-        synchronized Resource put(String type, String id, ObjectNode body) {
+        Resource put(String type, String id, ObjectNode body) {
+            return put(TypeCatalog.ROOT_PLAN, type, id, body);
+        }
+
+        synchronized Resource put(String plan, String type, String id, ObjectNode body) {
             long version = revision++;
-            Resource resource = new Resource(
-                    type, TypeCatalog.ROOT_PLAN, id, version, START, START, "u", "u", Map.of(), null, body.deepCopy());
-            store.put(type + "/" + id, resource);
+            Resource resource =
+                    new Resource(type, plan, id, version, START, START, "u", "u", Map.of(), null, body.deepCopy());
+            store.put(ResourceKey.of(resource).toString(), resource);
             events.add(new Event(EventType.ADDED, ResourceKey.of(resource), version, resource));
             return resource;
         }
 
         synchronized JsonNode statusOf(String id) {
-            return store.get(WebhookSubscriptions.TYPE + "/" + id).body().path("status");
+            return bodyOf(id).path("status");
         }
 
         synchronized JsonNode bodyOf(String id) {
-            return store.get(WebhookSubscriptions.TYPE + "/" + id).body();
+            return get(new ResourceKey(WebhookSubscriptions.TYPE, TypeCatalog.ROOT_PLAN, id))
+                    .body();
         }
 
         @Override
         public synchronized Resource get(ResourceKey key) {
-            return store.get(key.type() + "/" + key.id());
+            return store.get(key.toString());
         }
 
         @Override
@@ -324,7 +431,7 @@ class WebhookDispatcherTest {
                     current.labels(),
                     current.expireTime(),
                     body);
-            store.put(key.type() + "/" + key.id(), updated);
+            store.put(key.toString(), updated);
             events.add(new Event(EventType.MODIFIED, key, version, updated));
             return updated;
         }
@@ -349,22 +456,24 @@ class WebhookDispatcherTest {
 
         @Override
         public ApiWatch watch(WatchOptions options) {
-            List<Event> pending;
-            synchronized (this) {
-                pending = events.stream()
-                        .filter(e -> e.version() > options.sinceVersion())
-                        .filter(e -> e.key().type().equals(options.type()))
-                        .toList();
+            if (forbidden.contains(options.type())) {
+                throw new ForbiddenException("forbidden: may not watch " + options.type());
             }
+            watchesOpened.incrementAndGet();
             return new ApiWatch() {
-                private int next;
+                private long seen = options.sinceVersion();
 
                 @Override
                 public WatchItem next(Duration idle) {
-                    if (next < pending.size()) {
-                        return new WatchItem.Change(pending.get(next++));
-                    }
                     synchronized (FakeApi.this) {
+                        for (Event event : events) {
+                            if (event.version() > seen
+                                    && event.key().type().equals(options.type())
+                                    && event.key().plan().equals(options.plan())) {
+                                seen = event.version();
+                                return new WatchItem.Change(event);
+                            }
+                        }
                         return new WatchItem.Bookmark(revision - 1);
                     }
                 }

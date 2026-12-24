@@ -35,6 +35,7 @@
   {"name": "org.taskplan.client.model.OwnerReference", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Plan", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.PlanCreate", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
+  {"name": "org.taskplan.client.model.PlanReplace", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Problem", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Problem$ErrorsItem", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.taskplan.client.model.Resource", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},

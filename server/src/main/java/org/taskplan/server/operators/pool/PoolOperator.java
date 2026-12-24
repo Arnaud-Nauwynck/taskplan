@@ -54,7 +54,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       runner has held a lease on it for {@code shutdownGracePeriod}; while its runner holds one, it is left for that
  *       runner to reprovision;
  *   <li>rolling update: while no workspace is unavailable (draining, provisioning or broken), one idle, free, stale one is
- *       set {@code draining}, so at most one workspace is unavailable at a time;
+ *       set {@code draining}, so at most one workspace is unavailable at a time. Below {@code max}, one replacement is created
+ *       before each drain, so that the pool keeps the size it had when the update started and exceeds it by one;
  *   <li>scale down: with no pending demand and no unavailable workspace, idle free workspaces that have been idle for
  *       {@code idleTimeout} are set {@code draining}, keeping {@code minIdle} idle and {@code min} in total;
  *   <li>scale up: workspaces are created in phase {@code provisioning} so that the free ones (current, idle or
@@ -79,7 +80,8 @@ import tools.jackson.databind.node.ObjectNode;
  * label is set to the current template hash, and the pool is left alone for that cycle.
  *
  * <p>Idle times and shutdown grace periods are kept in memory: after a restart, they count from the first cycle that sees the
- * workspace.
+ * workspace. So is the size a rolling update keeps: after a restart during an update, it is the size the pool has then,
+ * surged replacement included.
  *
  * <p>Runs as the {@code system:pool} principal, and leads through the lease {@code operator.pool} when an election is given.
  */
@@ -123,6 +125,8 @@ public final class PoolOperator implements AutoCloseable {
     private final Map<Ref, Instant> idleSince = new HashMap<>();
     /** When each free, shutdown-drained or broken workspace was first seen without a runner lease; in memory only. */
     private final Map<Ref, Instant> abandonedSince = new HashMap<>();
+    /** The size of each pool under a rolling update, as it was when the update was first seen; in memory only. */
+    private final Map<Ref, Integer> rolloutSize = new HashMap<>();
 
     /**
      * @param api the client, running as {@code system:pool}
@@ -170,6 +174,7 @@ public final class PoolOperator implements AutoCloseable {
         if (pools.isEmpty()) {
             idleSince.clear();
             abandonedSince.clear();
+            rolloutSize.clear();
             return;
         }
         // workspaces first: a lease or a task taken after this list is then not seen, which only delays a decision
@@ -189,6 +194,11 @@ public final class PoolOperator implements AutoCloseable {
         }
         idleSince.keySet().retainAll(idle);
         abandonedSince.keySet().retainAll(abandoned);
+        rolloutSize
+                .keySet()
+                .retainAll(pools.stream()
+                        .map(pool -> new Ref(pool.plan(), pool.id()))
+                        .toList());
     }
 
     private void reconcilePool(
@@ -240,25 +250,39 @@ public final class PoolOperator implements AutoCloseable {
         int total = live.size();
         long unavailable = live.stream().filter(ws -> !isServing(ws)).count();
 
-        // rolling update: one out-of-date workspace at a time. Below max, its replacement is surged first, so the pool
-        // keeps its size; at max, the out-of-date one is drained and deleted, then the replacement is created.
+        // rolling update: one out-of-date workspace at a time. Below max, one replacement is surged first,
+        // then an out-of-date one is drained, so the pool keeps the size it had when the update started;
+        // at max, the out-of-date one is drained and deleted, then the replacement is created.
+        Ref poolRef = new Ref(plan, pool.id());
+        boolean stale = live.stream().anyMatch(ws -> !isCurrent(ws, spec));
+        if (stale) {
+            int size = (int)
+                    live.stream().filter(ws -> !DRAINING.equals(phase(ws))).count();
+            rolloutSize.putIfAbsent(poolRef, Math.max(size, spec.min()));
+        }
+        Integer size = rolloutSize.get(poolRef);
         boolean drained = false;
-        boolean surge = false;
-        if (unavailable == 0) {
-            Optional<Resource> stale = live.stream()
+        // the total the rolling update asks for: one above the size of the pool while surging
+        int wanted = 0;
+        if (size != null && unavailable == 0) {
+            Optional<Resource> outdated = live.stream()
                     .filter(ws -> !isCurrent(ws, spec))
                     .filter(ws -> isIdleFree(ws, bound))
                     .min(Comparator.comparing(Resource::id));
-            if (stale.isPresent()) {
-                if (total < spec.max()) {
-                    surge = true;
-                } else {
-                    drain(stale.get(), "out of date");
-                    drained = true;
-                    unavailable++;
+            if (outdated.isEmpty()) {
+                wanted = size;
+                if (!stale && total >= size) {
+                    rolloutSize.remove(poolRef);
                 }
+            } else if (total <= size && total < spec.max()) {
+                wanted = size + 1;
+            } else {
+                drain(outdated.get(), "out of date");
+                drained = true;
+                unavailable++;
             }
         }
+        boolean surge = wanted > total;
 
         // idle bookkeeping for the scale down
         List<Resource> idleFree = new ArrayList<>();
@@ -282,6 +306,10 @@ public final class PoolOperator implements AutoCloseable {
             for (int i = 0; i < removable; i++) {
                 drain(expired.get(i), "idle for " + spec.idleTimeout());
             }
+            if (removable > 0) {
+                // a rolling update in progress must not bring back what is scaled down
+                rolloutSize.computeIfPresent(poolRef, (ref, kept) -> Math.min(kept, total - removable));
+            }
         }
 
         // scale up: free workspaces for the demand and the minimum idle count, total between min and max
@@ -292,9 +320,7 @@ public final class PoolOperator implements AutoCloseable {
                 .count();
         int target = Math.min(spec.max(), Math.max(spec.minIdle(), demand));
         int need = Math.min(spec.max() - total, Math.max(target - free, spec.min() - total));
-        if (surge) {
-            need = Math.max(need, 1);
-        }
+        need = Math.max(need, Math.min(wanted, spec.max()) - total);
         // a cycle that drains creates nothing: at most one workspace is unavailable at a time
         if (need > 0 && !drained) {
             create(pool, spec, mine, workspaces, hosts, need, now);

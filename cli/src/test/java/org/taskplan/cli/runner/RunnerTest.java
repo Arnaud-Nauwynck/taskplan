@@ -20,9 +20,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -470,6 +472,82 @@ class RunnerTest {
                 .containsEntry("status", "unstarted")
                 .doesNotContainKey("workspace");
         assertThat(api.exists("lease", "task-1")).isFalse();
+    }
+
+    /** A runner that runs tasks, with a periodic pass every 30 s: much longer than the tests wait. */
+    private Runner executingRunner(Path root) throws Exception {
+        Files.createDirectories(root.resolve("slots/1"));
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        return new Runner(
+                api,
+                new Runner.Config(PLAN, POOL, 1, root, HOST, Map.of(), Duration.ofSeconds(90)),
+                new RunnerLog(new PrintStream(stderr, true, StandardCharsets.UTF_8), clock),
+                clock,
+                provisioner,
+                "http://127.0.0.1:1",
+                null);
+    }
+
+    private Resource createBoundTask(String id, String status) {
+        return api.create(
+                PLAN,
+                "task",
+                Json.mapper()
+                        .createObjectNode()
+                        .put("id", id)
+                        .put("status", status)
+                        .put("shellCommand", "true")
+                        .put("workspace", SLOT_1));
+    }
+
+    private Object statusOf(String task) {
+        return api.get(PLAN, "task", task).additionalProperties().get("status");
+    }
+
+    @Test
+    void aBoundTaskThatBecomesRunnableIsStartedWithoutWaitingForThePeriodicPass(@TempDir Path root) throws Exception {
+        BlockingQueue<WatchItem> events = new LinkedBlockingQueue<>();
+        api = new FakeApi() {
+            @Override
+            public ApiWatch watch(WatchOptions options) {
+                return new ApiWatch() {
+                    @Override
+                    public WatchItem next(Duration idle) throws InterruptedException {
+                        WatchItem item = events.poll(idle.toMillis(), TimeUnit.MILLISECONDS);
+                        return item == null ? new WatchItem.Idle() : item;
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+            }
+        };
+        api.putPool(POOL);
+        runner = executingRunner(root);
+        runner.start();
+        awaitPhase("idle");
+        Resource task = createBoundTask("task-1", "backlog");
+        events.add(new WatchItem.Change("ADDED", task.version(), task));
+        eventually(() -> logs().contains("\"event\":\"task.bound\""));
+
+        ObjectNode patch = Json.mapper().createObjectNode().put("status", "unstarted");
+        Resource ready = api.patch(PLAN, "task", "task-1", patch, null);
+        events.add(new WatchItem.Change("MODIFIED", ready.version(), ready));
+
+        eventually(() -> "completed".equals(statusOf("task-1")));
+        runner.shutdown();
+    }
+
+    @Test
+    void theNextBoundTaskStartsOnceTheWorkspaceIsCleanedAfterARun(@TempDir Path root) throws Exception {
+        createBoundTask("task-1", "unstarted");
+        createBoundTask("task-2", "unstarted");
+        runner = executingRunner(root);
+
+        runner.start();
+
+        eventually(() -> "completed".equals(statusOf("task-1")) && "completed".equals(statusOf("task-2")));
+        runner.shutdown();
     }
 
     @Test

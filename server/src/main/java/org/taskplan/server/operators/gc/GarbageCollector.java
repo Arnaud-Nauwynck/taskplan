@@ -1,6 +1,7 @@
 package org.taskplan.server.operators.gc;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -178,14 +179,48 @@ public final class GarbageCollector implements AutoCloseable {
 
     /**
      * Removes an emptied terminating plan. Plans are not part of the type catalog, so this is the store's own removal rather
-     * than an API write; the version check still guards it against a concurrent change.
+     * than an API write; the version check still guards it against a concurrent change. A plan with finalizers stays until
+     * they are removed.
      */
     private int removePlan(Resource plan) {
+        if (!plan.finalizers().isEmpty()) {
+            return plan.isDeleting() ? 0 : markTerminating(plan);
+        }
         try {
             store.delete(ResourceKey.of(plan), plan.version());
             return 1;
         } catch (RuntimeException e) {
             reportFailure("remove plan", plan, e);
+            return 0;
+        }
+    }
+
+    /**
+     * Sets the deletion time of a sub-plan with finalizers in a terminating subtree, so that their owners run their
+     * cleanup and remove them.
+     */
+    private int markTerminating(Resource plan) {
+        Instant now = Instant.now();
+        Resource marked = new Resource(
+                plan.type(),
+                plan.plan(),
+                plan.id(),
+                plan.version(),
+                plan.createdTime(),
+                now,
+                plan.createdBy(),
+                plan.updatedBy(),
+                plan.labels(),
+                plan.expireTime(),
+                plan.body(),
+                plan.ownerReferences(),
+                plan.finalizers(),
+                now);
+        try {
+            store.update(marked, plan.version());
+            return 1;
+        } catch (RuntimeException e) {
+            reportFailure("mark terminating the plan", plan, e);
             return 0;
         }
     }

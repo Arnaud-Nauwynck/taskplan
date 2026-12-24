@@ -7,6 +7,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Input to create it. Plan_Body has the full rules of the body. */
@@ -15,6 +16,7 @@ public record PlanCreate(
         String id,
         Map<String, String> labels,
         Instant expireTime,
+        List<String> finalizers,
         @JsonAnySetter @JsonAnyGetter Map<String, Object> additionalProperties) {
 
     public PlanCreate {

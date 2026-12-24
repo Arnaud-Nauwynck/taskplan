@@ -147,6 +147,23 @@ public final class TypeCatalog {
     }
 
     /**
+     * Requires the definition of {@code type} to be in the store. For commit guards: unlike {@link #get} it does not lag
+     * behind the latest writes, and it takes no catalog lock.
+     *
+     * @throws UnknownTypeException when the type is not stored
+     */
+    public void requireStored(String type) {
+        if (store.get(new ResourceKey(DEFINITION_TYPE, ROOT_PLAN, type)).isEmpty()) {
+            throw new UnknownTypeException(type);
+        }
+    }
+
+    /** The type names defined in the store; like {@link #requireStored}, safe to call from a commit guard. */
+    public List<String> storedNames() {
+        return listDefinitions().items().stream().map(Resource::id).toList();
+    }
+
+    /**
      * Checks a new type definition before it is written.
      *
      * @param serverWrite true for the built-in definitions the server writes at startup; only those may set

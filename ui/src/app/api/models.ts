@@ -142,6 +142,21 @@ export interface PlanCreate {
   labels?: Record<string, string>;
   /** From this time on the resource is absent. */
   expireTime?: string;
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
+  /** Body fields of the type. */
+  [field: string]: unknown;
+}
+
+/** The whole new state; fields left out are removed. Plan_Body has the full rules of the body. */
+export interface PlanReplace {
+  /** The version to replace, when If-Match is not sent. */
+  version?: number;
+  labels?: Record<string, string>;
+  /** From this time on the resource is absent. */
+  expireTime?: string;
+  /** Names that block the removal of a deleted resource until they are removed. */
+  finalizers?: string[];
   /** Body fields of the type. */
   [field: string]: unknown;
 }

@@ -69,6 +69,8 @@ class OpenApiGeneratorTest {
                         "listPlans",
                         "createPlan",
                         "getPlan",
+                        "replacePlan",
+                        "patchPlan",
                         "deletePlan",
                         "getTaskContext",
                         "getGraph",

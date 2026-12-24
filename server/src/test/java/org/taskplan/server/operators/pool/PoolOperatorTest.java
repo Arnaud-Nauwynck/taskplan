@@ -277,6 +277,52 @@ class PoolOperatorTest {
     }
 
     @Test
+    void aTemplateChangeSurgesOneWorkspaceAtATimeAndKeepsThePoolSize() {
+        host("h1", Map.of());
+        pool("p", 2, 10, 0, null, null, Map.of(), "r1");
+
+        assertRollingUpdateKeepsSize(2, 10);
+    }
+
+    @Test
+    void aTemplateChangeKeepsTheSizeOfAPoolAboveMin() {
+        host("h1", Map.of());
+        pool("p", 2, 10, 1, null, null, Map.of(), "r1");
+
+        assertRollingUpdateKeepsSize(5, 10);
+    }
+
+    @Test
+    void aTemplateChangeAtMaxEndsWithAsManyWorkspaces() {
+        host("h1", Map.of());
+        pool("p", 0, 3, 0, null, null, Map.of(), "r1");
+
+        assertRollingUpdateKeepsSize(3, 3);
+    }
+
+    /** Changes the template of pool {@code p}, which holds {@code size} idle workspaces, and runs the update. */
+    private void assertRollingUpdateKeepsSize(int size, int max) {
+        String oldHash = PoolOperator.templateHash(template("r1"));
+        for (int i = 1; i <= size; i++) {
+            workspace("h1/p/slot-" + i, "idle", oldHash, 0, null);
+        }
+        ObjectNode change = JSON.createObjectNode();
+        change.set("template", template("r2"));
+        api.patch(new ResourceKey("workspace-pool", PLAN, "p"), change, null);
+
+        for (int cycle = 0; cycle < 60; cycle++) {
+            runnerStep();
+            operator.runCycle();
+            assertThat(ids("p")).hasSizeBetween(size - 1, Math.min(size + 1, max));
+        }
+        runnerStep();
+
+        assertThat(ids("p")).hasSize(size);
+        assertThat(hashes("p")).containsOnly(PoolOperator.templateHash(template("r2")));
+        assertThat(phases("p")).containsOnly("idle");
+    }
+
+    @Test
     void aWorkspaceAtMaxReusesIsReplaced() {
         host("h1", Map.of());
         pool("p", 1, 2, 1, null, 2, Map.of(), "r1");
