@@ -3,6 +3,7 @@ package org.taskplan.cli.runner;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.util.Base64;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -166,7 +167,7 @@ final class OutputChunks extends OutputStream {
                 firstId = created.id();
                 onFirst.accept(firstId);
             }
-        } catch (ApiException e) {
+        } catch (ApiException | UncheckedIOException e) {
             dropped++;
             log.warn(
                     "artifact.chunk.failed",
@@ -177,7 +178,7 @@ final class OutputChunks extends OutputStream {
                     "bytes",
                     bytes.length,
                     "status",
-                    e.status(),
+                    e instanceof ApiException refusal ? refusal.status() : null,
                     "message",
                     e.getMessage());
         }

@@ -974,11 +974,17 @@ class RunnerTest {
             }
             Map<String, Object> fields = new LinkedHashMap<>(current.additionalProperties());
             fields.putAll(fields(patch));
+            Map<String, String> labels = current.labels();
+            Object added = fields.remove("labels");
+            if (added != null) {
+                labels = new LinkedHashMap<>(labels == null ? Map.of() : labels);
+                labels.putAll(labels(added));
+            }
             Object names = fields.remove("finalizers");
             List<String> finalizers = patch.has("finalizers") ? finalizers(names) : current.finalizers();
             fields.values().removeIf(Objects::isNull);
             patchCounts.merge(key(type, id), 1, Integer::sum);
-            Resource updated = resource(type, id, fields, current.labels(), finalizers, current.deletionTime());
+            Resource updated = resource(type, id, fields, labels, finalizers, current.deletionTime());
             if (current.deletionTime() != null && finalizers == null) {
                 store.remove(key(type, id));
             } else {

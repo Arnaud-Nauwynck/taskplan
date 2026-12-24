@@ -211,6 +211,44 @@ class BuiltinRolesApiTest extends HttpApiTest {
                 .isEqualTo(200);
     }
 
+    /** What the runner does when the completion of a succeeded task is refused. */
+    @Test
+    void runnerMayAskForAReviewButNotLiftOrApproveIt() throws Exception {
+        String taskId = createDay(
+                "root", "task", "{\"title\":\"builtin-runner-review\",\"spec\":\"s\",\"status\":\"started\"}");
+        String task = TASKS + "/" + taskId;
+        String secret = keyWithRole("builtin-review-runner", "runner");
+
+        for (String refused : new String[] {"approved", "other"}) {
+            // approved is refused by review-approval-check (422), another value by task-field-limit (403)
+            assertThat(call("PATCH", task, secret, PATCH_TYPE, "{\"labels\":{\"review\":\"" + refused + "\"}}")
+                            .statusCode())
+                    .isIn(403, 422);
+        }
+        assertThat(call("PATCH", task, secret, PATCH_TYPE, "{\"labels\":{\"review\":\"required\",\"a\":\"b\"}}")
+                        .statusCode())
+                .isEqualTo(403);
+        assertThat(call(
+                                "PATCH",
+                                task,
+                                secret,
+                                PATCH_TYPE,
+                                "{\"outputSummary\":\"o\",\"labels\":{\"review\":\"required\"}}")
+                        .statusCode())
+                .isEqualTo(200);
+        assertThat(call("PATCH", task, secret, PATCH_TYPE, "{\"labels\":{\"review\":null}}")
+                        .statusCode())
+                .isEqualTo(422);
+        assertThat(call(
+                                "POST",
+                                "/api/v1/plans/root/comment",
+                                secret,
+                                JSON_TYPE,
+                                "{\"task\":\"" + taskId + "\",\"kind\":\"comment\",\"body\":\"why\"}")
+                        .statusCode())
+                .isEqualTo(201);
+    }
+
     @Test
     void viewerReadsTasksButCannotReadApiKeysOrRoles() throws Exception {
         admin("POST", TASKS, JSON_TYPE, "{\"title\":\"builtin-viewer\"}");

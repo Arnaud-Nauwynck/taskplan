@@ -1,6 +1,7 @@
 package org.taskplan.cli.runner;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -271,6 +272,8 @@ public final class Runner {
                 }
             } catch (ApiException e) {
                 log.error("workspace.failed", "workspace", workspace, "status", e.status(), "message", e.getMessage());
+            } catch (UncheckedIOException e) {
+                log.error("workspace.failed", "workspace", workspace, "message", e.getMessage());
             }
         }
         if (held.isEmpty()) {
@@ -924,6 +927,8 @@ public final class Runner {
                 api.patch(config.plan(), WORKSPACE, workspace, patch, null);
             } catch (ApiException e) {
                 log.warn("heartbeat.failed", "workspace", workspace, "status", e.status(), "message", e.getMessage());
+            } catch (UncheckedIOException e) {
+                log.warn("heartbeat.failed", "workspace", workspace, "message", e.getMessage());
             }
         }
     }
@@ -1162,6 +1167,8 @@ public final class Runner {
             } while (token != null);
         } catch (ApiException e) {
             log.warn("task.unbind.failed", "workspace", workspace, "status", e.status(), "message", e.getMessage());
+        } catch (UncheckedIOException e) {
+            log.warn("task.unbind.failed", "workspace", workspace, "message", e.getMessage());
         }
     }
 
@@ -1173,6 +1180,8 @@ public final class Runner {
             log.info("task.requeued", "task", task.id(), "workspace", workspace);
         } catch (ApiException e) {
             log.warn("task.unbind.failed", "task", task.id(), "status", e.status(), "message", e.getMessage());
+        } catch (UncheckedIOException e) {
+            log.warn("task.unbind.failed", "task", task.id(), "message", e.getMessage());
         }
     }
 
@@ -1193,6 +1202,8 @@ public final class Runner {
                 }
             } catch (ApiException e) {
                 log.warn("workspace.read.failed", "workspace", workspace, "status", e.status());
+            } catch (UncheckedIOException e) {
+                log.warn("workspace.read.failed", "workspace", workspace, "message", e.getMessage());
             }
             ObjectNode patch = Json.mapper().createObjectNode();
             patch.put("phase", "draining");
@@ -1213,6 +1224,9 @@ public final class Runner {
                             e.getMessage());
                     return false;
                 }
+            } catch (UncheckedIOException e) {
+                log.error("workspace.drain.failed", "workspace", workspace, "message", e.getMessage());
+                return false;
             }
         }
     }
@@ -1227,6 +1241,8 @@ public final class Runner {
             log.info("lease.released", "workspace", workspace);
         } catch (ApiException e) {
             log.error("lease.release.failed", "workspace", workspace, "status", e.status(), "message", e.getMessage());
+        } catch (UncheckedIOException e) {
+            log.error("lease.release.failed", "workspace", workspace, "message", e.getMessage());
         }
     }
 

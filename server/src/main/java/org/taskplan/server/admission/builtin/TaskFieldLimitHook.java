@@ -22,7 +22,8 @@ import tools.jackson.databind.node.ObjectNode;
  * role, so a planner who also runs agents is not limited.
  *
  * <ul>
- *   <li>a runner reports on a run: the status, the outputs, and the release of the task's workspace binding;
+ *   <li>a runner reports on a run: the status, the outputs, the release of the task's workspace binding, and the label
+ *       {@code review=required} on a task with no {@code review} label, when it may not complete it;
  *   <li>an agent writes the tasks it holds (the lease of {@code resourceType: task} with the task's id names it), and no
  *       other.
  * </ul>
@@ -109,7 +110,20 @@ public final class TaskFieldLimitHook implements AdmissionHook {
                 && !"version".equals(field)
                 && !"updatedTime".equals(field)
                 && !"updatedBy".equals(field)
+                && !("labels".equals(field) && onlyAsksForReview(object.get(field), old.get(field)))
                 && !Objects.equals(object.get(field), old.get(field));
+    }
+
+    /** Whether the labels differ from the old ones only by a new {@code review=required}. */
+    private static boolean onlyAsksForReview(JsonNode labels, JsonNode old) {
+        if (!(labels instanceof ObjectNode added)
+                || !"required".equals(added.path("review").asString(""))
+                || (old != null && old.has("review"))) {
+            return false;
+        }
+        ObjectNode others = added.deepCopy();
+        others.remove("review");
+        return old == null ? others.isEmpty() : others.equals(old);
     }
 
     private boolean holds(Principal principal, AdmissionRequest request) {

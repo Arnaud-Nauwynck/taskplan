@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,12 +17,14 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.taskplan.client.Json;
 import org.taskplan.client.api.ApiClient.ListOptions;
 import org.taskplan.client.api.ApiException;
+import org.taskplan.client.api.ListPage;
 import org.taskplan.client.model.Resource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -64,6 +68,120 @@ class TaskRunsTest {
         Path dir = root.resolve("slots").resolve("1");
         Files.createDirectories(dir);
         return dir;
+    }
+
+    /**
+     * A server that drops every connection between {@code from} and {@code until} after a run started, as the HTTP client
+     * reports it.
+     */
+    private static final class DroppingApi extends RunnerTest.FakeApi {
+
+        private final Duration from;
+        private final Duration until;
+        private volatile long started;
+        private volatile int dropped;
+
+        DroppingApi(Duration from, Duration until) {
+            this.from = from;
+            this.until = until;
+        }
+
+        private void connect() {
+            long since = System.nanoTime() - started;
+            if (started != 0 && since >= from.toNanos() && since < until.toNanos()) {
+                dropped++;
+                throw new UncheckedIOException(new IOException("connection reset"));
+            }
+        }
+
+        @Override
+        public Resource get(String plan, String type, String id) {
+            connect();
+            return super.get(plan, type, id);
+        }
+
+        @Override
+        public ListPage list(ListOptions options) {
+            connect();
+            return super.list(options);
+        }
+
+        @Override
+        public Resource create(String plan, String type, ObjectNode body) {
+            connect();
+            return super.create(plan, type, body);
+        }
+
+        @Override
+        public Resource patch(String plan, String type, String id, ObjectNode patch, Long expectedVersion) {
+            connect();
+            Resource patched = super.patch(plan, type, id, patch, expectedVersion);
+            if (started == 0 && patch.has("startTime")) {
+                started = System.nanoTime();
+            }
+            return patched;
+        }
+
+        @Override
+        public Resource delete(String plan, String type, String id, Long expectedVersion) {
+            connect();
+            return super.delete(plan, type, id, expectedVersion);
+        }
+    }
+
+    private DroppingApi droppingApi(Duration from, Duration until) {
+        DroppingApi dropping = new DroppingApi(from, until);
+        api = dropping;
+        api.putWorkspacePhase(WORKSPACE, "idle");
+        return dropping;
+    }
+
+    /** The outage covers heartbeats and an output upload, and ends before the lease TTL (6s). */
+    @Test
+    void aShortOutageDuringARunLeavesItRunning() throws Exception {
+        DroppingApi dropping = droppingApi(Duration.ofMillis(1500), Duration.ofMillis(5500));
+        createTask("t1", "unstarted", "echo hello; sleep 8");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(dropping.dropped).isPositive();
+        assertThat(onlyTaskrun().additionalProperties()).containsEntry("phase", "succeeded");
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "completed");
+        assertThat(api.exists("lease", "t1")).isFalse();
+    }
+
+    @Test
+    void anOutagePastTheLeaseTtlStopsTheRunAndReportsItOnceTheServerIsBack() throws Exception {
+        droppingApi(Duration.ofSeconds(1), Duration.ofSeconds(10));
+        createTask("t1", "unstarted", "sleep 60");
+        long before = System.nanoTime();
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(Duration.ofNanos(System.nanoTime() - before))
+                .isBetween(Duration.ofSeconds(10), Duration.ofSeconds(40));
+        Resource run = onlyTaskrun();
+        assertThat(run.additionalProperties()).containsEntry("phase", "failed").containsEntry("reason", "stuck");
+        assertThat(run.finalizers()).isNull();
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "unstarted");
+        assertThat(api.exists("lease", "t1")).isFalse();
+        assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties().get("phase"))
+                .isEqualTo("cleaning");
+    }
+
+    @Test
+    void theReportOfARunIsRetriedUntilTheServerTakesIt() throws Exception {
+        DroppingApi dropping = droppingApi(Duration.ofMillis(200), Duration.ofSeconds(4));
+        createTask("t1", "unstarted", "sleep 1");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(dropping.dropped).isGreaterThan(1);
+        assertThat(onlyTaskrun().additionalProperties()).containsEntry("phase", "succeeded");
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "completed");
+        assertThat(api.exists("lease", "t1")).isFalse();
+        assertThat(api.get(PLAN, "workspace", WORKSPACE).additionalProperties().get("phase"))
+                .isEqualTo("cleaning");
     }
 
     private static JsonNode pool() {
@@ -410,6 +528,94 @@ class TaskRunsTest {
         Resource run = onlyTaskrun();
         assertThat(run.additionalProperties()).containsEntry("phase", "canceled");
         assertThat(run.finalizers()).isNull();
+    }
+
+    /**
+     * A server where another writer changes the task between the runner's read and the first patch that reports the run, and
+     * which refuses the task patches that {@code refused} matches.
+     */
+    private void taskServer(boolean conflictOnce, Predicate<ObjectNode> refused) {
+        api = new RunnerTest.FakeApi() {
+            private boolean conflicted = !conflictOnce;
+
+            @Override
+            public synchronized Resource patch(
+                    String plan, String type, String id, ObjectNode patch, Long expectedVersion) {
+                if (type.equals("task")
+                        && !"started".equals(patch.path("status").asString(""))) {
+                    if (!conflicted) {
+                        conflicted = true;
+                        super.patch(
+                                plan, type, id, Json.mapper().createObjectNode().put("title", "seen"), null);
+                    }
+                    if (refused.test(patch)) {
+                        throw new ApiException(422, "refused by a hook", "");
+                    }
+                }
+                return super.patch(plan, type, id, patch, expectedVersion);
+            }
+        };
+        api.putWorkspacePhase(WORKSPACE, "idle");
+    }
+
+    private List<String> comments() {
+        return api.list(new ListOptions(PLAN, "comment", true, null, null, 0, null)).items().stream()
+                .map(comment -> (String) comment.additionalProperties().get("body"))
+                .toList();
+    }
+
+    @Test
+    void aCompletionMeetingAVersionConflictIsMadeAgain() throws Exception {
+        taskServer(true, patch -> false);
+        createTask("t1", "unstarted", "echo hello");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties())
+                .containsEntry("status", "completed")
+                .containsEntry("title", "seen");
+        assertThat(comments()).isEmpty();
+    }
+
+    @Test
+    void anUnclaimMeetingAVersionConflictIsMadeAgain() throws Exception {
+        taskServer(true, patch -> false);
+        createTask("t1", "unstarted", "exit 1");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        assertThat(api.get(PLAN, "task", "t1").additionalProperties()).containsEntry("status", "unstarted");
+    }
+
+    @Test
+    void aRefusedCompletionKeepsTheOutputsAndSetsTheTaskAsideForReview() throws Exception {
+        taskServer(false, patch -> "completed".equals(patch.path("status").asString("")));
+        createTask("t1", "unstarted", "echo hello");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        Resource task = api.get(PLAN, "task", "t1");
+        assertThat(task.additionalProperties()).containsEntry("status", "started");
+        assertThat((String) task.additionalProperties().get("outputSummary")).contains("hello");
+        assertThat(task.labels()).containsEntry("review", "required");
+        assertThat(comments()).singleElement().asString().contains("refused by a hook");
+        assertThat(api.exists("lease", "t1")).isFalse();
+        assertThat(onlyTaskrun().additionalProperties()).containsEntry("phase", "succeeded");
+    }
+
+    @Test
+    void outputsTheTaskDoesNotTakeAreKeptInTheComment() throws Exception {
+        taskServer(false, patch -> patch.has("outputSummary"));
+        createTask("t1", "unstarted", "echo hello");
+
+        taskRuns().runOne(WORKSPACE, slot(), pool());
+
+        Resource task = api.get(PLAN, "task", "t1");
+        assertThat(task.additionalProperties())
+                .containsEntry("status", "started")
+                .doesNotContainKey("outputSummary");
+        assertThat(task.labels()).containsEntry("review", "required");
+        assertThat(comments()).singleElement().asString().contains("Output:", "hello");
     }
 
     /** A runner task: unbound, with a command and a workspace selector. */
