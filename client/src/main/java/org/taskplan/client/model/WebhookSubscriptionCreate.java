@@ -21,7 +21,6 @@ public record WebhookSubscriptionCreate(
         String url,
         String secret,
         List<String> types,
-        String plan,
         List<Object> events,
         String labelSelector,
         Boolean active,

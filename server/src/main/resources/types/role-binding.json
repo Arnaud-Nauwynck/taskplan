@@ -20,7 +20,7 @@
           "required": ["kind", "name"],
           "additionalProperties": false,
           "properties": {
-            "kind": { "enum": ["user", "group", "service-account"] },
+            "kind": { "enum": ["user", "group", "service-account", "system"] },
             "name": { "type": "string", "minLength": 1 }
           }
         }

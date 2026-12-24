@@ -18,7 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Built-in type definitions shipped on the classpath as {@code types/*.json} (PRD.md, Built-in type: type). Each file is
  * the body of a {@code type} resource in the root plan, with its id as the type name; the server marks them
- * {@code builtin}. They are created at startup when missing.
+ * {@code builtin}. {@link org.taskplan.server.core.BuiltinDefinitions} creates and upgrades them at startup.
  */
 final class BuiltinTypes {
 

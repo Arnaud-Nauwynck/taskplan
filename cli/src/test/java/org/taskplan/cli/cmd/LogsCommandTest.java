@@ -24,7 +24,7 @@ class LogsCommandTest {
     void aCharacterSplitBetweenTwoChunksIsPrintedWhole() {
         byte[] e = "é".getBytes(StandardCharsets.UTF_8); // two bytes
         StringWriter text = new StringWriter();
-        LogsCommand.Printer printer = new LogsCommand.Printer(new PrintWriter(text));
+        LogsCommand.Printer printer = new LogsCommand.Printer(new PrintWriter(text), id -> new byte[0]);
         HashSet<String> printed = new HashSet<>();
         // Output "a", "é" (two bytes, split between chunks 0 and 1), "\n", "b": listed out of order on purpose.
         printer.printAll(
@@ -49,7 +49,7 @@ class LogsCommandTest {
     @Test
     void chunksAreNotPrintedTwice() {
         StringWriter text = new StringWriter();
-        LogsCommand.Printer printer = new LogsCommand.Printer(new PrintWriter(text));
+        LogsCommand.Printer printer = new LogsCommand.Printer(new PrintWriter(text), id -> new byte[0]);
         HashSet<String> printed = new HashSet<>();
         JsonNode first = chunk(0, "one".getBytes(StandardCharsets.UTF_8));
         printer.printNew(first, printed);

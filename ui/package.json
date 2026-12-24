@@ -13,6 +13,7 @@
     "pretest": "npm run codegen:check",
     "test": "ng test --watch=false",
     "e2e": "playwright test",
+    "e2e:server": "playwright test --config playwright.server.config.ts",
     "lint": "eslint ."
   },
   "dependencies": {

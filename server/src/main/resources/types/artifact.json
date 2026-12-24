@@ -19,7 +19,8 @@
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "required": ["kind", "contentType", "content"],
+    "required": ["kind", "contentType"],
+    "oneOf": [{ "required": ["content"] }, { "required": ["contentRef"] }],
     "anyOf": [{ "required": ["taskrun"] }, { "required": ["task"] }],
     "properties": {
       "taskrun": { "$ref": "#/$defs/dayId" },
@@ -28,6 +29,7 @@
       "contentType": { "type": "string", "minLength": 1, "maxLength": 256 },
       "contentEncoding": { "enum": ["base64"] },
       "content": { "type": "string" },
+      "contentRef": { "type": "string", "pattern": "^blob-[0-9a-f]{32}$" },
       "chunk": { "type": "integer", "minimum": 0 },
       "size": { "type": "integer", "minimum": 0 },
       "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }

@@ -213,7 +213,10 @@ final class ResourceIndex {
             if (index == null || requirement.op() == FieldOp.NE) {
                 continue; // not indexed, or matches what is absent, which no index lists
             }
-            best = smaller(best, Choice.of(fieldSets(index, requirement)));
+            List<Set<ResourceKey>> sets = fieldSets(index, requirement);
+            if (sets != null) {
+                best = smaller(best, Choice.of(sets));
+            }
         }
         return best.union();
     }
@@ -237,24 +240,31 @@ final class ResourceIndex {
         return candidate.size() < current.size() ? candidate : current;
     }
 
-    /** The sets that answer one field requirement; a superset of the resources it matches. */
+    /**
+     * The sets that answer one field requirement, a superset of the resources it matches; null when the index cannot
+     * narrow it, as for dates, which are equal and ordered in other ways than their text.
+     */
     private static List<Set<ResourceKey>> fieldSets(FieldIndex index, FieldRequirement requirement) {
-        String value = requirement.value();
+        if (requirement.op().isRange()) {
+            return requirement.rangeKind() == Selectors.Kind.NUMBER
+                    ? range(index.numbers, requirement.op(), Selectors.number(requirement.value()))
+                    : null;
+        }
+        if (requirement.kind() == Selectors.Kind.TIME) {
+            return null;
+        }
         List<Set<ResourceKey>> sets = new ArrayList<>();
-        if (requirement.op() == FieldOp.EQ) {
+        for (String value : requirement.values()) {
             Set<ResourceKey> keys = index.texts.get(value);
             if (keys != null) {
                 sets.add(keys);
             }
-            return sets;
-        }
-        // A string compares as text, a number as a number. The text map holds every value, numbers included, so its
-        // range is a superset for both; the numeric range is added when the value is itself a number.
-        sets.addAll(range(index.texts, requirement.op(), value));
-        try {
-            sets.addAll(range(index.numbers, requirement.op(), new BigDecimal(value)));
-        } catch (NumberFormatException e) {
-            // a non-numeric value matches no number, so the text range alone is the superset
+            // a number equals the value however it is written: 1 and 1.0
+            BigDecimal number = Selectors.number(value);
+            Set<ResourceKey> numeric = number == null ? null : index.numbers.get(number);
+            if (numeric != null) {
+                sets.add(numeric);
+            }
         }
         return sets;
     }
@@ -266,7 +276,7 @@ final class ResourceIndex {
             case LE -> map.headMap(bound, true);
             case GT -> map.tailMap(bound, false);
             case GE -> map.tailMap(bound, true);
-            default -> map; // EQ and NE never reach here
+            default -> map; // only range operators reach here
         };
         return List.copyOf(part.values());
     }

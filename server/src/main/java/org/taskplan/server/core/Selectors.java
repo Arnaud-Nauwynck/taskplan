@@ -3,6 +3,7 @@ package org.taskplan.server.core;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -11,7 +12,10 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.taskplan.server.core.ApiExceptions.InvalidException;
+import org.taskplan.server.core.SelectorTokens.Token;
+import org.taskplan.server.core.SelectorTokens.Type;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -22,7 +26,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
  */
 public final class Selectors {
 
-    /** Kind of a system field: how its values compare. */
+    /** How the values of a field compare. */
     public enum Kind {
         TEXT,
         NUMBER,
@@ -47,11 +51,14 @@ public final class Selectors {
     private static final Pattern VALUE =
             Pattern.compile("(?:([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?|\\d{4}-\\d{2}-\\d{2}:\\d+)");
 
-    private static final Pattern IN_CLAUSE = Pattern.compile("(\\S+)\\s+(in|notin)\\s*\\((.*)\\)");
-    private static final Pattern EQUALITY_CLAUSE = Pattern.compile("([^=!\\s]+)\\s*(==|!=|=)\\s*(.*)");
-    private static final Pattern FIELD_CLAUSE = Pattern.compile(
-            "([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)(\\[\\])?\\s*(==|!=|<=|>=|=|<|>)\\s*(.*)");
+    /** A field value that needs no quotes. */
+    private static final Pattern BARE = Pattern.compile("[\\p{L}\\p{N}._:\\-@/]+");
+
+    private static final Pattern FIELD_PATH =
+            Pattern.compile("([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)(\\[\\])?");
     private static final Pattern PATH = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*(\\[\\])?");
+    /** Largest decimal exponent compared as a number; PostgreSQL numeric refuses very large ones. */
+    private static final int MAX_EXPONENT = 1_000;
 
     private Selectors() {}
 
@@ -127,10 +134,11 @@ public final class Selectors {
             if (text == null || text.isBlank()) {
                 return NONE;
             }
+            SelectorTokens tokens = new SelectorTokens(text);
             List<LabelRequirement> out = new ArrayList<>();
-            for (String clause : splitTopLevel(text)) {
-                out.add(parseClause(clause.trim(), text));
-            }
+            do {
+                out.add(parseRequirement(tokens));
+            } while (tokens.another());
             return new LabelSelector(out);
         }
 
@@ -156,43 +164,53 @@ public final class Selectors {
             return requirements.toString();
         }
 
-        private static LabelRequirement parseClause(String clause, String whole) {
-            if (clause.isEmpty()) {
-                throw invalidSelector("empty requirement", whole);
+        private static LabelRequirement parseRequirement(SelectorTokens tokens) {
+            if (tokens.take(Type.NOT)) {
+                return new LabelRequirement(key(tokens), LabelOp.NOT_EXISTS, Set.of());
             }
-            if (clause.startsWith("!")) {
-                return new LabelRequirement(checkKey(clause.substring(1).trim(), whole), LabelOp.NOT_EXISTS, Set.of());
+            String key = key(tokens);
+            Token operator = tokens.peek();
+            if (operator.type() == Type.OPERATOR) {
+                tokens.next();
+                LabelOp op = switch (operator.text()) {
+                    case "=", "==" -> LabelOp.EQUALS;
+                    case "!=" -> LabelOp.NOT_EQUALS;
+                    default -> throw tokens.error("'" + operator.text() + "' does not apply to labels", operator);
+                };
+                return new LabelRequirement(key, op, Set.of(value(tokens)));
             }
-            Matcher in = IN_CLAUSE.matcher(clause);
-            if (in.matches()) {
-                Set<String> values = new TreeSet<>();
-                for (String value : in.group(3).split(",", -1)) {
-                    values.add(checkValue(value.trim(), whole));
+            if (operator.type() == Type.WORD
+                    && (operator.text().equals("in") || operator.text().equals("notin"))) {
+                tokens.next();
+                if (!tokens.take(Type.OPEN)) {
+                    throw tokens.error("expected '('", tokens.peek());
                 }
-                LabelOp op = in.group(2).equals("in") ? LabelOp.IN : LabelOp.NOT_IN;
-                return new LabelRequirement(checkKey(in.group(1), whole), op, values);
+                Set<String> values = new TreeSet<>();
+                do {
+                    values.add(value(tokens));
+                } while (tokens.take(Type.COMMA));
+                if (!tokens.take(Type.CLOSE)) {
+                    throw tokens.error("expected ')'", tokens.peek());
+                }
+                return new LabelRequirement(key, operator.text().equals("in") ? LabelOp.IN : LabelOp.NOT_IN, values);
             }
-            Matcher equality = EQUALITY_CLAUSE.matcher(clause);
-            if (equality.matches()) {
-                LabelOp op = equality.group(2).equals("!=") ? LabelOp.NOT_EQUALS : LabelOp.EQUALS;
-                return new LabelRequirement(
-                        checkKey(equality.group(1), whole),
-                        op,
-                        Set.of(checkValue(equality.group(3).trim(), whole)));
-            }
-            return new LabelRequirement(checkKey(clause, whole), LabelOp.EXISTS, Set.of());
+            return new LabelRequirement(key, LabelOp.EXISTS, Set.of());
         }
 
-        private static String checkKey(String key, String whole) {
-            if (!KEY.matcher(key).matches()) {
-                throw invalidSelector("'" + key + "' is not a valid label key", whole);
+        private static String key(SelectorTokens tokens) {
+            Token token = tokens.next();
+            if (token.type() != Type.WORD || !KEY.matcher(token.text()).matches()) {
+                throw tokens.error("'" + token.text() + "' is not a valid label key", token);
             }
-            return key;
+            return token.text();
         }
 
-        private static String checkValue(String value, String whole) {
+        /** The label value that follows; it may be empty. */
+        private static String value(SelectorTokens tokens) {
+            Token token = tokens.peek();
+            String value = token.isValue() ? tokens.next().text() : "";
             if (!VALUE.matcher(value).matches()) {
-                throw invalidSelector("'" + value + "' is not a valid label value", whole);
+                throw tokens.error("'" + value + "' is not a valid label value", token);
             }
             return value;
         }
@@ -207,7 +225,8 @@ public final class Selectors {
         LT("<"),
         LE("<="),
         GT(">"),
-        GE(">=");
+        GE(">="),
+        IN(" in ");
 
         private final String symbol;
 
@@ -226,9 +245,14 @@ public final class Selectors {
             };
         }
 
+        /** True for the ordering operators, which apply to numbers and dates only. */
+        public boolean isRange() {
+            return this == LT || this == LE || this == GT || this == GE;
+        }
+
         boolean test(int comparison) {
             return switch (this) {
-                case EQ -> comparison == 0;
+                case EQ, IN -> comparison == 0;
                 case NE -> comparison != 0;
                 case LT -> comparison < 0;
                 case LE -> comparison <= 0;
@@ -244,14 +268,60 @@ public final class Selectors {
      *
      * @param path the field path, without a trailing {@code []}
      * @param op the comparison
-     * @param value the value, as text
+     * @param values the compared values, as text: the set for {@code in}, else one
+     * @param kind how the field compares, from the system fields or the type's schema; null for a body field whose type
+     *     is not known ({@link FieldSelector#typedBy})
      */
-    public record FieldRequirement(String path, FieldOp op, String value) {
+    public record FieldRequirement(String path, FieldOp op, List<String> values, Kind kind) {
 
+        /** @throws InvalidException {@code invalid} (400) when the operator or a value does not fit the kind */
         public FieldRequirement {
-            if (SYSTEM.get(path) == Kind.TIME) {
-                parseInstant(value, path);
+            values = values.stream().distinct().sorted().toList();
+            if (values.isEmpty() || op != FieldOp.IN && values.size() > 1) {
+                throw new IllegalArgumentException("operator " + op + " with values " + values);
             }
+            kind = SYSTEM.getOrDefault(path, kind);
+            if (op.isRange() && kind == Kind.TEXT) {
+                throw new InvalidException(
+                        ErrorCode.INVALID,
+                        "'" + path + "' is neither a number nor a date, so '" + op.symbol + "' does not apply",
+                        List.of());
+            }
+            if (kind == Kind.TIME) {
+                for (String value : values) {
+                    parseInstant(value, path);
+                }
+            }
+            if (op.isRange() && kind == Kind.NUMBER && number(values.getFirst()) == null) {
+                throw new InvalidException(
+                        ErrorCode.INVALID,
+                        "'" + path + "' compares with a number, got '" + values.getFirst() + "'",
+                        List.of());
+            }
+        }
+
+        /** A requirement with one value, on a field whose type is not known. */
+        public FieldRequirement(String path, FieldOp op, String value) {
+            this(path, op, List.of(value), null);
+        }
+
+        /** The value of a single-valued operator; the first one of {@code in}. */
+        public String value() {
+            return values.getFirst();
+        }
+
+        /**
+         * How a range operator compares: by the field's kind, or, when that is not known, by what the value is. Text is
+         * never ordered, so null means nothing matches.
+         */
+        public Kind rangeKind() {
+            if (kind != null) {
+                return kind;
+            }
+            if (number(value()) != null) {
+                return Kind.NUMBER;
+            }
+            return instant(value()) != null ? Kind.TIME : null;
         }
 
         /** True when {@code resource} satisfies the requirement; a missing field matches only {@code !=}. */
@@ -261,46 +331,64 @@ public final class Selectors {
                 if (actual == null) {
                     return op == FieldOp.NE;
                 }
-                return op.test(actual.compareTo(parseInstant(value, path)));
+                if (op.isRange()) {
+                    return op.test(actual.compareTo(parseInstant(value(), path)));
+                }
+                boolean any = values.stream().anyMatch(value -> actual.equals(parseInstant(value, path)));
+                return any != (op == FieldOp.NE);
             }
             JsonNode node = fieldValue(resource, path);
             if (node == null || node.isNull()) {
                 return op == FieldOp.NE;
             }
+            if (op.isRange()) {
+                return inRange(node);
+            }
+            boolean any = false;
             if (node.isArray()) {
-                boolean any = false;
                 for (JsonNode element : node) {
-                    any |= textEquals(element, value);
+                    any |= equalsAny(element);
                 }
-                return switch (op) {
-                    case EQ -> any;
-                    case NE -> !any;
-                    default -> false;
-                };
-            }
-            if (op == FieldOp.EQ) {
-                return textEquals(node, value);
-            }
-            if (op == FieldOp.NE) {
-                return !textEquals(node, value);
-            }
-            int comparison;
-            if (node.isNumber()) {
-                try {
-                    comparison = node.decimalValue().compareTo(new BigDecimal(value));
-                } catch (NumberFormatException e) {
-                    return false;
-                }
-            } else if (node.isString()) {
-                comparison = node.stringValue().compareTo(value);
             } else {
-                return false;
+                any = equalsAny(node);
             }
-            return op.test(comparison);
+            return any != (op == FieldOp.NE);
+        }
+
+        private boolean inRange(JsonNode node) {
+            Kind compared = rangeKind();
+            if (compared == Kind.NUMBER && node.isNumber()) {
+                return op.test(node.decimalValue().compareTo(number(value())));
+            }
+            if (compared == Kind.TIME && node.isString()) {
+                Instant actual = instant(node.stringValue());
+                return actual != null && op.test(actual.compareTo(parseInstant(value(), path)));
+            }
+            return false;
+        }
+
+        /** Numbers are equal by value and dates by instant; everything else by its text. */
+        private boolean equalsAny(JsonNode node) {
+            for (String value : values) {
+                if (kind == Kind.TIME) {
+                    if (node.isString() && parseInstant(value, path).equals(instant(node.stringValue()))) {
+                        return true;
+                    }
+                } else if (node.isNumber()) {
+                    BigDecimal number = number(value);
+                    if (number != null && node.decimalValue().compareTo(number) == 0) {
+                        return true;
+                    }
+                } else if (textEquals(node, value)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         String canonical() {
-            return path + op.symbol + value;
+            String compared = values.stream().map(Selectors::quote).collect(Collectors.joining(","));
+            return path + op.symbol + (op == FieldOp.IN ? "(" + compared + ")" : compared);
         }
     }
 
@@ -319,7 +407,9 @@ public final class Selectors {
         }
 
         /**
-         * Parses {@code path op value} clauses joined by commas, e.g. {@code status=started,priority>2}.
+         * Parses {@code path op value} and {@code path in (a,b)} requirements joined by commas, e.g.
+         * {@code status in (unstarted,started),priority<=2}. A value with other characters than letters, digits and
+         * {@code . _ : - @ /} is double-quoted.
          *
          * @throws InvalidException {@code invalid} (400) for a malformed selector
          */
@@ -327,17 +417,11 @@ public final class Selectors {
             if (text == null || text.isBlank()) {
                 return NONE;
             }
+            SelectorTokens tokens = new SelectorTokens(text);
             List<FieldRequirement> out = new ArrayList<>();
-            for (String clause : text.split(",", -1)) {
-                Matcher matcher = FIELD_CLAUSE.matcher(clause.trim());
-                if (!matcher.matches()) {
-                    throw invalidSelector("'" + clause.trim() + "' is not a field requirement", text);
-                }
-                out.add(new FieldRequirement(
-                        matcher.group(1),
-                        FieldOp.of(matcher.group(3)),
-                        matcher.group(4).trim()));
-            }
+            do {
+                out.add(parseRequirement(tokens));
+            } while (tokens.another());
             return new FieldSelector(out);
         }
 
@@ -346,6 +430,22 @@ public final class Selectors {
             List<FieldRequirement> out = new ArrayList<>();
             fields.forEach((path, value) -> out.add(new FieldRequirement(path, FieldOp.EQ, value)));
             return new FieldSelector(out);
+        }
+
+        /**
+         * This selector with every body field compared as the schema of {@code definition} types it.
+         *
+         * @throws InvalidException {@code invalid} (400) for a range operator on a field that is neither a number nor a
+         *     date, or a value that does not fit the field
+         */
+        public FieldSelector typedBy(TypeDefinition definition) {
+            return new FieldSelector(requirements.stream()
+                    .map(requirement -> new FieldRequirement(
+                            requirement.path(),
+                            requirement.op(),
+                            requirement.values(),
+                            definition.fieldKind(requirement.path())))
+                    .toList());
         }
 
         /** True when {@code resource} satisfies every requirement. */
@@ -364,6 +464,41 @@ public final class Selectors {
                     .map(FieldRequirement::canonical)
                     .toList()
                     .toString();
+        }
+
+        private static FieldRequirement parseRequirement(SelectorTokens tokens) {
+            Token field = tokens.next();
+            Matcher path = FIELD_PATH.matcher(field.text());
+            if (field.type() != Type.WORD || !path.matches()) {
+                throw tokens.error("'" + field.text() + "' is not a field", field);
+            }
+            Token operator = tokens.next();
+            if (operator.type() == Type.OPERATOR) {
+                String value = tokens.peek().isValue() ? value(tokens) : "";
+                return new FieldRequirement(path.group(1), FieldOp.of(operator.text()), value);
+            }
+            if (operator.type() != Type.WORD || !operator.text().equals("in") || !tokens.take(Type.OPEN)) {
+                throw tokens.error("expected an operator or 'in ('", operator);
+            }
+            List<String> values = new ArrayList<>();
+            do {
+                if (!tokens.peek().isValue()) {
+                    throw tokens.error("expected a value", tokens.peek());
+                }
+                values.add(value(tokens));
+            } while (tokens.take(Type.COMMA));
+            if (!tokens.take(Type.CLOSE)) {
+                throw tokens.error("expected ')'", tokens.peek());
+            }
+            return new FieldRequirement(path.group(1), FieldOp.IN, values, null);
+        }
+
+        private static String value(SelectorTokens tokens) {
+            Token token = tokens.next();
+            if (token.type() == Type.WORD && !BARE.matcher(token.text()).matches()) {
+                throw tokens.error("'" + token.text() + "' must be double-quoted", token);
+            }
+            return token.text();
         }
     }
 
@@ -392,7 +527,10 @@ public final class Selectors {
                 boolean descending = trimmed.startsWith("-");
                 String path = descending ? trimmed.substring(1) : trimmed;
                 if (!PATH.matcher(path).matches() || path.endsWith("[]")) {
-                    throw invalidSelector("'" + trimmed + "' is not a sortable field", text);
+                    throw new InvalidException(
+                            ErrorCode.INVALID,
+                            "invalid selector '" + text + "': '" + trimmed + "' is not a sortable field",
+                            List.of());
                 }
                 out.add(new SortKey(path, descending));
             }
@@ -401,6 +539,25 @@ public final class Selectors {
     }
 
     // ---- values -----------------------------------------------------------------------------------------------------
+
+    /** {@code value} as it is written in a field selector: bare when it can be, else double-quoted. */
+    public static String quote(String value) {
+        return BARE.matcher(value).matches()
+                ? value
+                : "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    /** {@code value} as a number a selector compares, or null when it is not one. */
+    public static BigDecimal number(String value) {
+        try {
+            BigDecimal number = new BigDecimal(value);
+            boolean tooLarge = Math.abs((long) number.scale()) > MAX_EXPONENT
+                    || (long) number.precision() - number.scale() > MAX_EXPONENT;
+            return tooLarge ? null : number;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
 
     /**
      * The value of {@code path} as JSON: system fields by their text or number, body fields as stored. Null when absent.
@@ -513,15 +670,21 @@ public final class Selectors {
                 : node.toString().equals(value);
     }
 
-    private static Instant parseInstant(String value, String path) {
+    private static Instant instant(String value) {
         try {
             return Instant.parse(value);
-        } catch (java.time.format.DateTimeParseException e) {
-            throw new InvalidException(
-                    ErrorCode.INVALID,
-                    "'" + path + "' compares with an ISO-8601 UTC time, got '" + value + "'",
-                    List.of());
+        } catch (DateTimeParseException e) {
+            return null;
         }
+    }
+
+    private static Instant parseInstant(String value, String path) {
+        Instant instant = instant(value);
+        if (instant == null) {
+            throw new InvalidException(
+                    ErrorCode.INVALID, "'" + path + "' compares with an ISO-8601 time, got '" + value + "'", List.of());
+        }
+        return instant;
     }
 
     private static JsonNode textNode(String text) {
@@ -530,30 +693,5 @@ public final class Selectors {
 
     private static JsonNode numberNode(long value) {
         return NODES.numberNode(value);
-    }
-
-    private static List<String> splitTopLevel(String text) {
-        List<String> out = new ArrayList<>();
-        int depth = 0;
-        StringBuilder current = new StringBuilder();
-        for (char c : text.toCharArray()) {
-            if (c == '(') {
-                depth++;
-            } else if (c == ')') {
-                depth--;
-            }
-            if (c == ',' && depth == 0) {
-                out.add(current.toString());
-                current.setLength(0);
-            } else {
-                current.append(c);
-            }
-        }
-        out.add(current.toString());
-        return out;
-    }
-
-    private static InvalidException invalidSelector(String detail, String selector) {
-        return new InvalidException(ErrorCode.INVALID, "invalid selector '" + selector + "': " + detail, List.of());
     }
 }

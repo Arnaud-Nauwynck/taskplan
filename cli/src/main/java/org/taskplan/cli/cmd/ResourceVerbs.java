@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.function.Function;
 import org.taskplan.cli.TaskplanCommand;
 import org.taskplan.cli.client.ApiClient;
 import org.taskplan.cli.client.ApiResult;
@@ -45,6 +46,30 @@ public final class ResourceVerbs {
 
     /** Types whose ids are day-based and so accept the short id forms of {@link ShortIds}. */
     static final Set<String> DAY_ID_TYPES = Set.of("task");
+
+    /** A response, and the plan that the request which got it addressed. */
+    record PlanResult(String plan, ApiResult result) {}
+
+    /**
+     * Sends a write through {@code plan}; when the server refuses it because the object is inherited from an ancestor plan
+     * (409 {@code inherited_object}), sends it again through the owning plan it names (PRD.md, Plan).
+     */
+    static PlanResult onOwningPlan(String plan, Function<String, ApiResult> write) {
+        ApiResult result = write.apply(plan);
+        String owner = owningPlan(result);
+        return owner == null ? new PlanResult(plan, result) : new PlanResult(owner, write.apply(owner));
+    }
+
+    /** The {@code owningPlan} of a 409 {@code inherited_object} problem; null for any other response. */
+    static String owningPlan(ApiResult result) {
+        if (result.status() != 409 || result.body() == null || result.body().isBlank()) {
+            return null;
+        }
+        JsonNode problem = Json.mapper().readTree(result.body());
+        return "inherited_object".equals(problem.path("code").asString(""))
+                ? problem.path("owningPlan").asString(null)
+                : null;
+    }
 
     /** Pause before a watch reconnects after a dropped connection. */
     static final long RECONNECT_DELAY_MILLIS = 1_000;

@@ -15,13 +15,12 @@ async function mockApi(page: Page): Promise<string[]> {
     if (path === '/oidc') {
       return route.fulfill({ status: 404 });
     }
-    // EventSource cannot send headers, so watches carry no Authorization.
-    if (url.searchParams.get('watch') === 'true' || path === '/watch') {
-      return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n\n' });
-    }
     if (request.headers()['authorization'] !== `Bearer ${TOKEN}`) {
       unauthorized.push(path);
       return route.fulfill({ status: 401 });
+    }
+    if (url.searchParams.get('watch') === 'true' || path === '/watch') {
+      return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n\n' });
     }
     if (path === '/whoami') {
       return route.fulfill({

@@ -36,6 +36,8 @@ import org.taskplan.server.admission.builtin.ViewQueryHook;
 import org.taskplan.server.admission.builtin.WorkspaceUsageHook;
 import org.taskplan.server.api.RequestSizeFilter;
 import org.taskplan.server.api.ResourceController;
+import org.taskplan.server.core.BlobCollector;
+import org.taskplan.server.core.BlobStore;
 import org.taskplan.server.core.ExpiryReaper;
 import org.taskplan.server.core.IdGenerator;
 import org.taskplan.server.core.IdempotencyCache;
@@ -62,6 +64,7 @@ import org.taskplan.server.operators.webhook.WebhookDispatcher;
 import org.taskplan.server.security.Authorizer;
 import org.taskplan.server.security.BuiltinRoles;
 import org.taskplan.server.security.Principal;
+import org.taskplan.server.store.file.FileBlobStore;
 import org.taskplan.server.store.file.FileResourceStore;
 import org.taskplan.server.store.pg.PgIdempotencyRecords;
 import org.taskplan.server.store.pg.PgResourceStore;
@@ -125,7 +128,7 @@ class TaskplanConfiguration {
     }
 
     /**
-     * The type registry. Creates the root plan and the missing built-in definitions, then loads the registry from the
+     * The type registry. Creates the root plan and creates or upgrades the built-in definitions, then loads the registry from the
      * store, so it starts with every type and keeps following writes to type resources.
      */
     @Bean
@@ -136,14 +139,12 @@ class TaskplanConfiguration {
         }
         try {
             for (Resource definition : BuiltinTypes.load(clock)) {
-                if (store.get(ResourceKey.of(definition)).isEmpty()) {
-                    store.create(definition);
-                }
+                org.taskplan.server.core.BuiltinDefinitions.createOrUpgrade(store, definition);
             }
         } catch (IOException e) {
             throw new UncheckedIOException("cannot read the built-in type definitions", e);
         }
-        // the built-in roles and the bootstrap admin binding, created when missing (PRD.md, Built-in roles)
+        // the built-in roles and the bootstrap admin binding (PRD.md, Built-in roles)
         BuiltinRoles.seed(store, clock);
         // the built-in admission hooks as admission-hook resources in the root plan (PRD.md, Admission hooks)
         BuiltinAdmissionHooks.seed(store, clock);
@@ -503,9 +504,26 @@ class TaskplanConfiguration {
         return new BindingOwnerHook(store, authorizer);
     }
 
+    /** Artifact blobs are files of the data directory; the postgresql backend, shared by instances, keeps none. */
     @Bean
-    AdmissionHook artifactContentHook() {
-        return new ArtifactContentHook();
+    BlobStore blobStore(TaskplanProperties properties) {
+        return properties.store().backend() == TaskplanProperties.Store.Backend.FILE
+                ? new FileBlobStore(
+                        properties.dataDir().resolve("artifacts"),
+                        properties.artifact().maxSize().toBytes())
+                : BlobStore.NONE;
+    }
+
+    @Bean(destroyMethod = "close")
+    BlobCollector blobCollector(ResourceStore store, BlobStore blobs, Clock clock) {
+        BlobCollector collector = new BlobCollector(store, blobs, clock);
+        collector.start(Duration.ofHours(1));
+        return collector;
+    }
+
+    @Bean
+    AdmissionHook artifactContentHook(BlobStore blobs, TaskplanProperties properties) {
+        return new ArtifactContentHook(blobs, properties.artifact().maxInline().toBytes());
     }
 
     @Bean

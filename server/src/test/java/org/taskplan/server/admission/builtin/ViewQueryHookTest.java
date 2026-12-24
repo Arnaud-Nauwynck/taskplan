@@ -30,7 +30,8 @@ class ViewQueryHookTest {
         store = new InMemoryResourceStore(CLOCK);
         // a target type with two indexed fields and one text field, like task
         ObjectNode task = (ObjectNode) JSON.readTree("{\"idStrategy\":\"day\",\"scope\":\"plan\","
-                + "\"indexedFields\":[\"status\",\"priority\"],\"textFields\":[\"title\"]}");
+                + "\"indexedFields\":[\"status\",\"priority\"],\"textFields\":[\"title\"],"
+                + "\"schema\":{\"type\":\"object\",\"properties\":{\"priority\":{\"type\":\"integer\"}}}}");
         Instant now = CLOCK.instant();
         store.create(new Resource("type", "root", "task", 0, now, now, "tester", "tester", null, null, task));
         TypeCatalog types = new TypeCatalog(store);

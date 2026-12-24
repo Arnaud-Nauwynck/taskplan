@@ -222,16 +222,103 @@ class McpShortcutsTest extends HttpApiTest {
         String id = createTask("ready-one");
         awaitReady(1);
 
-        JsonNode ready = structured(callTool("list_ready", "{\"plan\":\"" + plan + "\"}"));
+        JsonNode ready = structured(callTool("list_ready", ownTasks("")));
         assertThat(ready.at("/items")
                         .valueStream()
                         .map(t -> t.path("id").stringValue())
                         .toList())
                 .contains(id);
 
-        JsonNode claimed = structured(callTool("claim_next", "{\"plan\":\"" + plan + "\",\"agent\":\"beta\"}"));
+        JsonNode claimed = structured(callTool("claim_next", ownTasks("\"agent\":\"beta\"")));
         assertThat(claimed.path("id").asString()).as(claimed.toString()).isEqualTo(id);
         assertThat(claimed.path("status").stringValue()).isEqualTo("started");
+    }
+
+    @Test
+    void listReadyAndClaimNextReadPastPagesOfRunnerTasks() throws Exception {
+        // the label keeps out the ready tasks of the root plan, which a list of a sub-plan inherits
+        String labels = "\"labels\":{\"run\":\"" + plan + "\"}";
+        for (int i = 0; i < 5; i++) {
+            String runner = "\"priority\":0,\"shellCommand\":\"true\",\"workspaceSelector\":{\"pool\":\"gpu\"}";
+            createDay(plan, "task", "{\"title\":\"runner\",\"spec\":\"s\"," + labels + "," + runner + "}");
+        }
+        String id = createDay(plan, "task", "{\"title\":\"agent\",\"spec\":\"s\",\"priority\":1," + labels + "}");
+        String all = "/api/v1/plans/" + plan + "/task?labelSelector=ready%3Dtrue%2Crun%3D" + plan;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (JSON.readTree(send("GET", all, null, null, null).body())
+                        .path("items")
+                        .size()
+                < 6) {
+            assertThat(System.nanoTime()).as("six ready tasks").isLessThan(deadline);
+            Thread.sleep(100);
+        }
+
+        JsonNode ready = structured(callTool("list_ready", "{\"plan\":\"" + plan + "\",\"limit\":2," + labels + "}"));
+        assertThat(ready.at("/items")
+                        .valueStream()
+                        .map(t -> t.path("id").stringValue())
+                        .toList())
+                .containsExactly(id);
+
+        JsonNode claimed =
+                structured(callTool("claim_next", "{\"plan\":\"" + plan + "\",\"agent\":\"beta\"," + labels + "}"));
+        assertThat(claimed.path("id").asString()).as(claimed.toString()).isEqualTo(id);
+    }
+
+    @Test
+    void shortcutsFromASubPlanWriteAnInheritedTaskThroughItsOwnPlan() throws Exception {
+        String sub = plan + ".s";
+        assertThat(callTool("createPlan", "{\"id\":\"" + sub + "\"}")
+                        .path("isError")
+                        .asBoolean())
+                .isFalse();
+        // the label keeps out the ready tasks of the root plan, which a list of a sub-plan inherits
+        String labels = "\"labels\":{\"run\":\"" + plan + "\"}";
+        String id = createDay(plan, "task", "{\"title\":\"parent's\",\"spec\":\"s\"," + labels + "}");
+        String inSub = "{\"plan\":\"" + sub + "\"," + labels + "}";
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (structured(callTool("list_ready", inSub)).path("items").isEmpty()) {
+            assertThat(System.nanoTime()).as("a ready task").isLessThan(deadline);
+            Thread.sleep(100);
+        }
+        String args = "{\"plan\":\"" + sub + "\",\"id\":\"" + id + "\"}";
+
+        // the raw API refuses a lease of the parent's task in the sub-plan, and names the plan to claim it in
+        HttpResponse<String> refused = send(
+                "POST",
+                "/api/v1/plans/" + sub + "/lease",
+                JSON_TYPE,
+                null,
+                "{\"id\":\"" + id + "\",\"resourceType\":\"task\"}");
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
+        assertThat(problemCode(refused)).isEqualTo("inherited_object");
+        assertThat(refused.body()).contains("\"owningPlan\":\"" + plan + "\"");
+
+        JsonNode next = structured(callTool("claim_next", inSub));
+        assertThat(next.path("id").asString()).as(next.toString()).isEqualTo(id);
+        assertThat(next.path("plan").stringValue()).isEqualTo(plan);
+        assertThat(structured(callTool("get_task", args)).at("/lease/plan").stringValue())
+                .isEqualTo(plan);
+        structured(callTool("unclaim_task", args));
+        assertThat(structured(callTool("get_task", args)).get("lease").isNull()).isTrue();
+
+        assertThat(structured(callTool("claim_task", args)).path("plan").stringValue())
+                .isEqualTo(plan);
+        structured(callTool(
+                "update_task",
+                "{\"plan\":\"" + sub + "\",\"id\":\"" + id
+                        + "\",\"fields\":{\"title\":\"renamed\"},\"comment\":\"from below\"}"));
+        structured(callTool(
+                "close_task",
+                "{\"plan\":\"" + sub + "\",\"id\":\"" + id
+                        + "\",\"reason\":\"done\",\"summary\":\"built\",\"files\":[\"a\"],\"comment\":\"closed\"}"));
+
+        // read from the owning plan, which does not see anything the sub-plan would have kept
+        JsonNode state = structured(callTool("get_task", args(id, "")));
+        assertThat(state.at("/task/title").stringValue()).isEqualTo("renamed");
+        assertThat(state.at("/task/status").stringValue()).isEqualTo("completed");
+        assertThat(state.at("/comments").size()).isEqualTo(2);
+        assertThat(state.get("lease").isNull()).isTrue();
     }
 
     /**
@@ -252,8 +339,7 @@ class McpShortcutsTest extends HttpApiTest {
             List<Callable<JsonNode>> calls = new ArrayList<>();
             for (int i = 0; i < callers; i++) {
                 String agent = "agent-" + i;
-                calls.add(() ->
-                        structured(callTool("claim_next", "{\"plan\":\"" + plan + "\",\"agent\":\"" + agent + "\"}")));
+                calls.add(() -> structured(callTool("claim_next", ownTasks("\"agent\":\"" + agent + "\""))));
             }
             List<String> claimedIds = new ArrayList<>();
             for (Future<JsonNode> future : pool.invokeAll(calls)) {
@@ -307,7 +393,7 @@ class McpShortcutsTest extends HttpApiTest {
 
     /** Creates a task of the test plan and returns its id. */
     private String createTask(String title) throws Exception {
-        JsonNode created = callTool("create_task", "{\"plan\":\"" + plan + "\",\"title\":\"" + title + "\"}");
+        JsonNode created = callTool("create_task", ownTasks("\"title\":\"" + title + "\""));
         assertThat(created.path("isError").asBoolean()).as(created.toString()).isFalse();
         return structured(created).path("id").stringValue();
     }
@@ -317,7 +403,7 @@ class McpShortcutsTest extends HttpApiTest {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         int seen = 0;
         while (System.nanoTime() < deadline) {
-            seen = structured(callTool("list_ready", "{\"plan\":\"" + plan + "\"}"))
+            seen = structured(callTool("list_ready", ownTasks("")))
                     .path("items")
                     .size();
             if (seen >= count) {
@@ -326,6 +412,15 @@ class McpShortcutsTest extends HttpApiTest {
             Thread.sleep(100);
         }
         throw new AssertionError("expected " + count + " ready tasks, saw " + seen);
+    }
+
+    /**
+     * The arguments of a call on the test plan restricted to its own tasks by their label (with {@code extra} members
+     * appended): a sub-plan inherits, and may claim, the ready tasks that other test classes leave in the root plan.
+     */
+    private String ownTasks(String extra) {
+        return "{\"plan\":\"" + plan + "\",\"labels\":{\"run\":\"" + plan + "\"}" + (extra.isEmpty() ? "" : "," + extra)
+                + "}";
     }
 
     /** The arguments of a call on task {@code id} of the test plan, with {@code extra} members appended. */

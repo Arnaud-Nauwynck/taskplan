@@ -32,6 +32,7 @@ public record Artifact(
         String contentType,
         Object contentEncoding,
         String content,
+        String contentRef,
         Integer chunk,
         Integer size,
         String sha256,

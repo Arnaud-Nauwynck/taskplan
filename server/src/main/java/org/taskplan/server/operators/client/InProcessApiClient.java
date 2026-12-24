@@ -138,7 +138,7 @@ public final class InProcessApiClient implements ApiClient {
             TypeDefinition definition = types.get(options.type());
             authorizer.checkList(options.type(), null);
             Selectors.FieldSelector fields = Selectors.FieldSelector.parse(options.fieldSelector());
-            QueryRules.checkDeclared(definition, fields, List.of());
+            fields = QueryRules.checkDeclared(definition, fields, List.of());
             ListResult page = plans.listEveryPlan(new ListQuery(
                     options.type(),
                     Set.of(),
@@ -166,7 +166,7 @@ public final class InProcessApiClient implements ApiClient {
                     : QueryRules.definitionFor(types, options.plan(), options.type());
             authorizer.check(options.type(), Verb.WATCH);
             Selectors.FieldSelector fields = Selectors.FieldSelector.parse(options.fieldSelector());
-            QueryRules.checkDeclared(definition, fields, List.of());
+            fields = QueryRules.checkDeclared(definition, fields, List.of());
             if (options.plan() != null) {
                 plans.requireExists(options.plan());
             }

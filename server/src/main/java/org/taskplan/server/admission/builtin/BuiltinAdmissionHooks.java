@@ -3,6 +3,12 @@ package org.taskplan.server.admission.builtin;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.taskplan.server.core.AuditPage;
+import org.taskplan.server.core.AuditQuery;
+import org.taskplan.server.core.AuditRecord;
+import org.taskplan.server.core.BuiltinDefinitions;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
@@ -11,8 +17,10 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Creates the {@code admission-hook} resources of the built-in hooks in the root plan, when missing, so admins see and can
- * disable them (PRD.md, Admission hooks). Each names its in-process implementation with {@code builtin}.
+ * Writes the {@code admission-hook} resources of the built-in hooks in the root plan, so admins see and can disable them
+ * (PRD.md, Admission hooks). Each names its in-process implementation with {@code builtin}. Unedited hooks follow the
+ * running release ({@link BuiltinDefinitions}). Deleting a built-in hook disables it for good: it is not created again; an
+ * admin who wants it back creates it, as any other hook.
  */
 public final class BuiltinAdmissionHooks {
 
@@ -25,12 +33,12 @@ public final class BuiltinAdmissionHooks {
     /** Resource id of the reference-visibility rule scoped to comments (the built-in is shared with task). */
     static final String COMMENT_REFERENCE_VISIBILITY = "comment-reference-visibility";
 
-    private static final String SYSTEM = "system";
+    private static final Logger LOG = LoggerFactory.getLogger(BuiltinAdmissionHooks.class);
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private BuiltinAdmissionHooks() {}
 
-    /** Creates the built-in hook resources that are missing. */
+    /** Creates the built-in hooks that were never deleted, and upgrades the unedited older ones. */
     public static void seed(ResourceStore store, Clock clock) {
         Instant now = clock.instant();
         createIfMissing(store, CloseReasonHook.NAME, now, "task");
@@ -165,7 +173,9 @@ public final class BuiltinAdmissionHooks {
     private static void createIfMissing(
             ResourceStore store, String id, String builtin, Instant now, String type, String mode, String... verbs) {
         if (store.get(new ResourceKey(ADMISSION_HOOK_TYPE, TypeCatalog.ROOT_PLAN, id))
-                .isPresent()) {
+                        .isEmpty()
+                && wasDeleted(store, id)) {
+            LOG.warn("built-in admission hook '{}' was deleted and is not restored; its rule is off", id);
             return;
         }
         ObjectNode body = JSON.createObjectNode();
@@ -178,17 +188,33 @@ public final class BuiltinAdmissionHooks {
         }
         body.put("builtin", builtin);
         body.put("failurePolicy", "fail");
-        store.create(new Resource(
-                ADMISSION_HOOK_TYPE,
-                TypeCatalog.ROOT_PLAN,
-                id,
-                0,
-                now,
-                now,
-                SYSTEM,
-                SYSTEM,
-                Map.of(BUILTIN_LABEL, "true"),
-                null,
-                body));
+        BuiltinDefinitions.createOrUpgrade(
+                store,
+                new Resource(
+                        ADMISSION_HOOK_TYPE,
+                        TypeCatalog.ROOT_PLAN,
+                        id,
+                        0,
+                        now,
+                        now,
+                        BuiltinDefinitions.SERVER,
+                        BuiltinDefinitions.SERVER,
+                        Map.of(BUILTIN_LABEL, "true"),
+                        null,
+                        body));
+    }
+
+    /** True when the audit log, which is never compacted, holds a delete of the hook {@code id}. */
+    private static boolean wasDeleted(ResourceStore store, String id) {
+        String next = null;
+        do {
+            AuditPage page =
+                    store.audit(new AuditQuery(ADMISSION_HOOK_TYPE, TypeCatalog.ROOT_PLAN, id, null, null, 100, next));
+            if (page.items().stream().anyMatch(record -> AuditRecord.DELETE.equals(record.verb()))) {
+                return true;
+            }
+            next = page.continueToken();
+        } while (next != null);
+        return false;
     }
 }

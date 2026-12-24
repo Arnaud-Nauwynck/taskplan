@@ -19,6 +19,7 @@ import org.taskplan.cli.TaskplanCommand;
 import org.taskplan.cli.client.ApiClient;
 import org.taskplan.cli.client.ApiResult;
 import org.taskplan.cli.cmd.ResourceVerbs.Context;
+import org.taskplan.cli.cmd.ResourceVerbs.PlanResult;
 import org.taskplan.cli.ids.ShortIds;
 import org.taskplan.cli.vcs.GitFiles;
 import org.taskplan.client.Json;
@@ -49,6 +50,10 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>one {@code GET} of all the plan's tasks, and, only when some task is blocked by this one, one {@code GET} of the tasks
  *       with {@code fieldSelector=blockedBy=<id>}, to compute {@code newlyUnblocked}.
  * </ol>
+ *
+ * <p>For a task inherited from an ancestor plan the patch answers 409 {@code inherited_object}; it is sent again to
+ * {@code owningPlan}, and the comment and the lease are addressed there too. {@code newlyUnblocked} is computed from the
+ * addressed plan, which sees its own tasks and the inherited ones.
  *
  * <p>Stdout carries {@code {"task": <closed task>, "newlyUnblocked": [<ids>]}}. A task is newly unblocked when it is not
  * closed itself and every one of its other blockers is {@code completed}. A failing step ends the command with its exit code
@@ -166,13 +171,11 @@ public final class CloseCommand implements Callable<Integer> {
             outputFiles.addAll(files);
         }
 
-        String path = resourcePath(ctx.plan(), TYPE, canonical);
-        ApiResult patched = ctx.client()
-                .send(
-                        "PATCH",
-                        path,
-                        Json.write(closePatch(summaryText, outputFiles, canonicalDuplicate), false),
-                        MERGE_PATCH);
+        String patch = Json.write(closePatch(summaryText, outputFiles, canonicalDuplicate), false);
+        PlanResult closed = ResourceVerbs.onOwningPlan(
+                ctx.plan(),
+                plan -> ctx.client().send("PATCH", resourcePath(plan, TYPE, canonical), patch, MERGE_PATCH));
+        ApiResult patched = closed.result();
         if (!isSuccess(patched)) {
             return ctx.emit(patched);
         }
@@ -183,13 +186,13 @@ public final class CloseCommand implements Callable<Integer> {
             body.put("kind", "comment");
             body.put("body", comment);
             ApiResult created =
-                    ctx.client().send("POST", resourcePath(ctx.plan(), COMMENT_TYPE, null), Json.write(body, false));
+                    ctx.client().send("POST", resourcePath(closed.plan(), COMMENT_TYPE, null), Json.write(body, false));
             if (!isSuccess(created)) {
                 return ctx.emit(created);
             }
         }
 
-        ApiResult lease = ctx.client().send("DELETE", resourcePath(ctx.plan(), LEASE_TYPE, canonical), null);
+        ApiResult lease = ctx.client().send("DELETE", resourcePath(closed.plan(), LEASE_TYPE, canonical), null);
         if (!isSuccess(lease) && lease.status() != 404) {
             return ctx.emit(lease);
         }

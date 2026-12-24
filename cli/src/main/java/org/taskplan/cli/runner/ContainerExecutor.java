@@ -158,6 +158,10 @@ public final class ContainerExecutor {
         if (words.length == 0 || words[0].isEmpty()) {
             throw new IllegalArgumentException("the container command needs an image");
         }
+        // Words before the image are options of the engine (--privileged, -v /:/host); those after it are not.
+        if (words[0].startsWith("-")) {
+            throw new IllegalArgumentException("the container image must not start with '-': " + words[0]);
+        }
         String source = dir.toAbsolutePath().toString();
         if (source.contains(":")) {
             throw new IllegalArgumentException("the slot path cannot be mounted: " + source);

@@ -8,19 +8,17 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -49,6 +47,11 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>git and the setup commands run as the runner's user, not in a sandbox, without the runner's {@code TASKPLAN_*}
  * variables: the pool template is administrator configuration.
+ *
+ * <p>A task runs as that user too and can write to the shared repository. So that nothing it leaves there runs later,
+ * the runner's git runs no hooks, and before a repository or a slot is used again its hooks are deleted and its config
+ * files written anew ({@link GitDirs}). This does not separate tasks that run at the same time, nor cover files outside
+ * the runner's root, such as the user's own git config.
  */
 final class WorkspaceProvisioner implements Provisioner {
 
@@ -66,6 +69,7 @@ final class WorkspaceProvisioner implements Provisioner {
     private final Path root;
     private final Map<String, String> environment;
     private final ShellExecutor shell = new ShellExecutor();
+    private final GitDirs gitDirs = new GitDirs(this::readConfig);
     private final Map<Integer, FileChannel> claims = new ConcurrentHashMap<>();
 
     WorkspaceProvisioner(Path root) {
@@ -133,7 +137,7 @@ final class WorkspaceProvisioner implements Provisioner {
             Files.createDirectories(root.resolve("mirrors"));
             Files.createDirectories(root.resolve("logs"));
             claim(slot);
-            try (OutputStream log = Files.newOutputStream(logPath(slot))) {
+            try (OutputStream log = new MaskingOutputStream(Files.newOutputStream(logPath(slot)))) {
                 Files.deleteIfExists(markerPath(slot));
                 Files.deleteIfExists(basePath(slot));
                 Path dir = slotPath(root, slot);
@@ -141,6 +145,7 @@ final class WorkspaceProvisioner implements Provisioner {
                 Path mirror = mirrorPath(spec.repository());
                 locked(mirror, () -> {
                     createMirror(mirror, spec.repository(), log);
+                    restoreShared(mirror, spec);
                     git(log, mirror, "fetch", "--prune", "--no-recurse-submodules", "origin");
                 });
                 checkout(mirror, dir, spec, log);
@@ -184,7 +189,7 @@ final class WorkspaceProvisioner implements Provisioner {
     private Optional<Work> keep(int slot, Spec spec, String branch, String fallbackBranch, OutputStream log)
             throws IOException, ProvisionException, InterruptedException {
         Path dir = slotPath(root, slot);
-        verify(dir);
+        restore(log, dir, spec);
         String base = Files.readString(basePath(slot)).strip();
         Path excludes = Files.createTempFile(root.resolve("slots"), "exclude-", ".tmp");
         try {
@@ -255,7 +260,7 @@ final class WorkspaceProvisioner implements Provisioner {
             try (OutputStream log = appendLog(slot)) {
                 Path dir = slotPath(root, slot);
                 Path mirror = mirrorPath(spec.repository());
-                verify(dir);
+                restore(log, dir, spec);
                 removeStaleLocks(log, dir);
                 // Until the reset is over the tree is neither the old base nor the new one: nothing to keep from it.
                 Files.deleteIfExists(basePath(slot));
@@ -272,6 +277,8 @@ final class WorkspaceProvisioner implements Provisioner {
                     sparseCheckout(log, dir, spec.sparsePaths());
                 }
                 git(log, dir, "checkout", "-q", "--force", "--detach", commit[0]);
+                // The new tree may have submodules where the old index had none.
+                restoreSubmodules(log, dir);
                 submodules(mirror, dir, spec.submodules(), log);
                 git(log, dir, "submodule", "--quiet", "foreach", "--recursive", "git reset -q --hard");
                 // Clean last: a directory dropped by the new base is untracked only after the checkout.
@@ -296,22 +303,128 @@ final class WorkspaceProvisioner implements Provisioner {
 
     private OutputStream appendLog(int slot) throws IOException {
         Files.createDirectories(root.resolve("logs"));
-        return Files.newOutputStream(logPath(slot), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        return new MaskingOutputStream(
+                Files.newOutputStream(logPath(slot), StandardOpenOption.CREATE, StandardOpenOption.APPEND));
+    }
+
+    /**
+     * Makes a used slot and its shared repository fit for git again: {@link #verify} and {@link GitDirs}. To be called
+     * before any git command in the slot.
+     */
+    private void restore(OutputStream log, Path dir, Spec spec)
+            throws IOException, ProvisionException, InterruptedException {
+        Path admin = verify(dir);
+        // The shared repository the slot is in, which is not the spec's when the pool changed its URL.
+        Path mirror =
+                root.resolve("mirrors").resolve(admin.getParent().getParent().getFileName());
+        locked(mirror, () -> restoreShared(mirror, spec));
+        gitDirs.restoreWorktree(admin, dir.toRealPath());
+        restoreSubmodules(log, dir);
+    }
+
+    private void restoreShared(Path mirror, Spec spec) throws IOException, ProvisionException, InterruptedException {
+        String name = mirror.getFileName().toString();
+        String url = hash(spec.repository()).equals(name) ? spec.repository() : null;
+        gitDirs.restoreShared(mirror, url, origin -> hash(origin).equals(name));
+    }
+
+    /**
+     * Restores the repositories of the submodules in the index, nested ones included. A task may have replaced the
+     * {@code .git} of one, which git would then take its config and hooks from.
+     */
+    private void restoreSubmodules(OutputStream log, Path dir)
+            throws IOException, ProvisionException, InterruptedException {
+        Path slot = dir.toRealPath();
+        Path admin = verify(dir);
+        List<Path> trees = new ArrayList<>(List.of(slot));
+        while (!trees.isEmpty()) {
+            Path tree = trees.removeLast();
+            for (String entry : query(log, tree, "ls-files", "-s", "-z").split("\0")) {
+                if (!entry.startsWith("160000 ")) {
+                    continue;
+                }
+                Path sub = tree.resolve(entry.substring(entry.indexOf('\t') + 1));
+                Path link = sub.resolve(".git");
+                if (Files.isSymbolicLink(sub) || !Files.exists(link, LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                Path gitDir = linkedGitDir(sub, link);
+                if (gitDir == null) {
+                    // The submodule update makes a new one.
+                    Files.delete(link);
+                    continue;
+                }
+                // Those under modules are done already.
+                if (!gitDir.startsWith(admin.resolve("modules"))) {
+                    if (!gitDir.startsWith(slot)) {
+                        throw new ProvisionException("the submodule " + sub + " has its repository outside the slot");
+                    }
+                    gitDirs.restoreRepository(gitDir, slot);
+                }
+                trees.add(sub);
+            }
+        }
+    }
+
+    /** The git directory that {@code link}, the {@code .git} of {@code tree}, is or names; null when it is neither. */
+    private static Path linkedGitDir(Path tree, Path link) throws IOException {
+        if (Files.isDirectory(link, LinkOption.NOFOLLOW_LINKS)) {
+            return link.toRealPath();
+        }
+        if (!Files.isRegularFile(link, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        String content = Files.readString(link).strip();
+        if (!content.startsWith("gitdir: ")) {
+            return null;
+        }
+        Path gitDir = tree.resolve(content.substring("gitdir: ".length()));
+        return Files.isDirectory(gitDir) ? gitDir.toRealPath() : null;
+    }
+
+    /** The entries of one config file, without the files it includes; nothing when git cannot read it. */
+    private Map<String, String> readConfig(Path file) throws ProvisionException, InterruptedException {
+        String listed;
+        try {
+            listed = query(
+                    OutputStream.nullOutputStream(),
+                    root,
+                    "config",
+                    "--file",
+                    file.toString(),
+                    "--no-includes",
+                    "--list",
+                    "-z");
+        } catch (ProvisionException e) {
+            return Map.of();
+        }
+        Map<String, String> entries = new LinkedHashMap<>();
+        for (String entry : listed.split("\0")) {
+            int end = entry.indexOf('\n');
+            if (end > 0) {
+                entries.put(entry.substring(0, end), entry.substring(end + 1));
+            }
+        }
+        return entries;
     }
 
     /**
      * Fails unless the slot is still a worktree of a shared repository of this root. Without its {@code .git} link, git
      * would work on whatever repository contains the root.
+     *
+     * @return the administrative directory of the slot
      */
-    private void verify(Path dir) throws IOException, ProvisionException {
+    private Path verify(Path dir) throws IOException, ProvisionException {
         Path link = dir.resolve(".git");
         if (Files.isRegularFile(link, LinkOption.NOFOLLOW_LINKS)) {
-            String content = Files.readString(link).strip();
-            if (content.startsWith("gitdir: ")) {
-                Path admin = dir.resolve(content.substring("gitdir: ".length()));
-                if (Files.isDirectory(admin)
-                        && admin.toRealPath().startsWith(root.resolve("mirrors").toRealPath())) {
-                    return;
+            Path admin = linkedGitDir(dir, link);
+            if (admin != null) {
+                // Only <root>/mirrors/<hash>/worktrees/<name>.
+                Path mirrors = root.resolve("mirrors").toRealPath();
+                if (admin.startsWith(mirrors)
+                        && admin.getNameCount() == mirrors.getNameCount() + 3
+                        && admin.getParent().endsWith("worktrees")) {
+                    return admin;
                 }
             }
         }
@@ -499,7 +612,7 @@ final class WorkspaceProvisioner implements Provisioner {
         }
         // Renamed into place when complete, so that an interrupted creation leaves no half-configured repository.
         Path tmp = mirror.resolveSibling(mirror.getFileName() + ".tmp");
-        delete(tmp);
+        GitDirs.delete(tmp);
         git(log, root, "init", "--bare", tmp.toString());
         // Not clone --mirror: see slot.sh.
         git(log, tmp, "remote", "add", "--", "origin", repository);
@@ -584,7 +697,7 @@ final class WorkspaceProvisioner implements Provisioner {
             locked(mirror, () -> {
                 if (!Files.isDirectory(reference)) {
                     Path tmp = reference.resolveSibling(reference.getFileName() + ".tmp");
-                    delete(tmp);
+                    GitDirs.delete(tmp);
                     Files.createDirectories(tmp.getParent());
                     git(log, mirror, "clone", "--bare", "--", url, tmp.toString());
                     Files.move(tmp, reference, StandardCopyOption.ATOMIC_MOVE);
@@ -617,44 +730,15 @@ final class WorkspaceProvisioner implements Provisioner {
                 admin = dir.resolve(content.substring("gitdir: ".length())).normalize();
             }
         }
-        delete(dir);
+        GitDirs.delete(dir);
         // Only <root>/mirrors/<hash>/worktrees/<name>: setup commands could have rewritten the link.
         if (admin != null
                 && admin.startsWith(root.resolve("mirrors"))
                 && admin.getNameCount() == root.getNameCount() + 4
                 && admin.getParent().endsWith("worktrees")) {
             Path stale = admin;
-            locked(admin.getParent().getParent(), () -> delete(stale));
+            locked(admin.getParent().getParent(), () -> GitDirs.delete(stale));
         }
-    }
-
-    /** Deletes a tree without following links, including read-only directories (some build caches). */
-    private static void delete(Path path) throws IOException {
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        Files.walkFileTree(path, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
-                dir.toFile().setWritable(true);
-                return FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                Files.delete(file);
-                return FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
-                if (failure != null) {
-                    throw failure;
-                }
-                Files.delete(dir);
-                return FileVisitResult.CONTINUE;
-            }
-        });
     }
 
     private void config(OutputStream log, Path repository, String... args)
@@ -681,7 +765,15 @@ final class WorkspaceProvisioner implements Provisioner {
     }
 
     private static List<String> gitCommand(String... args) {
-        List<String> command = new ArrayList<>(List.of("git", "-c", "submodule.recurse=false"));
+        // git hands -c on to the git commands it starts itself, such as those of submodule update.
+        List<String> command = new ArrayList<>(List.of(
+                "git",
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false"));
         command.addAll(List.of(args));
         return command;
     }
@@ -732,7 +824,9 @@ final class WorkspaceProvisioner implements Provisioner {
                 String end = result.outcome() == ShellExecutor.Outcome.TIMEOUT
                         ? "timed out after " + STEP_TIMEOUT
                         : "exit code " + result.exitCode();
-                throw new ProvisionException(step + " failed (" + end + ")"
+                // Masked before it is cut, which could split a URL.
+                tail = MaskingOutputStream.mask(tail);
+                throw new ProvisionException(MaskingOutputStream.mask(step) + " failed (" + end + ")"
                         + (tail.isEmpty() ? "" : ": " + tail.substring(Math.max(0, tail.length() - MESSAGE_TAIL))));
             }
         } catch (IOException e) {
@@ -744,6 +838,8 @@ final class WorkspaceProvisioner implements Provisioner {
         RunEnvironment.scrub(env);
         env.keySet().removeAll(List.of("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"));
         env.put("GIT_TERMINAL_PROMPT", "0");
+        // A task could put a replace ref in the shared repository, to have other commits checked out than named.
+        env.put("GIT_NO_REPLACE_OBJECTS", "1");
         env.putAll(environment);
     }
 

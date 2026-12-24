@@ -54,7 +54,9 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>A ready, unbound, waiting task with a {@code workspaceSelector} and no {@code shellCommand} is not placed: it gets
  *       the same labels with the reason {@code no-shell-command}, and a warning is logged when they are set.
  *   <li>Attempts: a task with {@code maxAttempts} failed taskruns gets {@code labels.schedule=exhausted} and is not bound
- *       again; a failed run delays the next bind by the backoff in {@link SchedulerRules#notBefore}.
+ *       again; a failed run delays the next bind by the backoff in {@link SchedulerRules#notBefore}. The failures counted
+ *       at that moment are kept in {@code labels.scheduleForgivenFailures}: once the {@code schedule} label is cleared,
+ *       only later failures count.
  * </ul>
  *
  * <p>Runs as the {@code system:scheduler} principal, and leads through the lease {@code operator.scheduler} when an election
@@ -178,15 +180,22 @@ public final class SchedulerOperator implements AutoCloseable {
         for (Resource task : ready) {
             Attempts used = attempts.getOrDefault(Ref.of(task, task.id()), Attempts.NONE);
             int maxAttempts = maxAttempts(task);
-            if (SchedulerRules.exhausted(used.count(), maxAttempts)) {
-                // exhausted tasks are no candidates any more: runs once per task, labels it, then comments
-                if (setLabels(task, Map.of(SchedulerRules.SCHEDULE_LABEL, SchedulerRules.EXHAUSTED))) {
-                    commentExhausted(task, used.count());
+            // failures recorded when the task was last exhausted no longer count once the label is cleared
+            int counted = Math.max(0, used.count() - forgivenFailures(task));
+            if (SchedulerRules.exhausted(counted, maxAttempts)) {
+                // exhausted tasks are no candidates any more: runs once per exhaustion, labels it, then comments
+                Map<String, String> labels = Map.of(
+                        SchedulerRules.SCHEDULE_LABEL,
+                        SchedulerRules.EXHAUSTED,
+                        SchedulerRules.FORGIVEN_LABEL,
+                        Integer.toString(used.count()));
+                if (setLabels(task, labels)) {
+                    commentExhausted(task, counted);
                 }
                 clearNoShellCommandReason(task);
                 continue;
             }
-            if (now.isBefore(SchedulerRules.notBefore(used.count(), used.lastEnd()))) {
+            if (now.isBefore(SchedulerRules.notBefore(counted, used.lastEnd()))) {
                 clearNoShellCommandReason(task);
                 continue;
             }
@@ -426,6 +435,16 @@ public final class SchedulerOperator implements AutoCloseable {
     private static int maxAttempts(Resource task) {
         var node = task.body().path("maxAttempts");
         return node.isInt() ? node.asInt() : SchedulerRules.DEFAULT_MAX_ATTEMPTS;
+    }
+
+    /** The failures that no longer count, from {@link SchedulerRules#FORGIVEN_LABEL}; 0 when absent or not a number. */
+    private static int forgivenFailures(Resource task) {
+        String value = task.labels().get(SchedulerRules.FORGIVEN_LABEL);
+        try {
+            return value == null ? 0 : Math.max(0, Integer.parseInt(value));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** Failed taskruns per task, with the latest end time of a failed run. */

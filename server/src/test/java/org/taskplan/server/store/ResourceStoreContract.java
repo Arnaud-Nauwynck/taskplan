@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +37,7 @@ import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.Selectors;
+import org.taskplan.server.core.TypeDefinition;
 import org.taskplan.server.core.WriteContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -345,6 +347,59 @@ public abstract class ResourceStoreContract {
         List<String> byField =
                 ids(store.list(new ListQuery("task", null, false, null, Map.of("status", "open"), 0, null)));
         assertThat(byField).containsExactly("a", "c", "d");
+    }
+
+    @Test
+    void fieldSelectorsCompareByTheTypeOfTheField() {
+        ResourceStore store = newStore(new TestClock());
+        store.create(res(
+                "task",
+                "proj",
+                "a",
+                "{\"status\":\"started\",\"priority\":2,\"note\":\"x,y (z) \\\"q\\\"\",\"tags\":[\"u\",\"v\"],"
+                        + "\"due\":\"2026-12-19T10:00:00+02:00\"}"));
+        store.create(res(
+                "task",
+                "proj",
+                "b",
+                "{\"status\":\"completed\",\"priority\":10,\"note\":\"x\",\"tags\":[\"w\"],"
+                        + "\"due\":\"2026-12-19T09:00:00Z\"}"));
+        store.create(res("task", "proj", "c", "{\"status\":\"backlog\"}"));
+        TypeDefinition definition = new TypeDefinition(
+                "task",
+                TypeDefinition.IdStrategy.NAME,
+                null,
+                TypeDefinition.Scope.PLAN,
+                (ObjectNode) JSON.readTree("{\"type\":\"object\",\"properties\":{\"priority\":{\"type\":\"integer\"},"
+                        + "\"due\":{\"type\":\"string\",\"format\":\"date-time\"}}}"),
+                List.of("status", "priority", "note", "tags[]", "due"),
+                List.of(),
+                List.of(),
+                List.of(),
+                false);
+
+        Map<String, List<String>> expected = new LinkedHashMap<>();
+        expected.put("status in (completed,started)", List.of("a", "b"));
+        expected.put("note=\"x,y (z) \\\"q\\\"\"", List.of("a"));
+        expected.put("note in (\"x,y (z) \\\"q\\\"\",x)", List.of("a", "b"));
+        expected.put("priority<=2", List.of("a"));
+        expected.put("priority>9", List.of("b"));
+        expected.put("priority=2.0", List.of("a"));
+        expected.put("priority!=1e1", List.of("a", "c"));
+        expected.put("priority in (2.00,10)", List.of("a", "b"));
+        expected.put("tags[] in (v,w)", List.of("a", "b"));
+        expected.put("tags!=u", List.of("b", "c"));
+        // 10:00+02:00 is 08:00Z, before 09:00Z, although its text is greater
+        expected.put("due<2026-12-19T09:00:00Z", List.of("a"));
+        expected.put("due=2026-12-19T08:00:00Z", List.of("a"));
+        expected.put("due!=2026-12-19T08:00:00Z", List.of("b", "c"));
+        expected.put("due in (2026-12-19T08:00:00Z,\"2026-12-19T11:00:00+02:00\")", List.of("a", "b"));
+        expected.put("createdTime in (2026-12-19T09:00:00Z),id in (a,c)", List.of("a", "c"));
+        expected.forEach((text, matches) -> {
+            Selectors.FieldSelector fields = Selectors.FieldSelector.parse(text).typedBy(definition);
+            ListQuery query = new ListQuery("task", null, false, null, fields, List.of(), 0, null);
+            assertThat(ids(store.list(query))).as(text).containsExactlyElementsOf(matches);
+        });
     }
 
     @Test

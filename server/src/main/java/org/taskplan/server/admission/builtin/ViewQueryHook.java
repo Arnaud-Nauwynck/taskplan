@@ -101,6 +101,7 @@ public final class ViewQueryHook implements AdmissionHook {
             }
         }
         checkDeclared(target, fields, sort);
+        fields.typedBy(target); // operators and values must fit the field types
     }
 
     /**

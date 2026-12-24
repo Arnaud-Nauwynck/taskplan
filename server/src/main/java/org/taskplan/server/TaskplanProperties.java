@@ -6,6 +6,7 @@ import java.time.ZoneId;
 import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
+import org.springframework.util.unit.DataSize;
 
 /**
  * Server settings under the {@code taskplan.*} prefix.
@@ -20,6 +21,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param oidc OpenID Connect settings for human users
  * @param lease lease (claim) settings
  * @param rateLimit API rate limits per principal
+ * @param artifact artifact content limits
  */
 @ConfigurationProperties("taskplan")
 public record TaskplanProperties(
@@ -31,7 +33,26 @@ public record TaskplanProperties(
         @DefaultValue Security security,
         @DefaultValue Oidc oidc,
         @DefaultValue Lease lease,
-        @DefaultValue RateLimit rateLimit) {
+        @DefaultValue RateLimit rateLimit,
+        @DefaultValue Artifact artifact) {
+
+    /**
+     * Artifact content limits (PRD.md, Built-in type: artifact).
+     *
+     * @param maxInline the most content an artifact carries itself, in the resource log
+     * @param maxSize the most content of an uploaded artifact blob
+     */
+    public record Artifact(
+            @DefaultValue("256KB") DataSize maxInline,
+            @DefaultValue("64MB") DataSize maxSize) {
+
+        public Artifact {
+            if (maxInline.toBytes() < 1 || maxSize.compareTo(maxInline) < 0) {
+                throw new IllegalArgumentException(
+                        "taskplan.artifact.max-inline must be positive and at most max-size");
+            }
+        }
+    }
 
     /**
      * OpenID Connect settings (PRD.md, Identity). When {@code issuerUri} is set, bearer tokens that are neither API keys nor

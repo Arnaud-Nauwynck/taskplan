@@ -59,7 +59,7 @@ class InProcessClientContractTest extends ClientContractTest {
                         options.plan(),
                         options.type(),
                         options.inherit(),
-                        false,
+                        options.subtree(),
                         options.labelSelector(),
                         options.fieldSelector(),
                         options.limit() > 0 ? options.limit() : ResourceController.MAX_PAGE_SIZE,
@@ -90,7 +90,7 @@ class InProcessClientContractTest extends ClientContractTest {
                     options.plan(),
                     options.types().get(0),
                     options.inherit(),
-                    false,
+                    options.subtree(),
                     options.labelSelector(),
                     options.fieldSelector(),
                     options.sinceVersion())));

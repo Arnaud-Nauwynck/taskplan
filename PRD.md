@@ -400,6 +400,8 @@ Admission chain, on every create, update, patch and delete:
 
 **Built-in hooks shipped with the server**
 
+Each is an `admission-hook` resource in the root plan. A later release upgrades the ones nobody edited. Deleting one disables its rule for good: a restart does not restore it (PRD-technical.md, Built-in definitions).
+
 | Hook | Rule |
 | --- | --- |
 | `task-holder-check` | Status changes and `close` on a claimed task only by the lease holder |
@@ -411,7 +413,7 @@ Admission chain, on every create, update, patch and delete:
 | `close-reason` | `completed` / `canceled` require `closeReason`; `closeReason: duplicate` requires `duplicateOf` |
 | `task-output-required` | Moving a task to `completed` or `canceled` requires `outputSummary` and `outputFiles` |
 | `review-approval-check` | A task with label `review=required` cannot move to `completed` until `labels.review` is `approved`; only a `planner` or `admin` may set it to `approved`, or change or remove `labels.review` once set (see D8) |
-| `lease-task-ready-check` | On lease create for `resourceType: task`: the task must still be ready (re-checked against the DAG index), else 409 |
+| `lease-task-ready-check` | On lease create for `resourceType: task`: the lease is created in the plan of the task (in a sub-plan of it: 409 `inherited_object` with `owningPlan`, and the client claims there), and the task must still be ready (re-checked against the DAG index), else 409 |
 | `lease-holder-check` | Renew and release of a lease only by its holder (or an admin), else 409 |
 | `comment-task-label` (mutating) | Sets `labels.task` on a comment from its `task` field |
 | `comment-author-check` | Only the author may replace or merge-patch a comment's `body`, else 409 |
@@ -934,6 +936,8 @@ A workspace (also: worktree, checkout, working directory) is a long-lived, prepa
 
 Preparing a workspace (clone, submodules, sparse checkout, dependency caches) is too costly to repeat for each short task, so workspaces are created once, cleaned between tasks and reused, like a warm pool.
 
+**Executors in v1.** The built-in runner launches only the `shell` executor, always as a read-write run. The `prompt` and `container` executors and read-only runs are **deferred**: the parts of this PRD that describe them (prompt composition, context commands and their runner rules, `executorConfig`, `contextCommandAllowlist`, model, token and cost reporting) are the design for later and not v1 behaviour. So a task with a `spec` and no `shellCommand` is never run by a runner; an agent works on it itself. The server still validates, stores and protects these fields. A workspace’s `executors` list is copied from its pool and does not widen what the runner launches.
+
 **Runner (kubelet analogue), started with taskplan runner**
 
 - Registers its `workspace` resource at startup, using its own API token.
@@ -1001,7 +1005,7 @@ Open points:
 
 - [x] Isolation of executions on a shared workspace (container per task, worktree per task)?
 
-  Decided: at most one read-write run at a time per workspace (reader-writer lock on `usage`, see taskrun); parallelism comes from several slots (worktrees of a shared mirror, see PRD-technical). The `container` executor gives stronger isolation for a run that opts into it; it is not a per-task default in v1. Rejected: a worktree created per task (multiplies checkouts for no gain over slots) and a container per task as the default (cost and startup time on every task).
+  Decided: at most one read-write run at a time per workspace (reader-writer lock on `usage`, see taskrun); parallelism comes from several slots (worktrees of a shared mirror, see PRD-technical). The `container` executor (deferred, see Executors in v1) is meant to give stronger isolation for a run that opts into it; it is not a per-task default. Rejected: a worktree created per task (multiplies checkouts for no gain over slots) and a container per task as the default (cost and startup time on every task).
 
 - [x] Task-to-workspace matching on repository + `sparsePaths` (task needs paths covered by the workspace checkout)?
 
@@ -1036,8 +1040,8 @@ A workspace-pool is the factory for workspaces: it holds the template every work
 | `template.labels` / `executors` | no | Copied to each workspace |
 | `hostSelector` | no | Labels of hosts allowed to run workspaces of this pool |
 | `mode` | no | `push` (default): the scheduler binds ready tasks to this pool's workspaces. `pull`: runners claim work with `next --claim` and the scheduler skips the pool |
-| `executorConfig` | no | Settings per executor. `prompt.command`: argv of the agent CLI, which reads the prompt on stdin and prints a JSON result (default `claude -p --output-format json`); `prompt.onContextFailure`: `fail` (default) or `continue`; `prompt.prices`: per model, `inputUsdPerMillion` and `outputUsdPerMillion`, used when the CLI reports no cost |
-| `contextCommandAllowlist` | no | Argv prefixes allowed in tasks’ `contextCommands` on this pool (default `taskplan`, `git log`, `git diff`, `git status`, `git show`; empty = none); see Privileged task fields |
+| `executorConfig` | no | Settings per executor (deferred, see Executors in v1). `prompt.command`: argv of the agent CLI, which reads the prompt on stdin and prints a JSON result (default `claude -p --output-format json`); `prompt.onContextFailure`: `fail` (default) or `continue`; `prompt.prices`: per model, `inputUsdPerMillion` and `outputUsdPerMillion`, used when the CLI reports no cost |
+| `contextCommandAllowlist` | no | Argv prefixes allowed in tasks’ `contextCommands` on this pool (default `taskplan`, `git log`, `git diff`, `git status`, `git show`; empty = none); see Privileged task fields. Not used in v1 (see Executors in v1) |
 | `min` / `max` | yes | Bounds on total workspaces |
 | `minIdle` | no | Warm workspaces kept ready for instant binding |
 | `idleTimeout` | no | Idle workspaces above `min` are deleted after this duration (ISO 8601; days and smaller units, no years, months or weeks) |
@@ -1204,7 +1208,7 @@ Open point (not blocking v1): workspace ids such as `host/repo/slot-1` contain `
 
 ### Built-in type: artifact
 
-An artifact is a named output of a run or a task: a log, a transcript, a diff or a file. It is the storage behind `taskrun.outputRef` and the way a runner hands results to the API. Artifacts are write-once: each one is created in one request and never changed. A run's log is a series of `log` artifacts (chunks) created while the run goes on: the runner sends a chunk when it is full and publishes the partial chunk every few seconds, so `taskplan logs <taskrun-id> -f` follows the output live through a watch on the label `taskrun=<id>`. The taskrun's `outputRef` is the first chunk; the chunks are numbered by `chunk` from 0 (taskplan-98b.18).
+An artifact is a named output of a run or a task: a log, a transcript, a diff or a file. It is the storage behind `taskrun.outputRef` and the way a runner hands results to the API. Artifacts are write-once: each one is created in one request and never changed. A run's log is a series of `log` artifacts (chunks) created while the run goes on: the runner sends a chunk when it is full (1 MiB) and publishes the partial chunk every few seconds (a chunk of at most 4 KiB inline, a larger one uploaded as a blob), so `taskplan logs <taskrun-id> -f` follows the output live through a watch on the label `taskrun=<id>`. The taskrun's `outputRef` is the first chunk; the chunks are numbered by `chunk` from 0 (taskplan-98b.18).
 
 **Id and owner**
 
@@ -1222,16 +1226,17 @@ An artifact is a named output of a run or a task: a log, a transcript, a diff or
 | `contentType` | yes | runner | MIME type, e.g. `text/plain`, `application/json`, `text/x-diff` |
 | `size` | yes | server | Content size in bytes |
 | `sha256` | yes | server | Hex digest of the content; checked by the runner on download |
-| `content` | one of | runner | Inline content, text or base64, capped at `taskplan.artifact.maxInline` (default 256 KiB) |
-| `contentRef` | one of | runner | Location of content over the cap in external storage (the storage backend is still an open point in PRD-technical) |
+| `content` | one of | runner | Inline content, text or base64, capped at `taskplan.artifact.max-inline` (default 256 KiB) |
+| `contentRef` | one of | runner | Id of the uploaded blob that holds the content |
 
 Exactly one of `content` or `contentRef` is set. Content over the inline cap is never truncated silently: the runner uploads it and sets `contentRef`.
 
 **Storage in v1**
 
-- Content over the inline cap is uploaded in chunks through the API and stored as a blob file in the server's data directory (`<data-dir>/artifacts/`), never in the append-only resource log, so snapshots and the restart time stay small. `contentRef` holds the blob id. Backups include the blob directory (see Backup and restore).
-- Size cap per artifact: `taskplan.artifact.maxSize`, default 64 MiB. Past the cap the runner stops writing and appends a final line saying the output was cut, so the cut is visible in the content and in the audit; the artifact is never silently shortened.
-- Blobs are deleted with their artifact (garbage collection). Object storage (Azure Blob is the first candidate) comes later behind an artifact content interface, keeping the same `contentRef`; it is not needed for the single-instance local-SSD v1.
+- Content over the inline cap is uploaded in pieces through the API (`POST /plans/{plan}/artifact/uploads`, then `PUT .../uploads/{contentRef}?offset=N`; octet-stream bodies, under the request size limit; needs `create` on `artifact`) and stored as a blob file in the server's data directory (`<data-dir>/artifacts/`), never in the append-only resource log, so snapshots and the restart time stay small. `contentRef` holds the blob id. A blob belongs to the plan it was uploaded to and no longer changes once an artifact names it. Backups include the blob directory (see Backup and restore).
+- Size cap per artifact: `taskplan.artifact.max-size`, default 64 MiB. A run's output is capped at 64 MiB by the runner: past the cap it stops writing and appends a final line saying the output was cut, so the cut is visible in the content and in the audit; the output is never silently shortened.
+- The PostgreSQL backend keeps no blobs in v1 (several instances share it, blob files are local to one): it refuses uploads with 404 and the runner sends its output inline.
+- Blobs are deleted with their artifact (garbage collection); an upload that no artifact names is deleted after 24 h. Object storage (Azure Blob is the first candidate) comes later behind an artifact content interface, keeping the same `contentRef`; it is not needed for the single-instance local-SSD v1.
 - Decided: local disk blobs in v1, with the object-storage backend deferred. Rejected: content in the resource log (replay and snapshot cost, and the 60 s restart target), object storage now (an external dependency for a single-instance local-SSD v1), git branches for logs (already rejected above).
 
 **Lifecycle**
@@ -1239,7 +1244,7 @@ Exactly one of `content` or `contentRef` is set. Content over the inline cap is 
 - Create: by the runner that owns the taskrun, or by the agent for a task (`plan` writer role). Reference fields are checked by `reference-visibility`.
 - Replace and merge-patch: not allowed (409, artifacts are immutable). Correction means a new artifact.
 - Delete: an admin, or the garbage collector when the owner is deleted. Deleting an artifact does not change `taskrun.phase`; a missing artifact referenced by `outputRef` is reported as a dangling reference.
-- Read: `GET /plans/{plan}/artifact/{id}` returns the metadata and inline content; `contentRef` content is fetched by the client from the external location.
+- Read: `GET /plans/{plan}/artifact/{id}` returns the metadata and inline content; `GET .../artifact/{id}/content` returns the bytes of either kind of content, as an `application/octet-stream` attachment.
 
 ```json
 {
@@ -1289,7 +1294,7 @@ Each cycle also clears `workspace` on a runner task (one with a `workspaceSelect
 1. Informer on tasks where `workspace` = its own workspaces.
 2. Claim (`lease`), admit in workspace `usage`, create a `taskrun` (`pending` → `running`), launch the executor.
 3. Monitor: heartbeat the lease, stream progress and output to the `taskrun`, append comments to the task.
-4. On end: set `taskrun` phase and `exitCode`, fill outputFiles from git diff --name-only against baseRef and outputSummary (`shell` executor: the last 4 KiB of the command output; `prompt` executor: the agent’s final message), update the task (`completed`, or back to `unstarted` with `workspace` cleared on failure), release lease and `usage`, workspace goes `cleaning` → `idle`.
+4. On end: set `taskrun` phase and `exitCode`, fill outputFiles from git diff --name-only against baseRef and outputSummary (`shell` executor: the last 4 KiB of the command output; `prompt` executor, deferred: the agent’s final message), update the task (`completed`, or back to `unstarted` with `workspace` cleared on failure), release lease and `usage`, workspace goes `cleaning` → `idle`.
 
 **Feedback loop**
 
@@ -1300,9 +1305,9 @@ Each cycle also clears `workspace` on a runner task (one with a `workspaceSelect
 
 **Retries, timeouts and stuck runs**
 
-- Attempts: the number of the task's taskruns in phase `failed`. No counter field is stored. When it reaches `maxAttempts`, the scheduler stops binding the task and sets label `schedule=exhausted`; a human or agent clears it by editing the task.
+- Attempts: the number of the task's taskruns in phase `failed`, minus those already forgiven. When it reaches `maxAttempts`, the scheduler stops binding the task and sets label `schedule=exhausted`, with label `scheduleForgivenFailures` holding the total number of failed taskruns at that moment. A human or agent clears `schedule` by editing the task and keeps `scheduleForgivenFailures`: the task then gets `maxAttempts` new attempts.
 - Backoff: after a failed taskrun the task is unbound and unstarted, and not eligible until the failed run's `endTime` plus `min(1 min × 2^(attempts − 1), 1 h)`. The scheduler computes this from the taskruns; the task holds no retry timestamp.
-- Run timeout: the runner enforces `timeout` (task value, else pool `runTimeout`) for every executor, including read-only runs. On expiry it kills the process group, sets the taskrun to `failed` with `reason: timeout` and records the output as usual. A timed-out read-write run still goes through `cleaning`.
+- Run timeout: the runner enforces `timeout` (task value, else pool `runTimeout`) for every executor, including read-only runs (deferred, see Executors in v1). On expiry it kills the process group, sets the taskrun to `failed` with `reason: timeout` and records the output as usual. A timed-out read-write run still goes through `cleaning`.
 - Stuck run: the runner heartbeats the task lease. When that lease expires, the taskrun has no live runner, so the scheduler sets it to `failed` with `reason: stuck` and `endTime` at the lease expiry, releases its `usage` entry and applies the backoff above. No separate stuck-run detector or heartbeat field is needed.
 - Decided: these rules apply to all executors. Rejected: a per-run timeout only (the task author knows the expected duration, and the pool default covers tasks that set none); a stuck-run check by progress output (agents may be silent while working, and lease expiry already signals a dead runner).
 
@@ -1364,7 +1369,7 @@ Agents drive taskplan through a generic CLI and eight task shortcut commands. Ev
 
 - Ready = status Backlog, Unstarted or Started, with no live lease (unclaimed, or lease expired), and all `blockedBy` predecessors closed. A Started task with a live lease is not ready; one whose lease has expired or was deleted is ready again (see the open point on crashed agents).
 - Ordered by priority, then age.
-- Tasks with a `workspaceSelector` are runner tasks and are left out of `next` for self-driven agents (see Actors and execution modes).
+- Tasks with a `workspaceSelector` are runner tasks and are left out of `next` for self-driven agents (see Actors and execution modes). The client filters them, so `next` and `next --claim` (CLI and MCP) read further pages until enough other tasks are found or the list ends.
 - `next --claim` (CLI and MCP) is a client loop, not a server endpoint: list the ready tasks, shuffle the first K (default 5) to reduce collisions between agents, try to create the lease for each in turn, and on 409 move to the next candidate. Exit code 2 if none could be claimed.
 - The lease create is validated on the server: an admission hook re-checks the task's readiness against the DAG index and rejects with 409 if it is no longer ready, which closes the race between listing and claiming.
 
@@ -1472,7 +1477,7 @@ Roles and bindings are resources (`role`, `role-binding`) held in the root plan 
 | Resource | Fields | Notes |
 | --- | --- | --- |
 | `role` | `rules`: list of `{types, verbs}` | Verbs: `get`, `list`, `watch`, `create`, `update`, `patch`, `delete`, plus special verbs below |
-| `role-binding` | `subjects` (users, groups, service accounts), `roleRef` | Grants the role to every subject, in all plans |
+| `role-binding` | `subjects` (users, groups, service accounts, `system` built-in operators), `roleRef` | Grants the role to every subject, in all plans |
 
 Special verbs for sensitive operations:
 
@@ -1492,9 +1497,9 @@ Evaluation: default deny, allow rules are additive (no deny rules), checked in t
 | --- | --- |
 | `admin` | Everything, including `manage-security` |
 | `planner` | Full read/write on plans, tasks, comments; `set-privileged-fields` |
-| `agent` | Read and watch tasks; patch tasks; create comments; create and delete leases |
+| `agent` | Read and watch tasks, comments and leases; patch tasks; create comments; create, patch (renew) and delete leases; `lease-holder-check` limits renewal and release to the holder |
 | `runner` | Read and watch tasks; read workspace pools; write taskruns, workspaces, leases; patch task status; `impersonate` (limited to the agent of its taskrun, comments only) |
-| `scheduler` | Read tasks, taskruns, workspaces, workspace pools; `bind` and patch tasks; its leader lease (`lead-operator`) |
+| `scheduler` | Read tasks, taskruns, workspaces, workspace pools; `bind` and patch tasks; create comments (on a task out of attempts); its leader lease (`lead-operator`) |
 | `viewer` | `get`, `list`, `watch` on everything except security resources |
 
 Consequence: a principal allowed to read tasks reads them in every plan. Strict tenant isolation (separate customers) requires separate taskplan deployments.
@@ -1537,8 +1542,10 @@ Open points:
 
 **Runner rules (context command execution)**
 
+Deferred (see Executors in v1): the v1 runner runs no context commands and composes no prompt. These rules, and Prompt composition below, apply when the `prompt` executor is wired in.
+
 1. **Sandbox.** Context commands run only inside the slot sandbox of the workspace they are bound to, never on the runner host. The sandbox is either a `container` executor (no privileged mode, no host network, no Docker or container-runtime socket, only the workspace directory mounted, read-only unless the taskrun is `readWrite` and the command needs it), or, where containers are not available, a dedicated OS user per slot (no root, no sudo, no membership in shared groups, no read access to other slots, the runner’s config or its credentials). The runner refuses to start if it would run a context command as root or outside a sandbox.
-2. **Allowlist.** Each `workspace-pool` has a `contextCommandAllowlist`: a list of argv prefixes (for example `["taskplan"]`, `["git", "log"]`, `["git", "diff"]`, `["git", "status"]`, `["cat"]`). A command runs only if its argv starts with an allowed prefix; otherwise it is refused before execution. When the field is unset, the default is `taskplan`, `git log`, `git diff`, `git status` and `git show`. An empty list means no context commands are allowed on that pool. The prefix match is on argv tokens, so `git log` does not allow `git -c core.pager=… log`; options before the subcommand are not allowed unless the prefix lists them.
+2. **Allowlist.** Each `workspace-pool` has a `contextCommandAllowlist`: a list of argv prefixes (for example `["taskplan"]`, `["git", "log"]`, `["git", "diff"]`, `["git", "status"]`, `["cat"]`). A command runs only if its argv starts with an allowed prefix; otherwise it is refused before execution. When the field is unset, the default is `taskplan`, `git log`, `git diff`, `git status` and `git show`. An empty list means no context commands are allowed on that pool. The prefix match is on argv tokens, so `git log` does not allow `git -c core.pager=… log`; options before the subcommand are not allowed unless the prefix lists them. Arguments that reach beyond the prefix are refused too: for `git`, `--output`, `--no-index`, `--ext-diff` (also abbreviated) and, for `git diff`, absolute or `..` paths; for `taskplan`, `--server`, `--token` and `@file` arguments, and the bare prefix `taskplan` allows only `get`, `list`, `show`, `context`, `logs` and `version`. Other programs are not checked: listing one allows all its arguments. The check narrows the allowlist and does not replace the sandbox.
 3. **Timeout.** Each command has a timeout (default 60 s, `taskplan.contextCommands.timeout`), and the whole context phase has a budget (default 5 min). On timeout the process group is killed and the step counts as failed.
 4. **Output cap.** Stdout and stderr are each capped (default 64 KiB, `taskplan.contextCommands.maxOutput`). Excess output is cut and the step is marked `truncated`. Output is not used as a file path or as a shell input by the runner.
 5. **Environment.** Context commands get a scrubbed environment: a fixed set of variables (`PATH`, `HOME`, `LANG`, the `TASKPLAN_*` variables the runner sets), nothing inherited from the runner host. The only credential they receive is the short-lived, narrowed taskplan token of the run (see Identity), when the command is on the allowlist.
@@ -1765,15 +1772,15 @@ User notifications (email, chat, in-app) are out of scope v1. Notifications are 
 
 | Field | Notes |
 | --- | --- |
-| `url` | `https` endpoint to POST to |
+| `url` | `https` endpoint to POST to; `http` is accepted only for `localhost`, `127.0.0.1` and `[::1]` |
 | `secret` | Write-only: the server stores it to compute the HMAC; get, list, watch events, audit records, admission webhooks and CEL rules show only `secretSet: true`. Rotated by replacing the subscription |
 | `types` | Resource types to deliver, e.g. `[task, comment, lease, taskrun]` |
-| `plan` | Plan to watch, including its sub-plans (plan inheritance) |
+| `plan` | The system field: the subscription watches the plan it lives in, including its sub-plans (a subscription in `root` watches every plan) |
 | `events` | Any of `ADDED`, `MODIFIED`, `DELETED` (default all) |
 | `labelSelector` | Optional, e.g. `area=api` |
 | `active` | Boolean; the dispatcher sets it to `false` after the failure limit below |
 
-Delivery: each change event is one POST with the JSON of the event and the headers `Taskplan-Event`, `Taskplan-Delivery` (stable across retries, so receivers can deduplicate) and `Taskplan-Signature` (`sha256=` plus the HMAC-SHA256 of the body with `secret`). Delivery is at-least-once and ordered per resource (by global `version`), from a cursor persisted per subscription. A non-2xx response or a timeout (10 s) is retried with exponential backoff from 1 s to 1 h. After 10 consecutive failures the subscription is set to `active: false` with the reason in its status; a planner or admin re-enables it. Creating a subscription requires the permission to watch the plan and types it names; the dispatcher runs as `system:*` and holds no task lease. The implementation is bead taskplan-6e7.10, which this section fixes.
+Delivery: each change event is one POST with the JSON of the event and the headers `Taskplan-Event`, `Taskplan-Delivery` (stable across retries, so receivers can deduplicate) and `Taskplan-Signature` (`sha256=` plus the HMAC-SHA256 of the body with `secret`). Delivery is at-least-once and ordered per resource (by global `version`), from a cursor persisted per subscription. A non-2xx response or a timeout (10 s) is retried with exponential backoff from 1 s to 1 h. After 10 consecutive failures the subscription is set to `active: false` with the reason in its status; a planner or admin re-enables it. Creating or updating a subscription requires the permission to watch the types it names, and is refused to a token pinned to a plan, task or pool; the dispatcher runs as `system:*` and holds no task lease. The implementation is bead taskplan-6e7.10, which this section fixes.
 
 Rejected: user-level subscriptions (they need user identity and notification preferences, which come with user notifications), and exactly-once delivery (not achievable over HTTP; receivers deduplicate on `Taskplan-Delivery`).
 

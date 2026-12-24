@@ -40,7 +40,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The built-in webhook dispatcher (PRD.md, D13). For every active {@code webhook-subscription} it watches the subscription's
- * types, in its plan tree, from a persisted cursor, and POSTs each matching change to the URL.
+ * types, in the subscription's own plan and its sub-plans (every plan for one in {@code root}), from a persisted cursor, and
+ * POSTs each matching change to the URL.
  *
  * <ul>
  *   <li>Cursor: the global revision up to which every matching change has been delivered. It is kept in the subscription's
@@ -90,11 +91,11 @@ public final class WebhookDispatcher implements AutoCloseable {
     private final WebhookSender sender;
     private final ScheduledExecutorService executor;
 
-    /** Cursor per subscription id: every matching change up to it has been delivered. Starts from {@code status.revision}. */
-    private final Map<String, Long> cursors = new HashMap<>();
+    /** Cursor per subscription: every matching change up to it has been delivered. Starts from {@code status.revision}. */
+    private final Map<ResourceKey, Long> cursors = new HashMap<>();
 
-    /** Earliest time of the next attempt per subscription id, after a failure. */
-    private final Map<String, Instant> nextAttempt = new HashMap<>();
+    /** Earliest time of the next attempt per subscription, after a failure. */
+    private final Map<ResourceKey, Instant> nextAttempt = new HashMap<>();
 
     /**
      * @param api the client, running as {@code system:webhook}
@@ -153,10 +154,11 @@ public final class WebhookDispatcher implements AutoCloseable {
      */
     public int runCycle() {
         List<Resource> subscriptions = listAll();
-        Set<String> present = new HashSet<>();
+        // ids are unique only along one branch of the plan tree: sibling plans may both hold a subscription of one name
+        Set<ResourceKey> present = new HashSet<>();
         int delivered = 0;
         for (Resource subscription : subscriptions) {
-            present.add(subscription.id());
+            present.add(ResourceKey.of(subscription));
             try {
                 delivered += dispatch(subscription);
             } catch (InterruptedException e) {
@@ -174,6 +176,7 @@ public final class WebhookDispatcher implements AutoCloseable {
 
     private int dispatch(Resource subscription) throws InterruptedException {
         String id = subscription.id();
+        ResourceKey key = ResourceKey.of(subscription);
         JsonNode body = subscription.body();
         if (!isActive(body)) {
             return 0;
@@ -183,7 +186,7 @@ public final class WebhookDispatcher implements AutoCloseable {
             return 0;
         }
         Instant now = clock.instant();
-        Instant retryAt = nextAttempt.get(id);
+        Instant retryAt = nextAttempt.get(key);
         if (retryAt != null && now.isBefore(retryAt)) {
             return 0;
         }
@@ -195,7 +198,7 @@ public final class WebhookDispatcher implements AutoCloseable {
             patchStatus(subscription, status -> status.put("consecutiveFailures", 0));
         }
 
-        long cursor = cursors.computeIfAbsent(id, ignored -> initialCursor(subscription));
+        long cursor = cursors.computeIfAbsent(key, ignored -> initialCursor(subscription));
         List<Event> events = new ArrayList<>();
         long boundary = Long.MAX_VALUE;
         boolean capped = false;
@@ -213,7 +216,7 @@ public final class WebhookDispatcher implements AutoCloseable {
                     "webhook subscription {}: changes before revision {} are no longer retained; resuming from it",
                     id,
                     revision);
-            cursors.put(id, revision);
+            cursors.put(key, revision);
             patchStatus(subscription, status -> status.put("revision", revision));
             return 0;
         }
@@ -240,8 +243,8 @@ public final class WebhookDispatcher implements AutoCloseable {
             }
             delivered++;
             failures = 0;
-            cursors.put(id, event.version());
-            nextAttempt.remove(id);
+            cursors.put(key, event.version());
+            nextAttempt.remove(key);
             long version = event.version();
             patchStatus(subscription, status -> {
                 status.put("revision", version);
@@ -250,7 +253,7 @@ public final class WebhookDispatcher implements AutoCloseable {
         }
         // every matching change up to the boundary has been delivered, so the cursor moves there
         if (boundary > cursor) {
-            cursors.put(id, boundary);
+            cursors.put(key, boundary);
             if (capped || delivered > 0) {
                 patchStatus(subscription, status -> status.put("revision", upTo));
             }
@@ -261,7 +264,7 @@ public final class WebhookDispatcher implements AutoCloseable {
     private void recordFailure(Resource subscription, IOException cause, int count, Instant now) {
         String id = subscription.id();
         Duration delay = backoff(count);
-        nextAttempt.put(id, now.plus(delay));
+        nextAttempt.put(ResourceKey.of(subscription), now.plus(delay));
         String error = String.valueOf(cause.getMessage());
         LOG.warn("webhook delivery for subscription {} failed ({} in a row, retry in {}): {}", id, count, delay, error);
         if (count >= MAX_FAILURES) {
@@ -298,7 +301,7 @@ public final class WebhookDispatcher implements AutoCloseable {
     private Drain drain(Resource subscription, String type, long since) throws InterruptedException {
         JsonNode body = subscription.body();
         WatchOptions options =
-                new WatchOptions(planOf(body), type, false, true, text(body.path("labelSelector")), null, since);
+                new WatchOptions(subscription.plan(), type, false, true, text(body.path("labelSelector")), null, since);
         List<Event> events = new ArrayList<>();
         try (ApiWatch watch = api.watch(options)) {
             while (true) {
@@ -405,12 +408,6 @@ public final class WebhookDispatcher implements AutoCloseable {
             out.add(EventType.valueOf(event.asString()));
         }
         return out;
-    }
-
-    /** The plan of the subscription (its sub-plans included), or {@code null} for every plan of the server. */
-    private static String planOf(JsonNode body) {
-        String plan = text(body.path("plan"));
-        return plan == null || plan.isBlank() ? null : plan;
     }
 
     private static String secretOf(JsonNode body) {

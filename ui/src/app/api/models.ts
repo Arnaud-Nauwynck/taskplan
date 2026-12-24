@@ -383,7 +383,8 @@ export interface Artifact {
   kind: "log" | "transcript" | "diff" | "file";
   contentType: string;
   contentEncoding?: "base64";
-  content: string;
+  content?: string;
+  contentRef?: string;
   chunk?: number;
   size?: number;
   sha256?: string;
@@ -405,7 +406,8 @@ export interface ArtifactCreate {
   kind: "log" | "transcript" | "diff" | "file";
   contentType: string;
   contentEncoding?: "base64";
-  content: string;
+  content?: string;
+  contentRef?: string;
   chunk?: number;
   size?: number;
   sha256?: string;
@@ -429,7 +431,8 @@ export interface ArtifactReplace {
   kind: "log" | "transcript" | "diff" | "file";
   contentType: string;
   contentEncoding?: "base64";
-  content: string;
+  content?: string;
+  contentRef?: string;
   chunk?: number;
   size?: number;
   sha256?: string;
@@ -656,7 +659,7 @@ export interface Role {
   description?: string;
   rules: ({
       types: string[];
-      verbs: ("*" | "get" | "list" | "watch" | "create" | "update" | "patch" | "delete" | "set-privileged-fields" | "bind" | "manage-security")[];
+      verbs: ("*" | "get" | "list" | "watch" | "create" | "update" | "patch" | "delete" | "set-privileged-fields" | "bind" | "manage-security" | "impersonate" | "lead-operator")[];
     })[];
   /** Body fields of the type. */
   [field: string]: unknown;
@@ -676,7 +679,7 @@ export interface RoleCreate {
   description?: string;
   rules: ({
       types: string[];
-      verbs: ("*" | "get" | "list" | "watch" | "create" | "update" | "patch" | "delete" | "set-privileged-fields" | "bind" | "manage-security")[];
+      verbs: ("*" | "get" | "list" | "watch" | "create" | "update" | "patch" | "delete" | "set-privileged-fields" | "bind" | "manage-security" | "impersonate" | "lead-operator")[];
     })[];
   /** Body fields of the type. */
   [field: string]: unknown;
@@ -696,7 +699,7 @@ export interface RoleReplace {
   description?: string;
   rules: ({
       types: string[];
-      verbs: ("*" | "get" | "list" | "watch" | "create" | "update" | "patch" | "delete" | "set-privileged-fields" | "bind" | "manage-security")[];
+      verbs: ("*" | "get" | "list" | "watch" | "create" | "update" | "patch" | "delete" | "set-privileged-fields" | "bind" | "manage-security" | "impersonate" | "lead-operator")[];
     })[];
   /** Body fields of the type. */
   [field: string]: unknown;
@@ -743,7 +746,7 @@ export interface RoleBinding {
   /** Set by a delete while finalizers remain; set by the server only. */
   deletionTime?: string;
   subjects: ({
-      kind: "user" | "group" | "service-account";
+      kind: "user" | "group" | "service-account" | "system";
       name: string;
     })[];
   roleRef: string;
@@ -763,7 +766,7 @@ export interface RoleBindingCreate {
   /** Names that block the removal of a deleted resource until they are removed. */
   finalizers?: string[];
   subjects: ({
-      kind: "user" | "group" | "service-account";
+      kind: "user" | "group" | "service-account" | "system";
       name: string;
     })[];
   roleRef: string;
@@ -783,7 +786,7 @@ export interface RoleBindingReplace {
   /** Names that block the removal of a deleted resource until they are removed. */
   finalizers?: string[];
   subjects: ({
-      kind: "user" | "group" | "service-account";
+      kind: "user" | "group" | "service-account" | "system";
       name: string;
     })[];
   roleRef: string;
@@ -1389,7 +1392,6 @@ export interface WebhookSubscriptionCreate {
   url: string;
   secret?: string;
   types: string[];
-  plan?: string;
   events?: ("ADDED" | "MODIFIED" | "DELETED")[];
   labelSelector?: string;
   active?: boolean;
@@ -1411,7 +1413,6 @@ export interface WebhookSubscriptionReplace {
   url: string;
   secret?: string;
   types: string[];
-  plan?: string;
   events?: ("ADDED" | "MODIFIED" | "DELETED")[];
   labelSelector?: string;
   active?: boolean;

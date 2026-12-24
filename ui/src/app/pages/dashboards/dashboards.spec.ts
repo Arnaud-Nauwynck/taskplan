@@ -3,7 +3,7 @@ import { HttpTestingController, provideHttpClientTesting, TestRequest } from '@a
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NGX_ECHARTS_CONFIG } from 'ngx-echarts';
 import { API_BASE } from '../../api';
-import { EVENT_SOURCE_FACTORY } from '../../core/informer/event-source';
+import { EVENT_SOURCE_FACTORY, WatchSource } from '../../core/informer/event-source';
 import { REFRESH_DEBOUNCE_MS, Dashboards } from './dashboards';
 
 interface FakeSource {
@@ -48,7 +48,7 @@ describe('Dashboards', () => {
               },
             };
             sources.push(source);
-            return source as unknown as EventSource;
+            return source as unknown as WatchSource;
           },
         },
       ],

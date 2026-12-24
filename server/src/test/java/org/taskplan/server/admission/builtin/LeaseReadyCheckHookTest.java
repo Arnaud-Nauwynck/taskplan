@@ -88,8 +88,31 @@ class LeaseReadyCheckHookTest {
     }
 
     private AdmissionResponse create(String id, ObjectNode object) {
+        return create(PLAN, id, object);
+    }
+
+    private AdmissionResponse create(String plan, String id, ObjectNode object) {
         return hook.review(new AdmissionRequest(
-                "uid", AdmissionRequest.Verb.CREATE, "lease", PLAN, id, "user:alice", object, null, false));
+                "uid", AdmissionRequest.Verb.CREATE, "lease", plan, id, "user:alice", object, null, false));
+    }
+
+    @Test
+    void leaseInASubPlanOfTheTaskIsRefusedWithTheOwningPlan() {
+        storeTask(TASK_ID, "unstarted");
+        indexTask(TASK_ID, "unstarted");
+        AdmissionResponse response = create(PLAN + ".sub", TASK_ID, claim("task"));
+        assertThat(response.code()).isEqualTo(409);
+        assertThat(response.error()).isEqualTo(ErrorCode.INHERITED_OBJECT);
+        assertThat(response.owningPlan()).isEqualTo(PLAN);
+    }
+
+    @Test
+    void leaseInAPlanThatDoesNotSeeTheTaskIsRefused() {
+        storeTask(TASK_ID, "unstarted");
+        indexTask(TASK_ID, "unstarted");
+        AdmissionResponse response = create("other", TASK_ID, claim("task"));
+        assertThat(response.error()).isEqualTo(ErrorCode.NOT_READY);
+        assertThat(response.owningPlan()).isNull();
     }
 
     @Test

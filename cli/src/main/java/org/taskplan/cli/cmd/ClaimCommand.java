@@ -39,6 +39,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       without being started.
  * </ol>
  *
+ * <p>A task inherited from an ancestor plan is claimed in the plan that owns it: when the lease {@code POST} answers 409
+ * {@code inherited_object}, it is sent again, followed by the patch, in {@code owningPlan}. {@code --renew} patches the lease
+ * in its own plan.
+ *
  * <p>Stdout carries the lease JSON (holder, {@code expireTime}, ...).
  *
  * <p>{@code --renew} extends a lease the caller holds: one {@code GET} of the lease, to read its version and stored
@@ -90,11 +94,11 @@ public final class ClaimCommand implements Callable<Integer> {
             return ctx.emit(invalidInput(e.getMessage()));
         }
         String agent = root.config().agent();
-        return ctx.emit(renew ? renew(ctx, canonical, isoTtl) : claim(ctx, canonical, isoTtl, agent));
+        return ctx.emit(renew ? renew(ctx, canonical, isoTtl) : claim(ctx, ctx.plan(), canonical, isoTtl, agent));
     }
 
     /** Creates the lease, then marks the task started; releases the lease again if the status change fails. */
-    private ApiResult claim(Context ctx, String taskId, String isoTtl, String agent) {
+    private ApiResult claim(Context ctx, String plan, String taskId, String isoTtl, String agent) {
         ObjectNode body = Json.mapper().createObjectNode();
         body.put("id", taskId);
         body.put("resourceType", TASK_TYPE);
@@ -104,16 +108,20 @@ public final class ClaimCommand implements Callable<Integer> {
         if (isoTtl != null) {
             body.put("ttl", isoTtl);
         }
-        String leasePath = resourcePath(ctx.plan(), LEASE_TYPE, taskId);
-        ApiResult lease =
-                ctx.client().send("POST", resourcePath(ctx.plan(), LEASE_TYPE, null), Json.write(body, false));
+        String leasePath = resourcePath(plan, LEASE_TYPE, taskId);
+        ApiResult lease = ctx.client().send("POST", resourcePath(plan, LEASE_TYPE, null), Json.write(body, false));
+        // An inherited task: the server refuses its lease here, and the claim is made in the plan that owns it.
+        String owner = ResourceVerbs.owningPlan(lease);
+        if (owner != null) {
+            return claim(ctx, owner, taskId, isoTtl, agent);
+        }
         if (lease.status() == 409) {
             return withCurrentLease(ctx.client(), leasePath, lease);
         }
         if (!isSuccess(lease)) {
             return lease;
         }
-        ApiResult started = patchStatus(ctx.client(), ctx.plan(), taskId, "started");
+        ApiResult started = patchStatus(ctx.client(), plan, taskId, "started");
         if (!isSuccess(started)) {
             ctx.client().send("DELETE", leasePath, null);
             return started;
@@ -140,7 +148,9 @@ public final class ClaimCommand implements Callable<Integer> {
         if (version != null && version.isIntegralNumber()) {
             headers = Map.of("If-Match", "\"" + version.asString() + "\"");
         }
-        return ctx.client().send("PATCH", leasePath, Json.write(patch, false), MERGE_PATCH, headers);
+        // The lease of an inherited task is read from its ancestor plan, and is renewed there.
+        String owningPath = resourcePath(lease.path("plan").asString(ctx.plan()), LEASE_TYPE, taskId);
+        return ctx.client().send("PATCH", owningPath, Json.write(patch, false), MERGE_PATCH, headers);
     }
 
     /** Sets the task status by merge-patch; shared with {@code unclaim}. */

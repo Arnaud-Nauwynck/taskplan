@@ -138,6 +138,15 @@ class ContainerExecutorTest {
     }
 
     @Test
+    void rejectsAnImageThatTheEngineWouldReadAsAnOption() {
+        for (String command : List.of("--privileged alpine true", "-v=/:/host alpine true")) {
+            assertThatThrownBy(() -> ContainerExecutor.argv(
+                            "docker", "n", command, true, Options.DEFAULT, Path.of("/slot"), CONTEXT))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void rejectsInvalidLimits() {
         assertThatThrownBy(() -> new Options(Network.NONE, "two", null)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Options(Network.NONE, null, "1 GB")).isInstanceOf(IllegalArgumentException.class);

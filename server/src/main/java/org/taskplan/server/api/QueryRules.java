@@ -45,9 +45,11 @@ public final class QueryRules {
      * Rejects a field selector or sort key that names a body field the type does not declare as indexed. System fields are
      * always available.
      *
-     * @throws InvalidException {@code field_not_indexed} (400) for an undeclared field
+     * @return {@code fields} with each field compared as the type's schema types it; filter with this one
+     * @throws InvalidException {@code field_not_indexed} (400) for an undeclared field, {@code invalid} (400) for an
+     *     operator or value that does not fit the field's type
      */
-    public static void checkDeclared(
+    public static Selectors.FieldSelector checkDeclared(
             TypeDefinition definition, Selectors.FieldSelector fields, List<Selectors.SortKey> keys) {
         Set<String> filterable = new HashSet<>(Selectors.systemFields());
         Set<String> sortable = new HashSet<>(Selectors.systemFields());
@@ -74,6 +76,7 @@ public final class QueryRules {
                         + "' (sort key " + position + ")");
             }
         }
+        return fields.typedBy(definition);
     }
 
     private static InvalidException notIndexed(String detail) {

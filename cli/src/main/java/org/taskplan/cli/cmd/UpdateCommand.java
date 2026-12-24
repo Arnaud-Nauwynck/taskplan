@@ -16,6 +16,7 @@ import java.util.concurrent.Callable;
 import org.taskplan.cli.TaskplanCommand;
 import org.taskplan.cli.client.ApiResult;
 import org.taskplan.cli.cmd.ResourceVerbs.Context;
+import org.taskplan.cli.cmd.ResourceVerbs.PlanResult;
 import org.taskplan.cli.ids.ShortIds;
 import org.taskplan.client.Json;
 import picocli.CommandLine.Command;
@@ -144,7 +145,7 @@ public final class UpdateCommand implements Callable<Integer> {
             return ctx.emit(invalidInput("cannot read " + context + ": " + e.getMessage()));
         }
 
-        String path = resourcePath(ctx.plan(), TYPE, canonical);
+        String plan = ctx.plan();
         ObjectNode patch;
         try {
             patch = buildPatch();
@@ -154,7 +155,9 @@ public final class UpdateCommand implements Callable<Integer> {
 
         ApiResult result = null;
         if (!patch.isEmpty() || !addIds.isEmpty() || !removeIds.isEmpty()) {
-            result = patchTask(ctx, path, patch, addIds, removeIds);
+            PlanResult patched = patchTask(ctx, canonical, patch, addIds, removeIds);
+            plan = patched.plan();
+            result = patched.result();
             if (!isSuccess(result)) {
                 return ctx.emit(result);
             }
@@ -166,7 +169,7 @@ public final class UpdateCommand implements Callable<Integer> {
             body.put("kind", commentKind);
             body.put("body", commentText);
             ApiResult created =
-                    ctx.client().send("POST", resourcePath(ctx.plan(), COMMENT_TYPE, null), Json.write(body, false));
+                    ctx.client().send("POST", resourcePath(plan, COMMENT_TYPE, null), Json.write(body, false));
             if (!isSuccess(created)) {
                 return ctx.emit(created);
             }
@@ -183,16 +186,19 @@ public final class UpdateCommand implements Callable<Integer> {
      * operator's labels) may bump that version before the PATCH arrives: the caller asked for no precondition, so the task
      * is read and the list computed again, at most {@link #MAX_UPDATE_ATTEMPTS} times.
      *
-     * @return the response of the PATCH, or of the GET when that fails
+     * <p>An inherited task is patched in the plan that owns it (see {@link ResourceVerbs#onOwningPlan}).
+     *
+     * @return the response of the PATCH, or of the GET when that fails, with the plan it addressed
      */
-    private ApiResult patchTask(Context ctx, String path, ObjectNode patch, List<String> add, List<String> remove) {
+    private PlanResult patchTask(Context ctx, String taskId, ObjectNode patch, List<String> add, List<String> remove) {
+        String path = resourcePath(ctx.plan(), TYPE, taskId);
         boolean editsBlockedBy = !add.isEmpty() || !remove.isEmpty();
         for (int attempt = 1; ; attempt++) {
             String version = ifMatch;
             if (editsBlockedBy) {
                 ApiResult current = ctx.client().send("GET", path, null);
                 if (!isSuccess(current)) {
-                    return current;
+                    return new PlanResult(ctx.plan(), current);
                 }
                 JsonNode task = Json.mapper().readTree(current.body());
                 Set<String> ids = new LinkedHashSet<>();
@@ -206,8 +212,11 @@ public final class UpdateCommand implements Callable<Integer> {
                 }
             }
             Map<String, String> headers = version == null ? Map.of() : Map.of("If-Match", "\"" + version + "\"");
-            ApiResult patched = ctx.client().send("PATCH", path, Json.write(patch, false), MERGE_PATCH, headers);
-            boolean outdatedRead = editsBlockedBy && ifMatch == null && isVersionConflict(patched);
+            String body = Json.write(patch, false);
+            PlanResult patched = ResourceVerbs.onOwningPlan(
+                    ctx.plan(),
+                    plan -> ctx.client().send("PATCH", resourcePath(plan, TYPE, taskId), body, MERGE_PATCH, headers));
+            boolean outdatedRead = editsBlockedBy && ifMatch == null && isVersionConflict(patched.result());
             if (!outdatedRead || attempt >= MAX_UPDATE_ATTEMPTS) {
                 return patched;
             }

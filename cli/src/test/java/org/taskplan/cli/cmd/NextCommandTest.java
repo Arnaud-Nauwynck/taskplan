@@ -164,6 +164,53 @@ class NextCommandTest {
         assertThat(items.get(1).get("id").stringValue()).isEqualTo("2026-12-22:3");
     }
 
+    private static String runnerTask(String id) {
+        return "{\"id\":\"" + id + "\",\"status\":\"unstarted\",\"workspaceSelector\":{\"pool\":\"gpu\"}}";
+    }
+
+    private static String page(String next, String... items) {
+        return "{\"items\":[" + String.join(",", items) + "],\"continue\":"
+                + (next == null ? "null" : "\"" + next + "\"") + "}";
+    }
+
+    @Test
+    void listReadsFurtherPagesUntilTheLimitIsFilled() {
+        router = request -> request.query().contains("continue=t1")
+                ? new Reply(200, page("t2", task("2026-12-22:3", 0)))
+                : new Reply(200, page("t1", runnerTask("2026-12-22:1"), task("2026-12-22:2", 0)));
+
+        int code = run("next", "--limit", "2");
+
+        assertThat(code).isZero();
+        JsonNode result = json(out.toString());
+        assertThat(result.get("items")).hasSize(2);
+        assertThat(result.get("continue").stringValue()).isEqualTo("t2");
+        assertThat(all("GET", TASKS)).hasSize(2);
+        assertThat(all("GET", TASKS).get(1).query()).contains("limit=1").contains("sort=priority%2CcreatedTime");
+    }
+
+    @Test
+    void claimReadsPastAPageOfRunnerTasks() {
+        router = request -> {
+            if (request.method().equals("GET")) {
+                return request.query().contains("continue=t1")
+                        ? new Reply(200, page(null, task("2026-12-22:2", 1)))
+                        : new Reply(200, page("t1", runnerTask("2026-12-22:1")));
+            }
+            if (request.method().equals("POST")) {
+                return new Reply(201, "{}");
+            }
+            return new Reply(200, "{\"id\":\"2026-12-22:2\",\"status\":\"started\"}");
+        };
+
+        int code = run("next", "--claim");
+
+        assertThat(code).isZero();
+        assertThat(json(out.toString()).get("id").stringValue()).isEqualTo("2026-12-22:2");
+        assertThat(all("GET", TASKS)).hasSize(2);
+        assertThat(json(only("POST", LEASES).body()).get("id").stringValue()).isEqualTo("2026-12-22:2");
+    }
+
     @Test
     void invalidLabelIsAUsageError() {
         int code = run("next", "-l", "area");

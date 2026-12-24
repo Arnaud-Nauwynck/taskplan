@@ -79,6 +79,46 @@ class SelectorsTest {
     }
 
     @Test
+    void fieldSelectorsTakeInAndQuotedValues() {
+        Resource r = resource(Map.of(), "{\"status\":\"started\",\"note\":\"a,b) \\\"c\\\" \\\\d\"}");
+
+        assertThat(FieldSelector.parse("status in (completed, started)").matches(r))
+                .isTrue();
+        assertThat(FieldSelector.parse("status in(completed),id=t1").matches(r)).isFalse();
+        assertThat(FieldSelector.parse("note=\"a,b) \\\"c\\\" \\\\d\",status=started")
+                        .matches(r))
+                .isTrue();
+        assertThat(FieldSelector.parse("note=" + Selectors.quote("a,b) \"c\" \\d"))
+                        .matches(r))
+                .isTrue();
+        assertThat(FieldSelector.parse("status in (\"a,b\")").canonical())
+                .isNotEqualTo(FieldSelector.parse("status in (a,b)").canonical());
+        for (String bad : new String[] {
+            "status in ()",
+            "status in (a,)",
+            "status in (a",
+            "status notin (a)",
+            "status in a",
+            "note=a b",
+            "note=a(b",
+            "note=a+b",
+            "note=\"open",
+            "id>t1",
+            "createdBy<=z"
+        }) {
+            assertThatThrownBy(() -> FieldSelector.parse(bad)).as(bad).isInstanceOf(InvalidException.class);
+        }
+    }
+
+    @Test
+    void labelSelectorsShareTheTokenizer() {
+        assertThat(LabelSelector.parse("pool in (\"x\",y),ready").matches(Map.of("pool", "x", "ready", "")))
+                .isTrue();
+        assertThatThrownBy(() -> LabelSelector.parse("pool=\"x,y\"")).isInstanceOf(InvalidException.class);
+        assertThatThrownBy(() -> LabelSelector.parse("pool>1")).isInstanceOf(InvalidException.class);
+    }
+
+    @Test
     void sortKeysParseDescendingPrefixAndRejectListPaths() {
         assertThat(SortKey.parse("priority,-createdTime"))
                 .containsExactly(new SortKey("priority", false), new SortKey("createdTime", true));

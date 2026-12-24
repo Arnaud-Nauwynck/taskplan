@@ -16,6 +16,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.IntUnaryOperator;
+import org.taskplan.server.core.Selectors;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -42,6 +44,12 @@ final class McpShortcuts {
 
     /** Candidates tried per round of {@code claim_next} when {@code candidates} is not given (as in the CLI). */
     static final int DEFAULT_CANDIDATES = 5;
+
+    /** Page size of the server when a list names none: what {@code list_ready} without {@code limit} fills. */
+    private static final int DEFAULT_PAGE_SIZE = 100;
+
+    /** Largest page the server serves; {@code claim_next} reads past runner tasks with it, as it needs no token. */
+    private static final int MAX_PAGE_SIZE = 500;
 
     /** Lists read by {@code claim_next}: the first, and one re-list after every candidate of the first round lost. */
     static final int MAX_ROUNDS = 2;
@@ -280,7 +288,9 @@ final class McpShortcuts {
 
         Reply result = null;
         if (!patch.isEmpty() || !add.isEmpty() || !remove.isEmpty()) {
-            result = patchTask(api, path(plan, TASK, id), patch, add, remove, version);
+            PlanReply patched = patchTask(api, plan, id, patch, add, remove, version);
+            plan = patched.plan();
+            result = patched.reply();
             if (!result.ok()) {
                 return result;
             }
@@ -308,16 +318,17 @@ final class McpShortcuts {
      * ready operator's labels) may bump that version before the PATCH arrives: the caller asked for no precondition, so the
      * task is read and the list computed again.
      */
-    private static Reply patchTask(
-            Api api, String path, ObjectNode patch, List<String> add, List<String> remove, String version)
+    private static PlanReply patchTask(
+            Api api, String plan, String id, ObjectNode patch, List<String> add, List<String> remove, String version)
             throws IOException, InterruptedException {
+        String path = path(plan, TASK, id);
         boolean editsBlockedBy = !add.isEmpty() || !remove.isEmpty();
         for (int attempt = 1; ; attempt++) {
             String expected = version;
             if (editsBlockedBy) {
                 Reply current = api.send("GET", path, null, null, null, Map.of());
                 if (!current.ok()) {
-                    return current;
+                    return new PlanReply(plan, current);
                 }
                 Set<String> ids = new LinkedHashSet<>();
                 current.body().path("blockedBy").forEach(node -> ids.add(node.asString()));
@@ -330,11 +341,14 @@ final class McpShortcuts {
                 }
             }
             Map<String, String> headers = expected == null ? Map.of() : Map.of("If-Match", "\"" + expected + "\"");
-            Reply patched = api.send("PATCH", path, null, MERGE_PATCH, JSON.writeValueAsString(patch), headers);
+            String body = JSON.writeValueAsString(patch);
+            PlanReply patched = onOwningPlan(
+                    plan, owner -> api.send("PATCH", path(owner, TASK, id), null, MERGE_PATCH, body, headers));
             boolean outdatedRead = editsBlockedBy
                     && version == null
-                    && patched.status() == 409
-                    && "version_conflict".equals(patched.body().path("code").asString(""));
+                    && patched.reply().status() == 409
+                    && "version_conflict"
+                            .equals(patched.reply().body().path("code").asString(""));
             if (!outdatedRead || attempt >= MAX_UPDATE_ATTEMPTS) {
                 return patched;
             }
@@ -370,19 +384,21 @@ final class McpShortcuts {
         if (duplicateOf != null) {
             patch.put("duplicateOf", duplicateOf);
         }
-        Reply patched =
-                api.send("PATCH", path(plan, TASK, id), null, MERGE_PATCH, JSON.writeValueAsString(patch), Map.of());
+        String body = JSON.writeValueAsString(patch);
+        PlanReply closed = onOwningPlan(
+                plan, owner -> api.send("PATCH", path(owner, TASK, id), null, MERGE_PATCH, body, Map.of()));
+        Reply patched = closed.reply();
         if (!patched.ok()) {
             return patched;
         }
         String comment = str(args, "comment");
         if (comment != null) {
-            Reply created = createComment(api, plan, id, "comment", comment);
+            Reply created = createComment(api, closed.plan(), id, "comment", comment);
             if (!created.ok()) {
                 return created;
             }
         }
-        Reply lease = api.send("DELETE", path(plan, LEASE, id), null, null, null, Map.of());
+        Reply lease = api.send("DELETE", path(closed.plan(), LEASE, id), null, null, null, Map.of());
         if (!lease.ok() && lease.status() != 404) {
             return lease;
         }
@@ -433,9 +449,20 @@ final class McpShortcuts {
     }
 
     private Reply claimTask(Api api, ObjectNode args) throws IOException, InterruptedException {
-        String plan = plan(args);
-        String id = requireString(args, "id");
-        Reply lease = createLease(api, plan, id, str(args, "agent"), isoTtl(args));
+        return claim(api, plan(args), requireString(args, "id"), str(args, "agent"), isoTtl(args));
+    }
+
+    /**
+     * {@code claim_task} in {@code plan}. The lease of an inherited task is refused with 409 {@code inherited_object}, as it
+     * belongs in the plan that owns the task, so the claim is made again there.
+     */
+    private static Reply claim(Api api, String plan, String id, String agent, String isoTtl)
+            throws IOException, InterruptedException {
+        Reply lease = createLease(api, plan, id, agent, isoTtl);
+        String owner = owningPlan(lease);
+        if (owner != null) {
+            return claim(api, owner, id, agent, isoTtl);
+        }
         if (lease.status() == 409) {
             Reply current = api.send("GET", path(plan, LEASE, id), null, null, null, Map.of());
             if (!current.ok() || !(lease.body() instanceof ObjectNode problem)) {
@@ -459,11 +486,12 @@ final class McpShortcuts {
     private Reply unclaimTask(Api api, ObjectNode args) throws IOException, InterruptedException {
         String plan = plan(args);
         String id = requireString(args, "id");
-        Reply patched = patchStatus(api, plan, id, "unstarted");
+        PlanReply unstarted = onOwningPlan(plan, owner -> patchStatus(api, owner, id, "unstarted"));
+        Reply patched = unstarted.reply();
         if (!patched.ok()) {
             return patched;
         }
-        Reply lease = api.send("DELETE", path(plan, LEASE, id), null, null, null, Map.of());
+        Reply lease = api.send("DELETE", path(unstarted.plan(), LEASE, id), null, null, null, Map.of());
         if (!lease.ok() && lease.status() != 404) {
             return lease;
         }
@@ -471,7 +499,9 @@ final class McpShortcuts {
     }
 
     private Reply listReady(Api api, ObjectNode args) throws IOException, InterruptedException {
-        return readyList(api, plan(args), labelSelector(args), str(args, "kind"), intArg(args, "limit"));
+        Integer limit = intArg(args, "limit");
+        int wanted = limit == null ? DEFAULT_PAGE_SIZE : limit;
+        return readyList(api, plan(args), labelSelector(args), str(args, "kind"), limit, wanted, n -> n, Set.of());
     }
 
     private Reply searchTasks(Api api, ObjectNode args) throws IOException, InterruptedException {
@@ -480,7 +510,7 @@ final class McpShortcuts {
         List<String> pairs = labelPairs(args);
         query.put("labelSelector", pairs.isEmpty() ? null : String.join(",", pairs));
         String kind = str(args, "kind");
-        query.put("fieldSelector", kind == null ? null : "kind=" + kind);
+        query.put("fieldSelector", kind == null ? null : "kind=" + Selectors.quote(kind));
         query.put("limit", args.has("limit") ? args.get("limit").asString() : null);
         return api.send("GET", path(plan(args), TASK, null), query, null, null, Map.of());
     }
@@ -507,25 +537,29 @@ final class McpShortcuts {
         String ttl = isoTtl(args);
         Set<String> attempted = new HashSet<>();
         for (int round = 0; round < MAX_ROUNDS; round++) {
-            Reply listed = readyList(api, plan, labelSelector, kind, candidates);
+            Reply listed = readyList(
+                    api, plan, labelSelector, kind, candidates, candidates, missing -> MAX_PAGE_SIZE, attempted);
             if (!listed.ok()) {
                 return listed;
             }
             List<JsonNode> fresh = new ArrayList<>();
             for (JsonNode task : listed.body().path("items")) {
-                if (!attempted.contains(task.path("id").asString())) {
-                    fresh.add(task);
-                }
+                fresh.add(task);
             }
             if (fresh.isEmpty()) {
                 break;
             }
-            Collections.shuffle(fresh, ThreadLocalRandom.current());
-            for (JsonNode task : fresh.subList(0, Math.min(candidates, fresh.size()))) {
+            List<JsonNode> first = fresh.subList(0, Math.min(candidates, fresh.size()));
+            Collections.shuffle(first, ThreadLocalRandom.current());
+            for (JsonNode task : first) {
                 String taskId = task.path("id").asString();
                 attempted.add(taskId);
-                Reply claimed = tryClaim(api, plan, taskId, agent, ttl);
-                if (claimed.ok() || !lostRace(claimed.status())) {
+                // an inherited task is leased and patched in the plan that owns it
+                String owner = task.path("plan").asString(plan);
+                Reply claimed = tryClaim(api, owner, taskId, agent, ttl);
+                // a role in a sub-plan may not reach an ancestor's tasks: go on with the other candidates
+                boolean forbiddenInherited = claimed.status() == 403 && !owner.equals(plan);
+                if (claimed.ok() || !lostRace(claimed.status()) && !forbiddenInherited) {
                     return claimed;
                 }
             }
@@ -536,6 +570,33 @@ final class McpShortcuts {
     }
 
     // Helpers shared by the handlers.
+
+    /** A reply, and the plan that the request which got it addressed. */
+    private record PlanReply(String plan, Reply reply) {}
+
+    /** A write addressed to a plan. */
+    @FunctionalInterface
+    private interface PlanWrite {
+        Reply send(String plan) throws IOException, InterruptedException;
+    }
+
+    /**
+     * Sends a write through {@code plan}; when it is refused because the object is inherited from an ancestor plan (409
+     * {@code inherited_object}), sends it again through the owning plan the problem names (as in the CLI).
+     */
+    private static PlanReply onOwningPlan(String plan, PlanWrite write) throws IOException, InterruptedException {
+        Reply reply = write.send(plan);
+        String owner = owningPlan(reply);
+        return owner == null ? new PlanReply(plan, reply) : new PlanReply(owner, write.send(owner));
+    }
+
+    /** The {@code owningPlan} of a 409 {@code inherited_object} problem; null for any other reply. */
+    private static String owningPlan(Reply reply) {
+        return reply.status() == 409
+                        && "inherited_object".equals(reply.body().path("code").asString(""))
+                ? reply.body().path("owningPlan").asString(null)
+                : null;
+    }
 
     /** Creates the lease of one candidate, then marks it started; releases the lease when the status change fails. */
     private static Reply tryClaim(Api api, String plan, String taskId, String agent, String ttl)
@@ -580,28 +641,51 @@ final class McpShortcuts {
         return api.send("POST", path(plan, COMMENT, null), null, JSON_TYPE, JSON.writeValueAsString(body), Map.of());
     }
 
-    /** The ready tasks of a plan: one page, sorted, with the runner tasks left out. */
-    private static Reply readyList(Api api, String plan, String labelSelector, String kind, Integer limit)
+    /**
+     * The ready tasks of a plan, sorted, without the runner tasks and the tasks in {@code skip}. Further pages are read
+     * until {@code wanted} tasks are kept or the list ends. The first page has {@code pageLimit} items (null: the server
+     * default); {@code nextLimit} gives the size of a further page from the number of tasks still missing (asking for the
+     * missing number only keeps the returned {@code continue} token exact). The result is the last page with the kept tasks
+     * as its items.
+     */
+    private static Reply readyList(
+            Api api,
+            String plan,
+            String labelSelector,
+            String kind,
+            Integer pageLimit,
+            int wanted,
+            IntUnaryOperator nextLimit,
+            Set<String> skip)
             throws IOException, InterruptedException {
         Map<String, String> query = new LinkedHashMap<>();
         query.put("labelSelector", labelSelector);
-        query.put("fieldSelector", kind == null ? null : "kind=" + kind);
+        query.put("fieldSelector", kind == null ? null : "kind=" + Selectors.quote(kind));
         query.put("sort", SORT);
-        query.put("limit", limit == null ? null : limit.toString());
-        Reply listed = api.send("GET", path(plan, TASK, null), query, null, null, Map.of());
-        if (!listed.ok()) {
-            return listed;
-        }
-        ObjectNode page = listed.body() instanceof ObjectNode object ? object.deepCopy() : JSON.createObjectNode();
-        ArrayNode kept = page.putArray("items");
-        for (JsonNode task : listed.body().path("items")) {
-            JsonNode workspace = task.path("workspaceSelector");
-            boolean runnerTask = !workspace.isMissingNode() && !workspace.isNull() && !workspace.isEmpty();
-            if (!runnerTask) {
-                kept.add(task);
+        query.put("limit", pageLimit == null ? null : pageLimit.toString());
+        ArrayNode kept = JSON.createArrayNode();
+        while (true) {
+            Reply listed = api.send("GET", path(plan, TASK, null), query, null, null, Map.of());
+            if (!listed.ok()) {
+                return listed;
             }
+            for (JsonNode task : listed.body().path("items")) {
+                JsonNode workspace = task.path("workspaceSelector");
+                boolean runnerTask = !workspace.isMissingNode() && !workspace.isNull() && !workspace.isEmpty();
+                if (!runnerTask && !skip.contains(task.path("id").asString())) {
+                    kept.add(task);
+                }
+            }
+            JsonNode next = listed.body().path("continue");
+            if (kept.size() >= wanted || !next.isString()) {
+                ObjectNode page =
+                        listed.body() instanceof ObjectNode object ? object.deepCopy() : JSON.createObjectNode();
+                page.set("items", kept);
+                return Reply.json(200, page);
+            }
+            query.put("continue", next.asString());
+            query.put("limit", Integer.toString(nextLimit.applyAsInt(wanted - kept.size())));
         }
-        return Reply.json(200, page);
     }
 
     /** The ids of the tasks that closing {@code closedId} unblocked, as {@code {"items": [ids]}}. */

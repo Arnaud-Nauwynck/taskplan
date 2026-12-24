@@ -45,6 +45,10 @@ public final class HttpApiClient implements ApiClient, AutoCloseable {
     private static final String JSON = "application/json";
     private static final String MERGE_PATCH = "application/merge-patch+json";
     private static final String NDJSON = "application/x-ndjson";
+    private static final String OCTETS = "application/octet-stream";
+
+    /** The bytes of one upload request, under the server's 2 MiB request limit. */
+    private static final int UPLOAD_PIECE_BYTES = 1 << 20;
 
     private final URI base;
     private final String token;
@@ -131,6 +135,7 @@ public final class HttpApiClient implements ApiClient, AutoCloseable {
     public ListPage list(ListOptions options) {
         String query = query(
                 "inherit", String.valueOf(options.inherit()),
+                "subtree", options.subtree() ? "true" : null,
                 "labelSelector", options.labelSelector(),
                 "fieldSelector", options.fieldSelector(),
                 "limit", options.limit() > 0 ? String.valueOf(options.limit()) : null,
@@ -182,6 +187,48 @@ public final class HttpApiClient implements ApiClient, AutoCloseable {
     }
 
     @Override
+    public String upload(String plan, byte[] content) {
+        String path = collectionPath(plan, "artifact") + "/uploads";
+        int sent = Math.min(content.length, UPLOAD_PIECE_BYTES);
+        HttpResponse<String> started = send(request(path)
+                .header("Content-Type", OCTETS)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(content, 0, sent)));
+        // a server without blobs, or too old to have the route
+        if (started.statusCode() == 404 || started.statusCode() == 405) {
+            throw new UnsupportedOperationException("the server takes no artifact uploads: " + started.body());
+        }
+        String ref = Json.text(Json.mapper().readTree(expectSuccess(started)).path("contentRef"));
+        while (sent < content.length) {
+            int length = Math.min(content.length - sent, UPLOAD_PIECE_BYTES);
+            expectSuccess(send(request(path + "/" + segment(ref) + "?offset=" + sent)
+                    .header("Content-Type", OCTETS)
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(content, sent, length))));
+            sent += length;
+        }
+        return ref;
+    }
+
+    @Override
+    public byte[] content(String plan, String artifactId) {
+        HttpRequest request = request(itemPath(plan, "artifact", artifactId) + "/content")
+                .setHeader("Accept", OCTETS)
+                .GET()
+                .build();
+        try {
+            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() != 200) {
+                throw refusal(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8));
+            }
+            return response.body();
+        } catch (IOException e) {
+            throw transport(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new UncheckedIOException(new InterruptedIOException("interrupted"));
+        }
+    }
+
+    @Override
     public ApiWatch watch(WatchOptions options) {
         String sinceVersion = String.valueOf(options.sinceVersion());
         String path;
@@ -195,11 +242,18 @@ public final class HttpApiClient implements ApiClient, AutoCloseable {
         } else {
             path = collectionPath(options.plan(), options.types().get(0))
                     + query(
-                            "watch", "true",
-                            "inherit", String.valueOf(options.inherit()),
-                            "labelSelector", options.labelSelector(),
-                            "fieldSelector", options.fieldSelector(),
-                            "sinceVersion", sinceVersion);
+                            "watch",
+                            "true",
+                            "inherit",
+                            String.valueOf(options.inherit()),
+                            "subtree",
+                            options.subtree() ? "true" : null,
+                            "labelSelector",
+                            options.labelSelector(),
+                            "fieldSelector",
+                            options.fieldSelector(),
+                            "sinceVersion",
+                            sinceVersion);
         }
         HttpRequest.Builder request = request(path).header("Accept", NDJSON).GET();
         try {

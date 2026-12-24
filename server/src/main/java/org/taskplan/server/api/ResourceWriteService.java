@@ -202,6 +202,9 @@ final class ResourceWriteService {
                     if (ApiKeys.TYPE.equals(type)) {
                         apiKeys.validate(r);
                     }
+                    if (WebhookSubscriptions.TYPE.equals(type)) {
+                        checkSubscription(r);
+                    }
                 });
         if (dryRun) {
             return new Created(admitted.resource(), null);
@@ -432,7 +435,26 @@ final class ResourceWriteService {
             if (ApiKeys.TYPE.equals(type)) {
                 apiKeys.validate(r);
             }
+            if (WebhookSubscriptions.TYPE.equals(type)) {
+                checkSubscription(r);
+            }
         });
+    }
+
+    /**
+     * A webhook subscription delivers the changes of its types in its own plan and the sub-plans, so writing one needs the
+     * permission to watch each type (PRD.md, D13). A pinned token is refused: its constraints are not applied to deliveries.
+     * A root-scoped type has no changes outside the root plan, and its watch would fail.
+     */
+    private void checkSubscription(Resource subscription) {
+        authorizer.checkUnconstrained();
+        for (JsonNode name : subscription.body().path("types")) {
+            String watched = name.stringValue();
+            authorizer.check(watched, Verb.WATCH);
+            if (types.contains(watched)) {
+                QueryRules.definitionFor(types, subscription.plan(), watched);
+            }
+        }
     }
 
     /**

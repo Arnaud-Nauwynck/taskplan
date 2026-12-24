@@ -1,6 +1,7 @@
 package org.taskplan.server.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -8,10 +9,19 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.taskplan.server.TestDataDir;
+import org.taskplan.server.core.ListQuery;
+import org.taskplan.server.core.Resource;
+import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.TypeCatalog;
+import org.taskplan.server.security.BuiltinRoles;
 
 /**
  * The built-in roles over HTTP, bound to service accounts through their API keys: an agent claims and comments but cannot
@@ -24,6 +34,12 @@ class BuiltinRolesApiTest extends HttpApiTest {
     private static final String BINDINGS = "/api/v1/plans/root/role-binding";
     private static final String API_KEYS = "/api/v1/plans/root/api-key";
     private static final String TASKS = "/api/v1/plans/root/task";
+
+    @Autowired
+    private ResourceStore store;
+
+    @Autowired
+    private TypeCatalog types;
 
     private HttpResponse<String> call(String method, String path, String token, String contentType, String body)
             throws Exception {
@@ -68,6 +84,71 @@ class BuiltinRolesApiTest extends HttpApiTest {
         }
     }
 
+    /** Seeding writes to the store directly, so nothing else checks the definitions against their type schemas. */
+    @Test
+    void seededDefinitionsMatchTheirSchemas() {
+        for (String type : new String[] {"role", "role-binding", "admission-hook"}) {
+            List<Resource> seeded = store
+                    .list(new ListQuery(type, Set.of(TypeCatalog.ROOT_PLAN), false, null, null, 0, null))
+                    .items()
+                    .stream()
+                    .filter(resource -> resource.labels().containsKey(BuiltinRoles.BUILTIN_LABEL))
+                    .toList();
+            assertThat(seeded).as(type).isNotEmpty();
+            for (Resource resource : seeded) {
+                assertThatCode(() -> types.validateBody(type, resource.body()))
+                        .as(type + " " + resource.id())
+                        .doesNotThrowAnyException();
+            }
+        }
+    }
+
+    @Test
+    void builtinRolesAndSystemBindingsCanBeEdited() throws Exception {
+        for (String path : new String[] {ROLES + "/runner", BINDINGS + "/" + BuiltinRoles.SCHEDULER_BINDING}) {
+            HttpResponse<String> patched = admin("PATCH", path, PATCH_TYPE, "{\"description\":\"edited\"}");
+            assertThat(patched.statusCode()).as(patched.body()).isEqualTo(200);
+        }
+        String role = "{\"id\":\"builtin-test-impersonator\",\"rules\":[{\"types\":[\"comment\"],"
+                + "\"verbs\":[\"impersonate\"]}]}";
+        HttpResponse<String> created = admin("POST", ROLES, JSON_TYPE, role);
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+    }
+
+    /** The server's own scheduler, running as {@code system:scheduler} with no more than the built-in role. */
+    @Test
+    void schedulerCommentsOnAnExhaustedTask() throws Exception {
+        String taskId = createDay(
+                "root",
+                "task",
+                "{\"title\":\"builtin-exhausted\",\"spec\":\"s\",\"shellCommand\":\"true\",\"maxAttempts\":1,"
+                        + "\"workspaceSelector\":{\"pool\":\"builtin-exhausted\"}}");
+        createDay(
+                "root",
+                "taskrun",
+                "{\"task\":\"" + taskId + "\",\"workspace\":\"ws\",\"executor\":\"shell\",\"command\":\"true\","
+                        + "\"access\":\"readWrite\",\"phase\":\"failed\"}");
+
+        // the scheduler runs a cycle every five seconds
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        List<Resource> comments = List.of();
+        while (comments.isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+            comments =
+                    store
+                            .list(new ListQuery("comment", Set.of(TypeCatalog.ROOT_PLAN), false, null, null, 0, null))
+                            .items()
+                            .stream()
+                            .filter(c -> taskId.equals(c.body().path("task").asString()))
+                            .toList();
+        }
+
+        assertThat(comments).singleElement().satisfies(comment -> {
+            assertThat(comment.createdBy()).isEqualTo("system:scheduler");
+            assertThat(comment.body().path("body").asString()).contains("maxAttempts=1");
+        });
+    }
+
     @Test
     void agentClaimsAndCommentsButCannotWriteRolesOrReadApiKeys() throws Exception {
         String taskId = createDay("root", "task", "{\"title\":\"builtin-agent\",\"spec\":\"s\"}");
@@ -93,6 +174,27 @@ class BuiltinRolesApiTest extends HttpApiTest {
                         .statusCode())
                 .isEqualTo(403);
         assertThat(call("GET", API_KEYS, secret, null, null).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void agentReadsCommentsAndLeasesAndRenewsOnlyItsOwnLease() throws Exception {
+        String taskId = createDay("root", "task", "{\"title\":\"builtin-renew\",\"spec\":\"s\"}");
+        String holder = keyWithRole("builtin-renew", "agent");
+        String other = keyWithRole("builtin-renew-other", "agent");
+        String leases = "/api/v1/plans/root/lease";
+        String lease = leases + "/" + taskId;
+        String body = "{\"id\":\"" + taskId + "\",\"resourceType\":\"task\"}";
+        assertThat(call("POST", leases, holder, JSON_TYPE, body).statusCode()).isEqualTo(201);
+
+        assertThat(call("GET", "/api/v1/plans/root/comment", holder, null, null).statusCode())
+                .isEqualTo(200);
+        HttpResponse<String> read = call("GET", lease, holder, null, null);
+        assertThat(read.statusCode()).as(read.body()).isEqualTo(200);
+        HttpResponse<String> renewed = call("PATCH", lease, holder, PATCH_TYPE, "{\"ttl\":\"PT1H\"}");
+        assertThat(renewed.statusCode()).as(renewed.body()).isEqualTo(200);
+        HttpResponse<String> stolen = call("PATCH", lease, other, PATCH_TYPE, "{\"ttl\":\"PT2H\"}");
+        assertThat(stolen.statusCode()).as(stolen.body()).isEqualTo(409);
+        assertThat(stolen.body()).contains("only its holder");
     }
 
     @Test

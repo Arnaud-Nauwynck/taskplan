@@ -507,6 +507,52 @@ class SchedulerOperatorTest {
         assertThat(commentsOn(api, "t")).hasSize(1);
     }
 
+    @Test
+    void clearingTheExhaustedLabelGrantsAFreshSetOfAttempts() {
+        FakeApi api = new FakeApi();
+        workspace(api, "ws-1", "h1", Map.of("pool", "web"), "idle");
+        ObjectNode b = body().put("title", "t")
+                .put("shellCommand", "true")
+                .put("status", "unstarted")
+                .put("maxAttempts", 1);
+        b.putObject("workspaceSelector").put("pool", "web");
+        api.put("task", "t", Map.of("ready", "true"), b);
+        failedRun(api, "run-1");
+        assertThat(operator(api).runCycle()).isZero();
+        assertThat(api.get("task", "t").labels()).containsEntry("schedule", "exhausted");
+
+        ObjectNode clear = body();
+        clear.putObject("labels").putNull("schedule");
+        api.patch(ResourceKey.of(api.get("task", "t")), clear, null);
+
+        assertThat(operator(api).runCycle()).isEqualTo(1);
+        assertThat(api.get("task", "t").labels()).doesNotContainKey("schedule");
+
+        // the retry fails too: exhausted again, counting only the failure since the label was cleared
+        failedRun(api, "run-2");
+        ObjectNode unbind = body();
+        unbind.putNull("workspace");
+        api.patch(ResourceKey.of(api.get("task", "t")), unbind, null);
+
+        assertThat(operator(api).runCycle()).isZero();
+        assertThat(api.get("task", "t").labels())
+                .containsEntry("schedule", "exhausted")
+                .containsEntry("scheduleForgivenFailures", "2");
+        assertThat(commentsOn(api, "t"))
+                .hasSize(2)
+                .allSatisfy(c -> assertThat(c.body().path("body").asString()).contains("1 failed attempt(s)"));
+    }
+
+    private static void failedRun(FakeApi api, String id) {
+        api.put(
+                "taskrun",
+                id,
+                Map.of(),
+                body().put("task", "t")
+                        .put("phase", "failed")
+                        .put("endTime", NOW.minus(Duration.ofHours(2)).toString()));
+    }
+
     private static List<Resource> commentsOn(FakeApi api, String task) {
         return api.list(ListOptions.everyPlan("comment", 100, null)).items().stream()
                 .filter(c -> task.equals(c.body().path("task").asString()))

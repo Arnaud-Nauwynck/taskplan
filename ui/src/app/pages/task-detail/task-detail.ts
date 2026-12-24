@@ -238,7 +238,7 @@ export class TaskDetail {
     if (problem !== null) {
       return;
     }
-    this.api.patchTask(this.plan(), task.id, addBlockerPatch(task, candidate)).subscribe({
+    this.api.patchTask(task.plan, task.id, addBlockerPatch(task, candidate)).subscribe({
       next: () => {
         this.blockerDraft.set('');
         this.blockerError.set(null);
@@ -260,7 +260,8 @@ export class TaskDetail {
     if (body === '') {
       return;
     }
-    this.api.createComment(this.plan(), { task: task.id, kind, body }).subscribe({
+    // A note is kept in the task's plan, so that every plan that sees the task sees it.
+    this.api.createComment(task.plan, { task: task.id, kind, body }).subscribe({
       next: () => draft.set(''),
     });
   }
@@ -279,7 +280,7 @@ export class TaskDetail {
     if (body === '') {
       return;
     }
-    this.api.patchComment(this.plan(), comment.id, { body }).subscribe({
+    this.api.patchComment(comment.plan, comment.id, { body }).subscribe({
       next: () => this.editingNote.set(null),
     });
   }
@@ -293,7 +294,7 @@ export class TaskDetail {
   /** Sends a merge patch to the task; the stores show the result, and the error toast shows a refusal. */
   private patch(task: Task, body: Record<string, unknown>, done?: () => void): void {
     this.actionError.set(null);
-    this.api.patchTask(this.plan(), task.id, body).subscribe({
+    this.api.patchTask(task.plan, task.id, body).subscribe({
       next: () => done?.(),
       error: () => this.actionError.set(`Could not update ${task.id}`),
     });

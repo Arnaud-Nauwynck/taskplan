@@ -1,6 +1,7 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { computed, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { WatchSource } from './fetch-event-source';
 
 /** A resource as the store keeps it: identified by its id, revised by its version. */
 export interface StoredResource {
@@ -52,7 +53,7 @@ export const DEFAULT_STORE_OPTIONS: ResourceStoreOptions = {
 export interface ResourceStoreDeps {
   http: HttpClient;
   apiBase: string;
-  openEventSource: (url: string) => EventSource;
+  openEventSource: (url: string) => WatchSource;
 }
 
 const EVENT_CLOSED = 2; // EventSource.CLOSED, spelled out so that fakes need not carry the constant
@@ -64,7 +65,7 @@ const GONE = 410;
  * signals so that views derive from {@link items}.
  *
  * - The list reads every page up to {@link ResourceStoreOptions.maxItems}; a longer list marks the store paged.
- * - The watch starts after the list's revision. The browser resumes it with Last-Event-ID when the stream drops;
+ * - The watch starts after the list's revision. The source resumes it with Last-Event-ID when the stream drops;
  *   when the server cannot resume (410, or the stream is refused) the store relists and watches again, with backoff.
  */
 export class ResourceStore<T extends StoredResource> {
@@ -76,7 +77,7 @@ export class ResourceStore<T extends StoredResource> {
   /** Revision the store is at: the last change or bookmark seen, or the list's revision. */
   readonly version = signal<number | null>(null);
 
-  private source: EventSource | null = null;
+  private source: WatchSource | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private failures = 0;
@@ -198,11 +199,11 @@ export class ResourceStore<T extends StoredResource> {
         return;
       }
       if (source.readyState === EVENT_CLOSED) {
-        // The browser gave up (the watch was refused): relist after a delay.
+        // The source gave up (the watch was refused): relist after a delay.
         this.closeSource();
         this.fail(true);
       } else {
-        // The browser is resuming the stream itself, with Last-Event-ID.
+        // The source is resuming the stream itself, with Last-Event-ID.
         this.status.set('reconnecting');
       }
     };

@@ -11,6 +11,7 @@ import java.util.concurrent.Callable;
 import org.taskplan.cli.TaskplanCommand;
 import org.taskplan.cli.client.ApiResult;
 import org.taskplan.cli.cmd.ResourceVerbs.Context;
+import org.taskplan.cli.cmd.ResourceVerbs.PlanResult;
 import org.taskplan.cli.ids.ShortIds;
 import org.taskplan.client.Json;
 import picocli.CommandLine.Command;
@@ -34,6 +35,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       that a failed release can be retried without the handoff note being written twice. This is a third call beyond the
  *       two of PRD.md, and it is documented as such.
  * </ol>
+ *
+ * <p>For a task inherited from an ancestor plan the patch answers 409 {@code inherited_object}; it is sent again to
+ * {@code owningPlan}, and the lease and the comment are addressed there too.
  *
  * <p>Stdout carries the task as it is after the status change. A failing step ends the command with its exit code; the task
  * may already be unstarted when a later step fails.
@@ -80,12 +84,14 @@ public final class UnclaimCommand implements Callable<Integer> {
             return ctx.emit(invalidInput("cannot read comment: " + e.getMessage()));
         }
 
-        ApiResult task = ClaimCommand.patchStatus(ctx.client(), ctx.plan(), canonical, "unstarted");
+        PlanResult patched = ResourceVerbs.onOwningPlan(
+                ctx.plan(), plan -> ClaimCommand.patchStatus(ctx.client(), plan, canonical, "unstarted"));
+        ApiResult task = patched.result();
         if (!isSuccess(task)) {
             return ctx.emit(task);
         }
 
-        ApiResult lease = ctx.client().send("DELETE", resourcePath(ctx.plan(), LEASE_TYPE, canonical), null);
+        ApiResult lease = ctx.client().send("DELETE", resourcePath(patched.plan(), LEASE_TYPE, canonical), null);
         if (!isSuccess(lease) && lease.status() != 404) {
             return ctx.emit(lease);
         }
@@ -95,8 +101,8 @@ public final class UnclaimCommand implements Callable<Integer> {
             body.put("task", canonical);
             body.put("kind", "comment");
             body.put("body", commentText);
-            ApiResult created =
-                    ctx.client().send("POST", resourcePath(ctx.plan(), COMMENT_TYPE, null), Json.write(body, false));
+            ApiResult created = ctx.client()
+                    .send("POST", resourcePath(patched.plan(), COMMENT_TYPE, null), Json.write(body, false));
             if (!isSuccess(created)) {
                 return ctx.emit(created);
             }

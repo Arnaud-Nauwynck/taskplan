@@ -161,6 +161,42 @@ class PromptExecutorTest {
     }
 
     @Test
+    void anAllowedPrefixDoesNotAllowArgumentsThatReachBeyondIt() {
+        for (String command : List.of(
+                "git log --output=leak",
+                "git show --outp leak",
+                "git diff --no-index a b",
+                "git diff /etc/passwd /dev/null",
+                "git diff ../other/a b",
+                "git diff --ext-diff",
+                "taskplan",
+                "taskplan delete task 1",
+                "taskplan admin backup out",
+                "taskplan --pretty get task 1",
+                "taskplan get task 1 --server=http://elsewhere",
+                "taskplan get task 1 --token x",
+                "taskplan get @/etc/passwd")) {
+            assertThat(ContextCommands.allowed(ContextCommands.parse(command), null))
+                    .as(command)
+                    .isFalse();
+        }
+        for (String command : List.of(
+                "git diff main..feature -- src",
+                "git diff --text HEAD~1",
+                "git log --no-merges --oneline",
+                "taskplan show 2026-12-18:40 --with deps",
+                "taskplan context --depth 2")) {
+            assertThat(ContextCommands.allowed(ContextCommands.parse(command), null))
+                    .as(command)
+                    .isTrue();
+        }
+        // A longer prefix names the subcommand it allows.
+        assertThat(ContextCommands.allowed(
+                        ContextCommands.parse("taskplan export --plan p"), List.of("taskplan export")))
+                .isTrue();
+    }
+
+    @Test
     void contextCommandsGetAScrubbedEnvironmentTimeoutAndOutputCap() throws Exception {
         PromptExecutor executor = new PromptExecutor(
                 Sandbox.dedicatedUser(), new Limits(Duration.ofSeconds(2), LONG, 4000), Duration.ofMillis(200));

@@ -25,6 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -138,6 +139,93 @@ class RunnerTest {
 
         assertThat(runner.heldWorkspaces()).isEmpty();
         assertThat(logs()).contains("\"event\":\"lease.lost\"");
+        runner.shutdown();
+    }
+
+    /** A runner with a heartbeat of one second, which takes a slot again almost at once. */
+    private Runner quickRunner(int slots) {
+        Runner.Config config = new Runner.Config(
+                PLAN, POOL, slots, Path.of("/var/lib/taskplan"), HOST, Map.of(), Duration.ofSeconds(3));
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        Runner quick = new Runner(
+                api,
+                config,
+                new RunnerLog(new PrintStream(stderr, true, StandardCharsets.UTF_8), clock),
+                clock,
+                provisioner);
+        quick.retryDelay = Duration.ofMillis(20);
+        return quick;
+    }
+
+    private static void eventually(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(condition.getAsBoolean()).isTrue();
+    }
+
+    @Test
+    void aLostLeaseIsTakenAgainOnceFree() throws InterruptedException {
+        runner = quickRunner(1);
+        runner.start();
+        api.setHolder("lease", "host1/pool-a/slot-1", "someone-else");
+        eventually(() -> runner.heldWorkspaces().isEmpty());
+
+        api.remove("lease", "host1/pool-a/slot-1");
+
+        eventually(() -> runner.heldWorkspaces().contains("host1/pool-a/slot-1"));
+        runner.shutdown();
+    }
+
+    @Test
+    void aSlotThatFailedAtStartIsRetried() throws InterruptedException {
+        String second = "host1/pool-a/slot-2";
+        api.putWorkspace(second, "other-host");
+        runner = quickRunner(2);
+        runner.start();
+        assertThat(runner.heldWorkspaces()).containsExactly("host1/pool-a/slot-1");
+
+        api.remove("workspace", second);
+
+        eventually(() -> runner.heldWorkspaces().contains(second));
+        runner.shutdown();
+    }
+
+    @Test
+    void theSlotOfADeletedWorkspaceIsRegisteredAgain() throws InterruptedException {
+        String slot = "host1/pool-a/slot-1";
+        runner = quickRunner(1);
+        runner.start();
+        eventually(() -> logs().contains("\"event\":\"workspace.provisioned\""));
+
+        api.delete(PLAN, "workspace", slot, null);
+
+        eventually(() -> logs().contains("\"event\":\"workspace.finalized\""));
+        eventually(() -> runner.heldWorkspaces().contains(slot)
+                && api.exists("workspace", slot)
+                && api.get(PLAN, "workspace", slot).deletionTime() == null);
+        runner.shutdown();
+    }
+
+    @Test
+    void aRunnerWithNoSlotLeftIsReported() throws InterruptedException {
+        runner = quickRunner(1);
+        runner.start();
+        CountDownLatch reported = new CountDownLatch(1);
+        Thread.ofVirtual().start(() -> {
+            try {
+                runner.awaitNoSlotLeft();
+                reported.countDown();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        api.setHolder("lease", "host1/pool-a/slot-1", "someone-else");
+
+        assertThat(reported.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(logs()).contains("\"event\":\"runner.noSlot\"");
         runner.shutdown();
     }
 

@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, injec
 import { NgxEchartsDirective, provideEchartsCore } from 'ngx-echarts';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../../api';
-import { EVENT_SOURCE_FACTORY } from '../../core/informer/event-source';
+import { EVENT_SOURCE_FACTORY, WatchSource } from '../../core/informer/event-source';
 import { PlanStore } from '../../core/plans/plan-store';
 import { claimsOption, openClosedOption, runOutcomesOption, throughputOption } from './dashboard.charts';
 import { DashboardData } from './dashboard.data';
@@ -94,7 +94,7 @@ export class Dashboards implements OnInit {
   /** Increases on every load, so that a slow response for an old plan or range is dropped. */
   private generation = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  private sources: EventSource[] = [];
+  private sources: WatchSource[] = [];
 
   constructor() {
     inject(DestroyRef).onDestroy(() => {

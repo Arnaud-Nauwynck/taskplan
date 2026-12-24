@@ -548,7 +548,7 @@ sequenceDiagram
     participant S as Server
     participant SCH as Scheduler operator
     participant RN as Runner (workspace host)
-    participant EX as Executor (shell, prompt, container)
+    participant EX as Executor (shell)
 
     U->>S: create task (workspaceSelector, shellCommand, ready=true)
     S-->>SCH: task ready and unbound
@@ -610,10 +610,10 @@ Lifecycle of a read-write run:
 
 1. **Provision** (`provisioning` → `idle`): create the worktree without checkout, set the sparse cone, check out `origin/<baseRef>`, initialise submodules, run `setupCommands`. Failure makes the workspace `broken` with the failed step in `message`.
 2. **Run** (`busy`): the executor works in the slot.
-3. **Clean** (`cleaning`): save what differs from the recorded base commit, either by pushing a `taskplan/<task-id>` branch or as a `diff` artifact; then reset the slot to `origin/<baseRef>` and increment `reuseCount`. Work that cannot be saved stays in `kept/`.
+3. **Clean** (`cleaning`): save what differs from the recorded base commit, either by pushing a `taskplan/<task-id>` branch or as a `diff` artifact; then reset the slot to `origin/<baseRef>` and increment `reuseCount`. Work that cannot be saved stays in `kept/`. Like the run logs in `runs/`, it is deleted after the runner's `--retention` (default 30 days, `0` keeps it).
 4. **Reprovision** when the pool's repository, sparse paths or submodules change, when `reuseCount` reaches `maxReuses`, or after a `broken` state.
 
-**Executors** run the task in the slot:
+**Executors** run the task in the slot. v1 launches only `shell`, always read-write; `prompt`, `container` and read-only runs are deferred (PRD.md, Executors in v1):
 
 | Executor | What it runs | Notes |
 | --- | --- | --- |
@@ -696,7 +696,7 @@ flowchart LR
 
 ### 13.3 Privileged fields
 
-`shellCommand`, `contextCommands` and `preprompt` can run code or change an agent's instructions. Only principals with the `set-privileged-fields` permission may set them. `shellCommand` runs on the runner host as the runner's user; context commands run inside the slot sandbox, never as root on the host. Runner tokens can only write taskruns, leases and workspaces of their own pool. Secrets are never stored in task bodies.
+`shellCommand`, `contextCommands` and `preprompt` can run code or change an agent's instructions. Only principals with the `set-privileged-fields` permission may set them. `shellCommand` runs on the runner host as the runner's user; context commands (deferred in v1) run inside the slot sandbox, never as root on the host. Runner tokens can only write taskruns, leases and workspaces of their own pool. Secrets are never stored in task bodies.
 
 ---
 

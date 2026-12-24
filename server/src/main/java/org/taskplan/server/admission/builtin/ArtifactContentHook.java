@@ -10,6 +10,7 @@ import java.util.Objects;
 import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionRequest;
 import org.taskplan.server.admission.AdmissionResponse;
+import org.taskplan.server.core.BlobStore;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -17,9 +18,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Built-in hook {@code artifact-content} (PRD.md, Built-in type: artifact): on create it sets {@code size} and
- * {@code sha256} of the content and refuses (422) content over the inline cap; afterwards those fields and the others of
- * an artifact never change (409). Writes of system fields only, such as the garbage collector's, pass. Content over the cap
- * needs the blob store, which does not exist yet.
+ * {@code sha256} of the content and refuses (422) inline content over the cap. Larger content is uploaded first and named by
+ * {@code contentRef}: the hook seals that blob of the plan and takes size and digest from it. Afterwards those fields and the
+ * others of an artifact never change (409). Writes of system fields only, such as the garbage collector's, pass.
  */
 public final class ArtifactContentHook implements AdmissionHook {
 
@@ -29,12 +30,26 @@ public final class ArtifactContentHook implements AdmissionHook {
     /** Type this hook applies to. */
     static final String ARTIFACT_TYPE = "artifact";
 
-    /** The most bytes of inline content. */
-    static final int MAX_INLINE = 256 * 1024;
-
-    private static final List<String> FIELDS =
-            List.of("taskrun", "task", "kind", "chunk", "contentType", "contentEncoding", "content", "size", "sha256");
+    private static final List<String> FIELDS = List.of(
+            "taskrun",
+            "task",
+            "kind",
+            "chunk",
+            "contentType",
+            "contentEncoding",
+            "content",
+            "contentRef",
+            "size",
+            "sha256");
     private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    private final BlobStore blobs;
+    private final long maxInline;
+
+    public ArtifactContentHook(BlobStore blobs, long maxInline) {
+        this.blobs = Objects.requireNonNull(blobs, "blobs");
+        this.maxInline = maxInline;
+    }
 
     @Override
     public String name() {
@@ -61,6 +76,16 @@ public final class ArtifactContentHook implements AdmissionHook {
                     : AdmissionResponse.deny(409, "artifacts are immutable: create a new one");
         }
         JsonNode content = request.object().get("content");
+        JsonNode ref = request.object().get("contentRef");
+        if (ref != null && ref.isString()) {
+            if (content != null || request.object().get("contentEncoding") != null) {
+                return AdmissionResponse.deny(422, "contentRef excludes content and contentEncoding");
+            }
+            return blobs.seal(ref.stringValue(), request.plan())
+                    .map(blob -> stamp(blob.size(), blob.sha256()))
+                    .orElseGet(() -> AdmissionResponse.deny(
+                            422, "contentRef '" + ref.stringValue() + "' names no upload of " + request.plan()));
+        }
         if (content == null || !content.isString()) {
             // the schema says what is wrong
             return AdmissionResponse.allow();
@@ -76,12 +101,16 @@ public final class ArtifactContentHook implements AdmissionHook {
         } else {
             bytes = content.stringValue().getBytes(StandardCharsets.UTF_8);
         }
-        if (bytes.length > MAX_INLINE) {
-            return AdmissionResponse.deny(422, "content of " + bytes.length + " bytes is over " + MAX_INLINE);
+        if (bytes.length > maxInline) {
+            return AdmissionResponse.deny(422, "content of " + bytes.length + " bytes is over " + maxInline);
         }
+        return stamp(bytes.length, sha256(bytes));
+    }
+
+    private static AdmissionResponse stamp(long size, String sha256) {
         ArrayNode patch = JSON.createArrayNode();
-        patch.addObject().put("op", "add").put("path", "/size").put("value", bytes.length);
-        patch.addObject().put("op", "add").put("path", "/sha256").put("value", sha256(bytes));
+        patch.addObject().put("op", "add").put("path", "/size").put("value", size);
+        patch.addObject().put("op", "add").put("path", "/sha256").put("value", sha256);
         return AdmissionResponse.allow(patch);
     }
 

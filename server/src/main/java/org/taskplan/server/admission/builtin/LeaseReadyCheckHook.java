@@ -34,6 +34,10 @@ import tools.jackson.databind.JsonNode;
  * {@code push} pool, whose runners claim only tasks bound to them. A lease without a workspace (a self-driven agent) is not
  * concerned.
  *
+ * <p>A task lease belongs in the plan of its task. One created in a sub-plan of that plan is refused with 409
+ * {@code inherited_object}, naming the {@code owningPlan} to claim in; one created in any other plan, which does not see the
+ * task, with 409 {@code not_ready}.
+ *
  * <p>A lease is named after what it locks, so the other types are checked for their id: a {@code workspace} lease needs a
  * workspace of that id, visible from the plan, and an {@code operator} lease the id {@code operator.<name>}. Both are refused
  * with 422 otherwise, so that they cannot take the lease id of a task.
@@ -119,13 +123,20 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
         // is
         // read from the store instead, with its direct blockers and its lease, so the answer is the same as the index
         // would give.
-        Optional<TaskNode> node = index.task(taskId);
+        // The index is keyed by id alone, so a node of another plan does not count.
+        Optional<TaskNode> node =
+                index.task(taskId).filter(found -> found.resource().plan().equals(request.plan()));
         DagIndex view = index;
         if (node.isEmpty()) {
             view = new DagIndex();
             Optional<Resource> task = store.get(new ResourceKey(TASK_TYPE, request.plan(), taskId));
             if (task.isEmpty()) {
-                return notReady(taskId, "task '" + taskId + "' does not exist");
+                return visible(TASK_TYPE, request.plan(), taskId)
+                        .map(inherited -> AdmissionResponse.denyInherited(
+                                inherited.plan(),
+                                "cannot claim task '" + taskId + "' in plan '" + request.plan()
+                                        + "': it is owned by plan '" + inherited.plan() + "'; claim it there"))
+                        .orElseGet(() -> notReady(taskId, "there is no such task in plan '" + request.plan() + "'"));
             }
             view.putTask(task.get());
             for (JsonNode blocker : task.get().body().path("blockedBy")) {

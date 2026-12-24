@@ -7,7 +7,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
 import org.taskplan.cli.TaskplanCommand;
 import org.taskplan.cli.client.ExitCodes;
 import org.taskplan.cli.config.ClientConfig;
@@ -24,11 +23,11 @@ import picocli.CommandLine.ParentCommand;
 import picocli.CommandLine.Spec;
 
 /**
- * {@code taskplan runner --pool <id> [--slots N] [--root DIR] [--labels k=v,...] [--ttl 90s]} (PRD.md, Runner).
+ * {@code taskplan runner --pool <id> [--slots N] [--root DIR] [--labels k=v,...] [--ttl 90s] [--retention 30d]} (PRD.md, Runner).
  *
  * <p>Runs until the process is signalled. Start registers the slot workspaces and takes their leases, then heartbeats and
  * informs on the tasks bound to them. SIGINT or SIGTERM drains the workspaces and releases the leases. Logs are JSON lines on
- * stderr; stdout stays empty. The runner authenticates with the API key in the usual way ({@code --token},
+ * stderr; stdout stays empty. It exits with {@link ExitCodes#UNAVAILABLE} when no slot can be served any more. The runner authenticates with the API key in the usual way ({@code --token},
  * {@code TASKPLAN_TOKEN} or the config file).
  */
 @Command(
@@ -73,6 +72,12 @@ public final class RunnerCommand implements Callable<Integer> {
             description = "Lease lifetime; heartbeats run every third of it (default " + DEFAULT_TTL + ").")
     String ttl;
 
+    @Option(
+            names = "--retention",
+            paramLabel = "<duration>",
+            description = "How long run logs and kept diffs stay under the root; 0 keeps them forever (default 30d).")
+    String retention;
+
     @Override
     public Integer call() {
         ClientConfig config = root.config();
@@ -91,7 +96,8 @@ public final class RunnerCommand implements Callable<Integer> {
                     Path.of(rootDir == null ? DEFAULT_ROOT : rootDir),
                     host == null ? localHostName() : host,
                     labels,
-                    leaseTtl);
+                    leaseTtl,
+                    retention(retention));
         } catch (IllegalArgumentException e) {
             throw new ParameterException(spec.commandLine(), e.getMessage());
         }
@@ -104,8 +110,8 @@ public final class RunnerCommand implements Callable<Integer> {
             Runtime.getRuntime().addShutdownHook(new Thread(runner::shutdown, "runner-shutdown"));
             runner.start();
             // Runs until a signal: the shutdown hook drains the workspaces and releases the leases.
-            new CountDownLatch(1).await();
-            return ExitCodes.OK;
+            runner.awaitNoSlotLeft();
+            return ExitCodes.UNAVAILABLE;
         } catch (ApiException e) {
             log.error("runner.failed", "status", e.status(), "message", e.getMessage());
             return e.status() == 401 || e.status() == 403 ? ExitCodes.AUTH : ExitCodes.UNAVAILABLE;
@@ -115,6 +121,21 @@ public final class RunnerCommand implements Callable<Integer> {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return ExitCodes.OK;
+        }
+    }
+
+    private static Duration retention(String value) {
+        if (value == null) {
+            return Runner.Config.DEFAULT_RETENTION;
+        }
+        if (value.strip().equals("0")) {
+            return Duration.ZERO;
+        }
+        try {
+            return Duration.parse(ClaimCommand.toIsoDuration(value));
+        } catch (IllegalArgumentException e) {
+            // The shared parser speaks of --ttl.
+            throw new IllegalArgumentException("--retention must be 0 or like 12h, 30d or P30D: " + value, e);
         }
     }
 

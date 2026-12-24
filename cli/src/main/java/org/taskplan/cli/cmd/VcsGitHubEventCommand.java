@@ -141,8 +141,13 @@ public final class VcsGitHubEventCommand implements Callable<Integer> {
             ref.put("kind", "pullRequest");
             ref.put("ref", close.prUrl());
         }
-        String path = resourcePath(ctx.plan(), CloseCommand.TYPE, canonical(close.taskId()));
-        return ctx.client().send("PATCH", path, Json.write(patch, false), MERGE_PATCH);
+        String taskId = canonical(close.taskId());
+        String body = Json.write(patch, false);
+        return ResourceVerbs.onOwningPlan(
+                        ctx.plan(),
+                        plan -> ctx.client()
+                                .send("PATCH", resourcePath(plan, CloseCommand.TYPE, taskId), body, MERGE_PATCH))
+                .result();
     }
 
     private static boolean isSuccess(ApiResult result) {

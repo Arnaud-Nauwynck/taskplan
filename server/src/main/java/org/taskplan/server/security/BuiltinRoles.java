@@ -7,19 +7,19 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.taskplan.server.core.BuiltinDefinitions;
 import org.taskplan.server.core.Resource;
-import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.core.TypeCatalog;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The built-in roles and the bootstrap admin binding (PRD.md, Built-in roles), created at startup when missing. Each is a
+ * The built-in roles and the bootstrap admin binding (PRD.md, Built-in roles), written at startup. Each is a
  * {@code role} or {@code role-binding} resource in the root plan with the label {@code builtin=true}.
  *
- * <p>Existing resources are never overwritten: an operator may edit a built-in role, and the next start keeps the edit. The
- * rules below are the defaults of a fresh server. Only the bootstrap admin (the break-glass principal {@code user:admin})
+ * <p>An operator may edit a built-in role, and the next start keeps the edit; unedited ones follow the rules of the running
+ * release ({@link BuiltinDefinitions}), and deleted ones are created again. Only the bootstrap admin (the break-glass principal {@code user:admin})
  * is bound to {@code admin}, so a deployment keeps an administrator when every other binding is deleted.
  *
  * <p>Types are named as PRD.md names them. {@code viewer} grants the wildcard type; the {@link Authorizer} keeps it away
@@ -32,9 +32,6 @@ public final class BuiltinRoles {
 
     /** Name of the role-binding that grants the bootstrap admin the {@code admin} role. */
     public static final String BOOTSTRAP_ADMIN_BINDING = "bootstrap-admin";
-
-    /** Principal recorded on the resources the server writes itself. */
-    static final String SYSTEM = "system";
 
     public static final String ADMIN = "admin";
     public static final String PLANNER = "planner";
@@ -105,8 +102,10 @@ public final class BuiltinRoles {
                 AGENT,
                 rules(
                         rule(new String[] {"task"}, new String[] {"get", "list", "watch", "patch"}),
-                        rule(new String[] {"comment"}, new String[] {"create"}),
-                        rule(new String[] {"lease"}, new String[] {"create", "delete"})));
+                        // show and get_task read the comments and the lease; claim --renew patches the lease, which
+                        // lease-holder-check limits to its holder
+                        rule(new String[] {"comment"}, concat(READ, new String[] {"create"})),
+                        rule(new String[] {"lease"}, concat(READ, new String[] {"create", "patch", "delete"}))));
         ROLE_RULES.put(
                 RUNNER,
                 rules(
@@ -118,13 +117,14 @@ public final class BuiltinRoles {
                         rule(new String[] {"comment"}, new String[] {"create", "impersonate"}),
                         // a runner takes its workspace template from its pool
                         rule(new String[] {"workspace-pool"}, READ)));
-        // The pool modes are read from the pools; binding and the scheduling labels are a patch of tasks; the leader
-        // lease of the operator is a lease.
+        // The pool modes are read from the pools; binding and the scheduling labels are a patch of tasks; an exhausted
+        // task gets a comment as system:scheduler; the leader lease of the operator is a lease.
         ROLE_RULES.put(
                 SCHEDULER,
                 rules(
                         rule(new String[] {"task", "workspace", "workspace-pool", "taskrun"}, READ),
                         rule(new String[] {"task"}, new String[] {"bind", "patch"}),
+                        rule(new String[] {"comment"}, new String[] {"create"}),
                         rule(
                                 new String[] {"lease"},
                                 new String[] {"get", "list", "watch", "create", "patch", "delete", "lead-operator"})));
@@ -180,7 +180,7 @@ public final class BuiltinRoles {
     private BuiltinRoles() {}
 
     /**
-     * Creates the built-in roles and the bootstrap admin binding when they are missing.
+     * Creates the built-in roles and bindings that are missing and upgrades the unedited older ones.
      *
      * @return the ids of the resources created, roles first
      */
@@ -284,23 +284,22 @@ public final class BuiltinRoles {
         return created;
     }
 
+    /** Creates the resource, or upgrades an unedited older one; true when it was created. */
     private static boolean createIfMissing(ResourceStore store, String type, String id, ObjectNode body, Instant now) {
-        if (store.get(new ResourceKey(type, TypeCatalog.ROOT_PLAN, id)).isPresent()) {
-            return false;
-        }
-        store.create(new Resource(
-                type,
-                TypeCatalog.ROOT_PLAN,
-                id,
-                0,
-                now,
-                now,
-                SYSTEM,
-                SYSTEM,
-                Map.of(BUILTIN_LABEL, "true"),
-                null,
-                body));
-        return true;
+        return BuiltinDefinitions.createOrUpgrade(
+                store,
+                new Resource(
+                        type,
+                        TypeCatalog.ROOT_PLAN,
+                        id,
+                        0,
+                        now,
+                        now,
+                        BuiltinDefinitions.SERVER,
+                        BuiltinDefinitions.SERVER,
+                        Map.of(BUILTIN_LABEL, "true"),
+                        null,
+                        body));
     }
 
     private static String rule(String[] types, String[] verbs) {

@@ -192,7 +192,8 @@ export class TaskGrid implements AfterViewInit, OnDestroy {
       return;
     }
     this.editError.set(null);
-    this.api.patchTask(this.plan(), row.id, patch).subscribe({
+    // An inherited task is written through the plan that owns it.
+    this.api.patchTask(row.task.plan, row.id, patch).subscribe({
       error: (error: unknown) => this.editError.set(`${row.id}: ${problemDetail(error, `could not change ${field}`)}`),
     });
   }

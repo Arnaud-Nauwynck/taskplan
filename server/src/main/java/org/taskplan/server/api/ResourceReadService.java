@@ -119,7 +119,7 @@ final class ResourceReadService {
         checkLimit(params.limit());
         Selectors.FieldSelector fields = Selectors.FieldSelector.parse(params.fieldSelector());
         List<Selectors.SortKey> keys = Selectors.SortKey.parse(params.sort());
-        QueryRules.checkDeclared(definition, fields, keys);
+        fields = QueryRules.checkDeclared(definition, fields, keys);
         TextSearch text = textCondition(plan, type, definition, inherit, params);
         ListQuery query = new ListQuery(
                 type,
@@ -141,7 +141,7 @@ final class ResourceReadService {
         authorizer.checkList(type, plan);
         checkLimit(limit);
         Selectors.FieldSelector fields = Selectors.FieldSelector.parse(fieldSelector);
-        QueryRules.checkDeclared(definition, fields, List.of());
+        fields = QueryRules.checkDeclared(definition, fields, List.of());
         return plans.listSubtree(
                 new ListQuery(
                         type,
@@ -185,7 +185,7 @@ final class ResourceReadService {
                 params.groupBy(), params.bucket(), params.timeField(), params.from(), params.to());
         Selectors.FieldSelector fields = Selectors.FieldSelector.parse(params.fieldSelector());
         // groupBy follows the sort rules: system fields or declared indexed fields, not list paths.
-        QueryRules.checkDeclared(
+        fields = QueryRules.checkDeclared(
                 definition,
                 fields,
                 request.groupBy().stream()

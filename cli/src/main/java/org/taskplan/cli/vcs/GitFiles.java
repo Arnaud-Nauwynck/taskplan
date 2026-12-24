@@ -99,6 +99,8 @@ public final class GitFiles {
     private static Result run(Path dir, String... args) throws IOException {
         List<String> command = new ArrayList<>();
         command.add("git");
+        // The runner calls this in a slot after a task: no hook or monitor that the task put in the repository.
+        command.addAll(List.of("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"));
         command.addAll(List.of(args));
         Process process = new ProcessBuilder(command).directory(dir.toFile()).start();
         process.getOutputStream().close();

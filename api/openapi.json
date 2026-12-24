@@ -602,6 +602,153 @@
         }
       }
     },
+    "/plans/{plan}/artifact/uploads" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Plan"
+        }
+      ],
+      "post" : {
+        "operationId" : "startArtifactUpload",
+        "summary" : "Start the upload of artifact content over the inline cap; answers {contentRef, size}",
+        "tags" : [
+          "artifact"
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/octet-stream" : {
+              "schema" : {
+                "type" : "string",
+                "format" : "binary"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "description" : "The new upload",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/plans/{plan}/artifact/uploads/{ref}" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Plan"
+        },
+        {
+          "$ref" : "#/components/parameters/UploadRef"
+        }
+      ],
+      "put" : {
+        "operationId" : "appendArtifactUpload",
+        "summary" : "Append to an upload that no artifact names yet; answers {contentRef, size}",
+        "tags" : [
+          "artifact"
+        ],
+        "parameters" : [
+          {
+            "name" : "offset",
+            "in" : "query",
+            "description" : "The size the upload has now.",
+            "schema" : {
+              "type" : "integer"
+            }
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/octet-stream" : {
+              "schema" : {
+                "type" : "string",
+                "format" : "binary"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The grown upload",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          },
+          "409" : {
+            "$ref" : "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/plans/{plan}/artifact/{id}/content" : {
+      "parameters" : [
+        {
+          "$ref" : "#/components/parameters/Plan"
+        },
+        {
+          "$ref" : "#/components/parameters/Id"
+        }
+      ],
+      "get" : {
+        "operationId" : "getArtifactContent",
+        "summary" : "The content of an artifact, inline or uploaded",
+        "tags" : [
+          "artifact"
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "The bytes",
+            "content" : {
+              "application/octet-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "format" : "binary"
+                }
+              }
+            }
+          },
+          "default" : {
+            "$ref" : "#/components/responses/Error"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/tokens" : {
       "post" : {
         "operationId" : "issueToken",
@@ -8064,8 +8211,19 @@
         "type" : "object",
         "required" : [
           "kind",
-          "contentType",
-          "content"
+          "contentType"
+        ],
+        "oneOf" : [
+          {
+            "required" : [
+              "content"
+            ]
+          },
+          {
+            "required" : [
+              "contentRef"
+            ]
+          }
         ],
         "anyOf" : [
           {
@@ -8106,6 +8264,10 @@
           },
           "content" : {
             "type" : "string"
+          },
+          "contentRef" : {
+            "type" : "string",
+            "pattern" : "^blob-[0-9a-f]{32}$"
           },
           "chunk" : {
             "type" : "integer",
@@ -8218,6 +8380,10 @@
           "content" : {
             "type" : "string"
           },
+          "contentRef" : {
+            "type" : "string",
+            "pattern" : "^blob-[0-9a-f]{32}$"
+          },
           "chunk" : {
             "type" : "integer",
             "minimum" : 0
@@ -8241,8 +8407,7 @@
           "createdBy",
           "updatedBy",
           "kind",
-          "contentType",
-          "content"
+          "contentType"
         ]
       },
       "Artifact_Create" : {
@@ -8301,6 +8466,10 @@
           "content" : {
             "type" : "string"
           },
+          "contentRef" : {
+            "type" : "string",
+            "pattern" : "^blob-[0-9a-f]{32}$"
+          },
           "chunk" : {
             "type" : "integer",
             "minimum" : 0
@@ -8316,8 +8485,7 @@
         },
         "required" : [
           "kind",
-          "contentType",
-          "content"
+          "contentType"
         ]
       },
       "Artifact_Replace" : {
@@ -8381,6 +8549,10 @@
           "content" : {
             "type" : "string"
           },
+          "contentRef" : {
+            "type" : "string",
+            "pattern" : "^blob-[0-9a-f]{32}$"
+          },
           "chunk" : {
             "type" : "integer",
             "minimum" : 0
@@ -8396,8 +8568,7 @@
         },
         "required" : [
           "kind",
-          "contentType",
-          "content"
+          "contentType"
         ]
       },
       "Artifact_List" : {
@@ -9162,6 +9333,7 @@
                       "set-privileged-fields",
                       "bind",
                       "manage-security",
+                      "impersonate",
                       "lead-operator"
                     ]
                   }
@@ -9273,6 +9445,7 @@
                       "set-privileged-fields",
                       "bind",
                       "manage-security",
+                      "impersonate",
                       "lead-operator"
                     ]
                   }
@@ -9364,6 +9537,7 @@
                       "set-privileged-fields",
                       "bind",
                       "manage-security",
+                      "impersonate",
                       "lead-operator"
                     ]
                   }
@@ -9449,6 +9623,7 @@
                       "set-privileged-fields",
                       "bind",
                       "manage-security",
+                      "impersonate",
                       "lead-operator"
                     ]
                   }
@@ -9552,7 +9727,8 @@
                   "enum" : [
                     "user",
                     "group",
-                    "service-account"
+                    "service-account",
+                    "system"
                   ]
                 },
                 "name" : {
@@ -9647,7 +9823,8 @@
                   "enum" : [
                     "user",
                     "group",
-                    "service-account"
+                    "service-account",
+                    "system"
                   ]
                 },
                 "name" : {
@@ -9723,7 +9900,8 @@
                   "enum" : [
                     "user",
                     "group",
-                    "service-account"
+                    "service-account",
+                    "system"
                   ]
                 },
                 "name" : {
@@ -9793,7 +9971,8 @@
                   "enum" : [
                     "user",
                     "group",
-                    "service-account"
+                    "service-account",
+                    "system"
                   ]
                 },
                 "name" : {
@@ -12227,7 +12406,7 @@
         "properties" : {
           "url" : {
             "type" : "string",
-            "pattern" : "^https?://",
+            "pattern" : "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?([/?#]|$))",
             "maxLength" : 2048
           },
           "secret" : {
@@ -12242,9 +12421,6 @@
               "type" : "string",
               "pattern" : "^[a-z][a-z0-9-]{0,62}$"
             }
-          },
-          "plan" : {
-            "type" : "string"
           },
           "events" : {
             "type" : "array",
@@ -12333,7 +12509,7 @@
           },
           "url" : {
             "type" : "string",
-            "pattern" : "^https?://",
+            "pattern" : "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?([/?#]|$))",
             "maxLength" : 2048
           },
           "secret" : {
@@ -12417,7 +12593,7 @@
           },
           "url" : {
             "type" : "string",
-            "pattern" : "^https?://",
+            "pattern" : "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?([/?#]|$))",
             "maxLength" : 2048
           },
           "secret" : {
@@ -12432,9 +12608,6 @@
               "type" : "string",
               "pattern" : "^[a-z][a-z0-9-]{0,62}$"
             }
-          },
-          "plan" : {
-            "type" : "string"
           },
           "events" : {
             "type" : "array",
@@ -12498,7 +12671,7 @@
           },
           "url" : {
             "type" : "string",
-            "pattern" : "^https?://",
+            "pattern" : "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?([/?#]|$))",
             "maxLength" : 2048
           },
           "secret" : {
@@ -12513,9 +12686,6 @@
               "type" : "string",
               "pattern" : "^[a-z][a-z0-9-]{0,62}$"
             }
-          },
-          "plan" : {
-            "type" : "string"
           },
           "events" : {
             "type" : "array",
@@ -14208,6 +14378,15 @@
         "name" : "id",
         "in" : "path",
         "description" : "Id of the resource.",
+        "required" : true,
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "UploadRef" : {
+        "name" : "ref",
+        "in" : "path",
+        "description" : "The contentRef of an upload.",
         "required" : true,
         "schema" : {
           "type" : "string"

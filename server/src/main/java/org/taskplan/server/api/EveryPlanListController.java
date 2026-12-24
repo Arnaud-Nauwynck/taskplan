@@ -52,7 +52,7 @@ public class EveryPlanListController {
                     "limit must be between 1 and " + ResourceController.MAX_PAGE_SIZE + ", got " + limit);
         }
         Selectors.FieldSelector fields = Selectors.FieldSelector.parse(fieldSelector);
-        QueryRules.checkDeclared(definition, fields, List.of());
+        fields = QueryRules.checkDeclared(definition, fields, List.of());
         return ResourceController.pageResponse(plans.listEveryPlan(new ListQuery(
                 type,
                 Set.of(),

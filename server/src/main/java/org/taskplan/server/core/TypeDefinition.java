@@ -1,6 +1,7 @@
 package org.taskplan.server.core;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -175,6 +176,50 @@ public record TypeDefinition(
             return Set.of();
         }
         return properties.propertyNames().stream().collect(Collectors.toUnmodifiableSet());
+    }
+
+    /**
+     * How the body field at {@code path} compares in field selectors: a number when the schema types it {@code number} or
+     * {@code integer}, a time for a {@code date-time} string, else text, also for a schemaless type and an undeclared
+     * property.
+     */
+    public Selectors.Kind fieldKind(String path) {
+        JsonNode node = schema;
+        for (String segment : path.split("\\.")) {
+            node = node == null ? null : resolve(node).path("properties").get(segment);
+        }
+        if (node == null) {
+            return Selectors.Kind.TEXT;
+        }
+        node = resolve(node);
+        JsonNode type = node.path("type");
+        Set<String> types = new HashSet<>();
+        if (type.isArray()) {
+            type.forEach(item -> types.add(item.asString("")));
+        } else {
+            types.add(type.asString(""));
+        }
+        types.remove("null");
+        types.remove("");
+        if (!types.isEmpty() && Set.of("number", "integer").containsAll(types)) {
+            return Selectors.Kind.NUMBER;
+        }
+        boolean dateTime = "date-time".equals(node.path("format").asString(""));
+        return dateTime && types.equals(Set.of("string")) ? Selectors.Kind.TIME : Selectors.Kind.TEXT;
+    }
+
+    /** {@code node}, or what its local {@code $ref} names. */
+    private JsonNode resolve(JsonNode node) {
+        JsonNode current = node;
+        // bounded, so that a reference cycle ends
+        for (int i = 0; i < 8; i++) {
+            String ref = current.path("$ref").asString("");
+            if (!ref.startsWith("#/")) {
+                break;
+            }
+            current = schema.at(ref.substring(1));
+        }
+        return current;
     }
 
     private static String string(JsonNode body, String field, boolean required) {

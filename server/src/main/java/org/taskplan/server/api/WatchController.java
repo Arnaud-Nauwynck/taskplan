@@ -128,7 +128,7 @@ public class WatchController {
         TypeDefinition definition = QueryRules.definitionFor(types, plan, type);
         authorizer.check(type, Verb.WATCH);
         Selectors.FieldSelector fields = Selectors.FieldSelector.parse(fieldSelector);
-        QueryRules.checkDeclared(definition, fields, List.of());
+        fields = QueryRules.checkDeclared(definition, fields, List.of());
         plans.requireExists(plan);
         WatchFilter filter = new WatchFilter(
                 type,

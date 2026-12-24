@@ -166,6 +166,7 @@ public final class AdmissionChain {
 
     private static AdmissionDeniedException denied(AdmissionHook hook, AdmissionResponse response) {
         ErrorCode error = response.error() == null ? ErrorCode.ADMISSION_DENIED : response.error();
-        return new AdmissionDeniedException(error, response.code(), hook.name(), response.message());
+        return new AdmissionDeniedException(
+                error, response.code(), hook.name(), response.message(), response.owningPlan());
     }
 }

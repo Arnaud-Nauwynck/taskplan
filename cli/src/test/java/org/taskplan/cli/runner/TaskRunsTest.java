@@ -61,7 +61,8 @@ class TaskRunsTest {
                 "http://127.0.0.1:1",
                 null,
                 (workspace, run) -> {},
-                () -> false);
+                () -> false,
+                workspace -> true);
     }
 
     private Path slot() throws Exception {

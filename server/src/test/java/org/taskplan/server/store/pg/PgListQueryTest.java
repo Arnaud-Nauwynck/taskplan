@@ -19,6 +19,7 @@ import org.taskplan.server.core.ListQuery;
 import org.taskplan.server.core.ListResult;
 import org.taskplan.server.core.Resource;
 import org.taskplan.server.core.ResourceStore;
+import org.taskplan.server.core.Selectors;
 import org.taskplan.server.core.Selectors.FieldSelector;
 import org.taskplan.server.core.Selectors.LabelSelector;
 import org.taskplan.server.core.Selectors.SortKey;
@@ -153,19 +154,23 @@ class PgListQueryTest {
         for (String path : List.of("status", "rank", "tags", "nested.level", "absent")) {
             for (String op : List.of("=", "!=", "<", "<=", ">", ">=")) {
                 for (String value : values) {
-                    assertSame(query(Set.of(), false, null, path + op + value, "", 0, null));
+                    assertSame(query(Set.of(), false, null, path + op + Selectors.quote(value), "", 0, null));
                 }
             }
+            assertSame(query(Set.of(), false, null, path + " in (open,10,2.50,true,\"a b,c\")", "", 0, null));
         }
         for (String selector : List.of(
                 "id=t1",
-                "id>t5",
+                "id in (t1,t2)",
                 "plan!=proj",
                 "createdBy=agent-1",
-                "createdBy<agent-2",
+                "createdBy in (agent-0,agent-2)",
                 "version>100",
-                "version=5",
-                "version>nan",
+                "version=5.0",
+                "version=nan",
+                "version!=nan",
+                "version in (5,6)",
+                "createdTime in (2026-12-19T09:00:20Z,2026-12-19T09:00:21Z)",
                 "createdTime>2026-12-19T09:00:20Z",
                 "createdTime<=2026-12-19T09:00:20Z",
                 "createdTime=2026-12-19T09:00:20.0000001Z",

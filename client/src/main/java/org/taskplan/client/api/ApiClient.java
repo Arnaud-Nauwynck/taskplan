@@ -85,8 +85,26 @@ public interface ApiClient {
     }
 
     /**
+     * Uploads artifact content that is over the inline cap; the artifact then created in {@code plan} names it as its
+     * {@code contentRef}.
+     *
+     * @return the content reference
+     * @throws UnsupportedOperationException when the implementation or the server keeps no blobs
+     */
+    default String upload(String plan, byte[] content) {
+        throw new UnsupportedOperationException("this client cannot upload artifact content");
+    }
+
+    /** The bytes of an artifact, whether inline or uploaded. */
+    default byte[] content(String plan, String artifactId) {
+        throw new UnsupportedOperationException("this client cannot download artifact content");
+    }
+
+    /**
      * The selection of a list, as the query parameters of the REST API.
      *
+     * @param inherit true to include the resources of the ancestor plans
+     * @param subtree true for the plan's own resources and those of all its sub-plans; exclusive with {@code inherit}
      * @param limit the page size, or 0 for no limit
      * @param continueToken the token of the next page, or null for the first one
      */
@@ -94,19 +112,43 @@ public interface ApiClient {
             String plan,
             String type,
             boolean inherit,
+            boolean subtree,
             String labelSelector,
             String fieldSelector,
             int limit,
             String continueToken) {
+
+        public ListOptions {
+            if (inherit && subtree) {
+                throw new IllegalArgumentException("inherit and subtree are exclusive");
+            }
+        }
+
+        /** A selection without the sub-plans. */
+        public ListOptions(
+                String plan,
+                String type,
+                boolean inherit,
+                String labelSelector,
+                String fieldSelector,
+                int limit,
+                String continueToken) {
+            this(plan, type, inherit, false, labelSelector, fieldSelector, limit, continueToken);
+        }
 
         /** The default selection of {@code type} in {@code plan}: inherited, unfiltered, no limit. */
         public static ListOptions of(String plan, String type) {
             return new ListOptions(plan, type, true, null, null, 0, null);
         }
 
+        /** {@code type} in {@code plan} and all its sub-plans, with the given selectors, no limit. */
+        public static ListOptions subtreeOf(String plan, String type, String labelSelector, String fieldSelector) {
+            return new ListOptions(plan, type, false, true, labelSelector, fieldSelector, 0, null);
+        }
+
         /** The same selection, continuing from {@code token}. */
         public ListOptions withContinue(String token) {
-            return new ListOptions(plan, type, inherit, labelSelector, fieldSelector, limit, token);
+            return new ListOptions(plan, type, inherit, subtree, labelSelector, fieldSelector, limit, token);
         }
     }
 
@@ -115,15 +157,34 @@ public interface ApiClient {
      *
      * @param plan the plan of a per-type watch, or null for a cross-plan watch on {@code types}
      * @param types the watched types (a per-type watch has exactly one)
+     * @param subtree as in {@link ListOptions}; a per-type watch only
      * @param sinceVersion the watch delivers the events with a version above this one
      */
     record WatchOptions(
             String plan,
             List<String> types,
             boolean inherit,
+            boolean subtree,
             String labelSelector,
             String fieldSelector,
             long sinceVersion) {
+
+        public WatchOptions {
+            if (inherit && subtree) {
+                throw new IllegalArgumentException("inherit and subtree are exclusive");
+            }
+        }
+
+        /** A watch without the sub-plans. */
+        public WatchOptions(
+                String plan,
+                List<String> types,
+                boolean inherit,
+                String labelSelector,
+                String fieldSelector,
+                long sinceVersion) {
+            this(plan, types, inherit, false, labelSelector, fieldSelector, sinceVersion);
+        }
 
         /** A per-type watch of {@code type} in {@code plan}, from {@code sinceVersion}. */
         public static WatchOptions of(String plan, String type, long sinceVersion) {

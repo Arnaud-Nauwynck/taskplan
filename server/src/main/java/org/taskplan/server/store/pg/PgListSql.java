@@ -177,7 +177,7 @@ final class PgListSql {
 
     private void field(FieldRequirement requirement) {
         String path = requirement.path();
-        if (requirement.value().indexOf('\0') >= 0) {
+        if (requirement.values().stream().anyMatch(value -> value.indexOf('\0') >= 0)) {
             exact = false; // PostgreSQL text cannot hold it
         } else if (COLUMNS.containsKey(path)) {
             systemField(requirement);
@@ -191,71 +191,69 @@ final class PgListSql {
     private void systemField(FieldRequirement requirement) {
         String column = COLUMNS.get(requirement.path());
         FieldOp op = requirement.op();
-        String value = requirement.value();
         Kind kind = Selectors.systemKind(requirement.path()).orElseThrow();
-        if (kind == Kind.TIME) {
-            Instant time;
-            try {
-                time = Instant.parse(value);
-            } catch (DateTimeParseException e) {
-                throw new IllegalStateException("FieldRequirement checks its times", e);
+        List<Object> values = new ArrayList<>();
+        for (String value : requirement.values()) {
+            switch (kind) {
+                case TIME -> {
+                    Instant time;
+                    try {
+                        time = Instant.parse(value);
+                    } catch (DateTimeParseException e) {
+                        throw new IllegalStateException("FieldRequirement checks its times", e);
+                    }
+                    if (time.getNano() % 1_000 != 0) {
+                        exact = false; // finer than timestamptz
+                        return;
+                    }
+                    values.add(time.atOffset(ZoneOffset.UTC));
+                }
+                case NUMBER -> {
+                    BigDecimal number = Selectors.number(value);
+                    if (number != null) {
+                        values.add(number); // anything else equals no number
+                    }
+                }
+                case TEXT -> values.add(value);
             }
-            if (time.getNano() % 1_000 != 0) {
-                exact = false; // finer than timestamptz
-                return;
-            }
-            String bound = bind(time.atOffset(ZoneOffset.UTC));
-            and(
-                    op == FieldOp.NE
-                            ? "(" + column + " IS NULL OR " + column + " <> " + bound + ")"
-                            : column + " " + operator(op) + " " + bound);
+        }
+        if (op.isRange()) {
+            // only numbers and times are ordered, and their values are checked
+            and(column + " " + operator(op) + " " + bind(values.getFirst()));
             return;
         }
-        String text = kind == Kind.NUMBER ? "CAST(" + column + " AS text)" : column;
-        switch (op) {
-            case EQ -> and(text + " = " + bind(value));
-            case NE -> and(text + " <> " + bind(value));
-            default -> {
-                if (kind == Kind.TEXT) {
-                    and(column + " COLLATE \"C\" " + operator(op) + " " + bind(value));
-                } else {
-                    BigDecimal number = decimal(value);
-                    and(number == null ? "FALSE" : column + " " + operator(op) + " " + bind(number));
-                }
-            }
-        }
+        String any = values.isEmpty()
+                ? "FALSE"
+                : values.stream()
+                        .map(value -> column + " = " + bind(value))
+                        .collect(Collectors.joining(" OR ", "(", ")"));
+        // an absent expireTime differs from every value
+        and(op == FieldOp.NE ? "NOT coalesce(" + any + ", FALSE)" : any);
     }
 
     private void bodyField(FieldRequirement requirement) {
         String field = PgExpressions.value(requirement.path());
-        String value = requirement.value();
         FieldOp op = requirement.op();
-        if (op == FieldOp.EQ) {
-            and(equalsValue(field, value));
-            return;
+        if (requirement.kind() == Kind.TIME || op.isRange() && requirement.rangeKind() == Kind.TIME) {
+            exact = false; // a cast of stored text to timestamptz may fail, so dates are compared in Java
+        } else if (op.isRange()) {
+            BigDecimal number = Selectors.number(requirement.value());
+            and(
+                    number == null
+                            ? "FALSE"
+                            : "(" + PgExpressions.rank(field) + " = 1 AND " + PgExpressions.number(field) + " "
+                                    + operator(op) + " " + bind(number) + ")");
+        } else {
+            String any = requirement.values().stream()
+                    .map(value -> equalsValue(field, value))
+                    .collect(Collectors.joining(" OR ", "(", ")"));
+            and(op == FieldOp.NE ? "NOT coalesce(" + any + ", FALSE)" : any);
         }
-        if (op == FieldOp.NE) {
-            and("NOT coalesce(" + equalsValue(field, value) + ", FALSE)");
-            return;
-        }
-        List<String> any = new ArrayList<>();
-        BigDecimal number = decimal(value);
-        if (number != null) {
-            any.add("(" + PgExpressions.rank(field) + " = 1 AND " + PgExpressions.number(field) + " " + operator(op)
-                    + " " + bind(number) + ")");
-        }
-        String text = PgExpressions.text(field);
-        String bound = bind(value);
-        // the prefix condition lets the index narrow; the full text decides
-        String narrow = op == FieldOp.GT || op == FieldOp.GE ? ">=" : "<=";
-        any.add("(" + PgExpressions.rank(field) + " = 2 AND " + PgExpressions.prefix(text) + " " + narrow + " "
-                + PgExpressions.prefix(bound) + " AND " + text + " " + operator(op) + " " + bound + ")");
-        and("(" + String.join(" OR ", any) + ")");
     }
 
     /**
      * The field equals the value, or is an array with such an element. The containment conditions are what the GIN index of
-     * the field answers; the second half compares the text, as the selector does ({@code 1} is not {@code 1.0}).
+     * the field answers; the second half compares numbers by value and everything else by text, as the selector does.
      */
     private String equalsValue(String field, String value) {
         List<String> candidates = new ArrayList<>();
@@ -264,17 +262,28 @@ final class PgListSql {
                 || value.equals("false")
                 || value.equals("null")
                 || value.equals("{}")
-                || value.equals("[]")
-                || decimal(value) != null && value.matches("-?(0|[1-9]\\d*)(\\.\\d+)?([eE][+-]?\\d+)?")) {
+                || value.equals("[]")) {
             candidates.add(value);
+        }
+        BigDecimal number = Selectors.number(value);
+        if (number != null) {
+            candidates.add(number.toString());
         }
         String contains = candidates.stream()
                 .map(json -> field + " @> " + jsonb(json))
                 .collect(Collectors.joining(" OR ", "(", ")"));
         String bound = bind(value);
+        String numeric = number == null ? null : bind(number);
         return "(" + contains + " AND CASE jsonb_typeof(" + field + ") WHEN 'array' THEN EXISTS (SELECT 1 FROM"
-                + " jsonb_array_elements(" + field + ") AS element(item) WHERE coalesce(item #>> '{}', 'null') = "
-                + bound + ") WHEN 'null' THEN FALSE ELSE " + field + " #>> '{}' = " + bound + " END)";
+                + " jsonb_array_elements(" + field + ") AS element(item) WHERE " + same("item", bound, numeric)
+                + ") WHEN 'null' THEN FALSE ELSE " + same(field, bound, numeric) + " END)";
+    }
+
+    /** The jsonb scalar {@code json} equals the value: a number only a number, anything else its text. */
+    private static String same(String json, String text, String number) {
+        String asNumber = number == null ? "FALSE" : "CAST(" + json + " #>> '{}' AS numeric) = " + number;
+        return "CASE jsonb_typeof(" + json + ") WHEN 'number' THEN " + asNumber + " ELSE coalesce(" + json
+                + " #>> '{}', 'null') = " + text + " END";
     }
 
     /** A superset of the matches: every term is among the resource's own words, or a related resource has one of them. */
@@ -383,14 +392,6 @@ final class PgListSql {
         }
     }
 
-    private static BigDecimal decimal(String value) {
-        try {
-            return new BigDecimal(value);
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
     private static String operator(FieldOp op) {
         return switch (op) {
             case EQ -> "=";
@@ -399,6 +400,7 @@ final class PgListSql {
             case LE -> "<=";
             case GT -> ">";
             case GE -> ">=";
+            case IN -> throw new IllegalStateException("'in' is written as equalities");
         };
     }
 }

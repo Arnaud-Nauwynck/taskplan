@@ -209,7 +209,7 @@ export class ResourceDetail {
       return;
     }
     this.saveError.set(null);
-    this.resources.patch(this.plan(), this.type(), this.id(), patch, current.version).subscribe({
+    this.resources.patch(current.plan ?? this.plan(), this.type(), this.id(), patch, current.version).subscribe({
       next: (saved) => {
         this.show(saved);
         this.saveMessage.set('Saved.');
@@ -221,10 +221,11 @@ export class ResourceDetail {
 
   /** Deletes the resource after a confirmation, then returns to the list of its type. */
   remove(): void {
-    if (!window.confirm(`Delete ${this.type()} ${this.id()} in plan ${this.plan()}?`)) {
+    const owner = this.resource()?.plan ?? this.plan();
+    if (!window.confirm(`Delete ${this.type()} ${this.id()} in plan ${owner}?`)) {
       return;
     }
-    this.resources.delete(this.plan(), this.type(), this.id()).subscribe({
+    this.resources.delete(owner, this.type(), this.id()).subscribe({
       next: () => void this.router.navigate(['/resources', this.type()], { queryParams: { plan: this.plan() } }),
       error: (error: unknown) => this.saveError.set(problemDetail(error, 'could not delete the resource')),
     });

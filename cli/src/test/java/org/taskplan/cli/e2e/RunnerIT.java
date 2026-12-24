@@ -55,6 +55,7 @@ import tools.jackson.databind.node.ObjectNode;
 class RunnerIT {
 
     private static final String PLAN = "runner-it";
+    private static final String SUB_PLAN = PLAN + ".sub";
     private static final String POOL = "pool-a";
     private static final String HOST = "it-host";
     private static final Duration TTL = Duration.ofSeconds(6);
@@ -94,7 +95,8 @@ class RunnerIT {
             LocalServer.awaitHealthy(http, serverUrl, server, LocalServer.logFile(dataDir), Duration.ofSeconds(120));
         }
         admin = HttpApiClient.builder(serverUrl).token(adminToken).build();
-        createPlan(adminToken);
+        createPlan(adminToken, PLAN);
+        createPlan(adminToken, SUB_PLAN);
         create("root", "service-account", "{\"id\":\"runner-1\"}");
         Resource key = create("root", "api-key", "{\"id\":\"runner-1-key\",\"serviceAccount\":\"runner-1\"}");
         runnerToken = String.valueOf(key.additionalProperties().get("secret"));
@@ -281,6 +283,71 @@ class RunnerIT {
                 .containsEntry("exitCode", 7);
     }
 
+    /**
+     * A workspace of a plan serves the tasks of its sub-plans: bound ones in a push pool, ready ones in a pull pool. Their
+     * taskruns and artifacts are in the task's plan, and the work of the run is kept when the slot is cleaned.
+     */
+    @Test
+    void runsTasksOfASubPlanOnAWorkspaceOfThePlan() throws Exception {
+        for (String mode : List.of("push", "pull")) {
+            String pool = "pool-s-" + mode;
+            String workspace = HOST + "/" + pool + "/slot-1";
+            createPool(pool, "");
+            admin.patch(
+                    PLAN,
+                    "workspace-pool",
+                    pool,
+                    Json.mapper().createObjectNode().put("mode", mode),
+                    null);
+            Path log = tempDir.resolve("runner-s-" + mode + ".log");
+            runner = startRunner(log, pool, 1, tempDir.resolve("root-s-" + mode));
+            await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
+            awaitIdle(log, List.of(workspace));
+
+            String selector = mode.equals("pull") ? ",\"workspaceSelector\":{\"pool\":\"" + pool + "\"}" : "";
+            Resource task = create(
+                    SUB_PLAN,
+                    "task",
+                    "{\"title\":\"sub\",\"spec\":\"s\",\"shellCommand\":\"echo hi > sub.txt; echo sub-ok\"" + selector
+                            + "}");
+            if (mode.equals("push")) {
+                admin.patch(
+                        SUB_PLAN,
+                        "task",
+                        task.id(),
+                        Json.mapper().createObjectNode().put("workspace", workspace),
+                        null);
+            }
+            await(
+                    "completed",
+                    log,
+                    () -> "completed"
+                            .equals(admin.get(SUB_PLAN, "task", task.id())
+                                    .additionalProperties()
+                                    .get("status")));
+            await("cleaned", log, () -> read(log).contains("\"workspace.cleaned\""));
+            awaitIdle(log, List.of(workspace));
+
+            Resource done = admin.get(SUB_PLAN, "task", task.id());
+            assertThat(String.valueOf(done.additionalProperties().get("outputSummary")))
+                    .contains("sub-ok");
+            // the diff of the run, kept at cleaning
+            assertThat(String.valueOf(done.additionalProperties().get("outputRefs")))
+                    .contains("artifact");
+            assertThat(admin.list(ListOptions.of(SUB_PLAN, "taskrun")).items())
+                    .filteredOn(
+                            run -> task.id().equals(run.additionalProperties().get("task")))
+                    .singleElement()
+                    .satisfies(run -> {
+                        assertThat(run.plan()).isEqualTo(SUB_PLAN);
+                        assertThat(run.additionalProperties()).containsEntry("phase", "succeeded");
+                        assertThat(run.finalizers()).isNullOrEmpty();
+                    });
+            runner.destroy();
+            assertThat(runner.waitFor(30, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
     @Test
     void streamsALargeOutputAsChunkedArtifactsOfTheTaskrun() throws Exception {
         String pool = "pool-c";
@@ -304,8 +371,12 @@ class RunnerIT {
         List<Resource> chunks = admin.list(
                         new ListOptions(PLAN, "artifact", true, "taskrun=" + run.id(), null, 0, null))
                 .items();
-        // 20 full chunks of 256 KiB, then the rest
-        assertThat(chunks).hasSize(21);
+        // 5 full chunks of 1 MiB, each uploaded as a blob, then the rest inline
+        assertThat(chunks).hasSize(6);
+        assertThat(chunks)
+                .filteredOn(c -> c.additionalProperties().containsKey("contentRef"))
+                .hasSize(5)
+                .allSatisfy(c -> assertThat(admin.content(PLAN, c.id())).hasSize(1 << 20));
         assertThat(chunks.stream()
                         .mapToLong(c -> ((Number) c.additionalProperties().get("size")).longValue())
                         .sum())
@@ -314,7 +385,7 @@ class RunnerIT {
                         .map(c -> ((Number) c.additionalProperties().get("chunk")).intValue())
                         .sorted()
                         .toList())
-                .isEqualTo(java.util.stream.IntStream.range(0, 21).boxed().toList());
+                .isEqualTo(java.util.stream.IntStream.range(0, 6).boxed().toList());
         Resource first = chunks.stream()
                 .filter(c -> ((Number) c.additionalProperties().get("chunk")).intValue() == 0)
                 .findFirst()
@@ -471,6 +542,47 @@ class RunnerIT {
         assertThat(runner.waitFor(30, TimeUnit.SECONDS)).isTrue();
     }
 
+    /** A runner whose workspace lease is taken stops the run on it, and serves the slot again once the lease is free. */
+    @Test
+    void aLostWorkspaceLeaseCancelsTheRunAndTheSlotIsTakenAgain() throws Exception {
+        String pool = "pool-l";
+        String workspace = HOST + "/" + pool + "/slot-1";
+        createPool(pool, "");
+        Path log = tempDir.resolve("runner-l.log");
+        Path root = tempDir.resolve("root-l");
+        runner = startRunner(log, pool, 1, root);
+        await("provisioned", log, () -> read(log).contains("\"workspace.provisioned\""));
+        awaitIdle(log, List.of(workspace));
+        Resource task = create(
+                PLAN, "task", "{\"title\":\"lost\",\"spec\":\"s\",\"shellCommand\":\"touch started; sleep 120\"}");
+        bind(task.id(), workspace);
+        await("running", log, () -> Files.exists(root.resolve("slots/1/started")));
+
+        String lease = "{\"id\":\"" + workspace + "\",\"resourceType\":\"workspace\",\"ttl\":\"PT10M\"}";
+        await("lease taken", log, () -> {
+            try {
+                admin.delete(PLAN, "lease", workspace, null);
+                create(PLAN, "lease", lease);
+                return true;
+            } catch (ApiException e) {
+                // The runner took it again in between.
+                return false;
+            }
+        });
+        await("run stopped", log, () -> "failed".equals(phaseOf(task.id())));
+        assertThat(taskrunOf(task.id()).additionalProperties()).containsEntry("reason", "stuck");
+        await("requeued", log, () -> "unstarted".equals(field("task", task.id(), "status")));
+
+        // Nothing to run when the slot comes back.
+        admin.delete(PLAN, "task", task.id(), null);
+        int leased = read(log).split("\"workspace.leased\"", -1).length;
+        admin.delete(PLAN, "lease", workspace, null);
+        await("leased again", log, () -> read(log).split("\"workspace.leased\"", -1).length > leased);
+        awaitIdle(log, List.of(workspace));
+        runner.destroy();
+        assertThat(runner.waitFor(30, TimeUnit.SECONDS)).isTrue();
+    }
+
     private static void bind(String task, String workspace) {
         ObjectNode binding = Json.mapper().createObjectNode().put("workspace", workspace);
         admin.patch(PLAN, "task", task, binding, null);
@@ -612,11 +724,11 @@ class RunnerIT {
     }
 
     /** Plans have their own endpoint, which the resource client does not cover. */
-    private static void createPlan(String adminToken) throws IOException, InterruptedException {
+    private static void createPlan(String adminToken, String plan) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(serverUrl + "/api/v1/plans"))
                 .header("Authorization", "Bearer " + adminToken)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"" + PLAN + "\"}"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"" + plan + "\"}"))
                 .build();
         try (HttpClient http = HttpClient.newHttpClient()) {
             assertThat(http.send(request, HttpResponse.BodyHandlers.discarding())

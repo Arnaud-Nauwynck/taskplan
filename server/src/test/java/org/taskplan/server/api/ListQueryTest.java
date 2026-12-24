@@ -28,7 +28,9 @@ class ListQueryTest extends HttpApiTest {
         // Idempotent: the Spring context, and so the store, is shared with the other test classes.
         ensurePlan("lq");
         ensureType(
-                "{\"id\":\"lq-item\",\"idStrategy\":\"name\",\"scope\":\"plan\",\"indexedFields\":[\"priority\",\"status\",\"tags[]\"]}");
+                "{\"id\":\"lq-item\",\"idStrategy\":\"name\",\"scope\":\"plan\",\"indexedFields\":[\"priority\",\"status\",\"tags[]\"],"
+                        + "\"schema\":{\"type\":\"object\",\"properties\":{\"priority\":{\"type\":\"integer\"},"
+                        + "\"status\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\"}}}}");
         if (send("GET", "/api/v1/plans/lq/lq-item/lq-0000", null, null, null).statusCode() == 200) {
             return;
         }
@@ -106,6 +108,24 @@ class ListQueryTest extends HttpApiTest {
         assertInvalid("/api/v1/plans/lq/lq-item?limit=501");
         assertInvalid("/api/v1/plans/lq/lq-item?limit=0");
         assertInvalid("/api/v1/plans/lq/lq-item?fieldSelector=" + enc("createdTime>soon"));
+        assertInvalid("/api/v1/plans/lq/lq-item?fieldSelector=" + enc("status>open"));
+        assertInvalid("/api/v1/plans/lq/lq-item?fieldSelector=" + enc("priority<high"));
+        assertInvalid("/api/v1/plans/lq/lq-item?fieldSelector=" + enc("tags[]>t1"));
+        assertInvalid("/api/v1/plans/lq/lq-item?aggregate=count&fieldSelector=" + enc("status>open"));
+        assertInvalid("/api/v1/plans/lq/lq-item?watch=false&fieldSelector=" + enc("status in ()"));
+    }
+
+    @Test
+    void fieldSelectorsTakeInAndNumericEquality() throws IOException, InterruptedException {
+        JsonNode found = JSON.readTree(send(
+                        "GET",
+                        "/api/v1/plans/lq/lq-item?fieldSelector=" + enc("status in (open,done),priority in (1.0)")
+                                + "&limit=500",
+                        null,
+                        null,
+                        null)
+                .body());
+        assertThat(found.get("items")).hasSize(200);
     }
 
     @Test

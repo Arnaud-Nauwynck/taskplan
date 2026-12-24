@@ -146,8 +146,15 @@ class BuiltinRolesTest {
 
         assertThat(table.allows(agent, "task", Verb.PATCH.wire())).isTrue();
         assertThat(table.allows(agent, "comment", Verb.CREATE.wire())).isTrue();
+        assertThat(table.allows(agent, "comment", Verb.GET.wire())).isTrue();
+        assertThat(table.allows(agent, "comment", Verb.LIST.wire())).isTrue();
+        assertThat(table.allows(agent, "comment", Verb.PATCH.wire())).isFalse();
+        assertThat(table.allows(agent, "comment", Verb.DELETE.wire())).isFalse();
         assertThat(table.allows(agent, "lease", Verb.CREATE.wire())).isTrue();
+        assertThat(table.allows(agent, "lease", Verb.GET.wire())).isTrue();
+        assertThat(table.allows(agent, "lease", Verb.PATCH.wire())).isTrue();
         assertThat(table.allows(agent, "lease", Verb.DELETE.wire())).isTrue();
+        assertThat(table.allows(agent, "lease", Verb.UPDATE.wire())).isFalse();
         assertThat(table.allows(agent, "task", Verb.SET_PRIVILEGED_FIELDS.wire()))
                 .isFalse();
         assertThat(table.allows(agent, "role", Verb.CREATE.wire())).isFalse();
@@ -195,6 +202,8 @@ class BuiltinRolesTest {
         assertThat(table.allows(scheduler, "workspace-pool", Verb.LIST.wire())).isTrue();
         assertThat(table.allows(scheduler, "workspace-pool", Verb.PATCH.wire())).isFalse();
         assertThat(table.allows(scheduler, "lease", Verb.CREATE.wire())).isTrue();
+        assertThat(table.allows(scheduler, "comment", Verb.CREATE.wire())).isTrue();
+        assertThat(table.allows(scheduler, "comment", Verb.PATCH.wire())).isFalse();
         // the in-process operator is bound to the role
         assertThat(table.allows(Principal.system(BuiltinRoles.SCHEDULER), "task", Verb.BIND.wire()))
                 .isTrue();

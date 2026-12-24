@@ -209,7 +209,8 @@ export class Board {
 
   private move(task: Task, target: StatusColumn, form: CloseForm | null): void {
     this.moveError.set(null);
-    this.api.patchTask(this.plan(), task.id, movePatch(target, form)).subscribe({
+    // An inherited task is written through the plan that owns it.
+    this.api.patchTask(task.plan, task.id, movePatch(target, form)).subscribe({
       next: () => {
         this.pendingClose.set(null);
         this.closeForm = emptyCloseForm();

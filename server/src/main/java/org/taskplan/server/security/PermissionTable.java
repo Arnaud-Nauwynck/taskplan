@@ -47,7 +47,10 @@ public final class PermissionTable {
         }
     }
 
-    /** A subject of a binding: {@code kind} is {@code user}, {@code group} or {@code service-account}. */
+    /**
+     * A subject of a binding: {@code kind} is {@code user}, {@code group}, {@code service-account} or {@code system} (a
+     * built-in operator; no credential authenticates as one).
+     */
     record Subject(String kind, String name) {}
 
     /** A role-binding: the subjects it grants {@code roleRef} to. */

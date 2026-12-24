@@ -89,7 +89,9 @@ class OpenApiEndpointTest extends HttpApiTest {
                 boolean taskPath = key.equals("/plans/{plan}/task")
                         || key.startsWith("/plans/{plan}/task/")
                         || key.equals("/plans/{plan}/graph");
-                boolean otherType = key.matches("/plans/[^/]+/.*") && !taskPath;
+                boolean contentPath = key.startsWith("/plans/{plan}/artifact/uploads")
+                        || key.equals("/plans/{plan}/artifact/{id}/content");
+                boolean otherType = key.matches("/plans/[^/]+/.*") && !taskPath && !contentPath;
                 if (!method.equals("parameters") && !otherType) {
                     documented.add(method.toUpperCase(java.util.Locale.ROOT) + " " + path.getKey());
                 }

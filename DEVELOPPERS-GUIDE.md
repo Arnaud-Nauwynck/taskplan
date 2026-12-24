@@ -535,7 +535,7 @@ Read this before trusting `PRD-technical.md` for implementation details.
 
 | Topic | Design document says | Code does |
 | --- | --- | --- |
-| Runner executors | `shell`, `prompt` and `container` executors | The runner runs only `shell`; the `container` and `prompt` executors exist as classes in `cli/.../runner/` but are not wired in |
+| Runner executors | `shell` in v1; `prompt`, `container` and read-only runs deferred (taskplan-7q2) | The runner runs only `shell`; the `container` and `prompt` executors exist as classes in `cli/.../runner/` but are not wired in |
 | Field-level RBAC | `set-privileged-fields` and `bind` need enforcement (taskplan-iac.10, iac.11) | Not enforced yet |
 | Runner and agent patch rules | Enforced by admission hooks | Partly; see the design's "Security" section |
 | Runner `/metrics` endpoint | Planned | Not implemented |

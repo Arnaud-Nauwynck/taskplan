@@ -166,6 +166,16 @@ export class ApiService {
     return this.http.request<Record<string, unknown>>('POST', `${this.base}/admin/snapshot`);
   }
 
+  /** Start the upload of artifact content over the inline cap; answers {contentRef, size}. */
+  startArtifactUpload(plan: string, body: string): Observable<Record<string, unknown>> {
+    return this.http.request<Record<string, unknown>>('POST', `${this.base}/plans/${encodeURIComponent(plan)}/artifact/uploads`, { body, headers: headerValues({ 'Content-Type': 'application/octet-stream' }) });
+  }
+
+  /** Append to an upload that no artifact names yet; answers {contentRef, size}. */
+  appendArtifactUpload(plan: string, ref: string, body: string, options: { offset?: number } = {}): Observable<Record<string, unknown>> {
+    return this.http.request<Record<string, unknown>>('PUT', `${this.base}/plans/${encodeURIComponent(plan)}/artifact/uploads/${encodeURIComponent(ref)}`, { body, params: queryParams({ offset: options.offset }), headers: headerValues({ 'Content-Type': 'application/octet-stream' }) });
+  }
+
   /** Ask for a scoped token carrying at most the caller's own rules and expiry. */
   issueToken(body: Record<string, unknown>): Observable<Record<string, unknown>> {
     return this.http.request<Record<string, unknown>>('POST', `${this.base}/tokens`, { body });

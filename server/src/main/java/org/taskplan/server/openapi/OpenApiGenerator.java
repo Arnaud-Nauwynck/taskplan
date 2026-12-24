@@ -264,6 +264,43 @@ public final class OpenApiGenerator {
         response(snapshot, "200", "The revision the snapshot covers", JSON, schema("object"));
         errors(snapshot, 403);
 
+        ObjectNode uploadsPath = paths.putObject("/plans/{plan}/artifact/uploads");
+        parameters(uploadsPath, "Plan");
+        ObjectNode uploads = operation(
+                uploadsPath,
+                "post",
+                "startArtifactUpload",
+                "artifact",
+                "Start the upload of artifact content over the inline cap; answers {contentRef, size}");
+        body(uploads, "application/octet-stream", schema("string").put("format", "binary"));
+        response(uploads, "201", "The new upload", JSON, schema("object"));
+        errors(uploads, 403, 404);
+
+        ObjectNode appendPath = paths.putObject("/plans/{plan}/artifact/uploads/{ref}");
+        parameters(appendPath, "Plan", "UploadRef");
+        ObjectNode append = operation(
+                appendPath,
+                "put",
+                "appendArtifactUpload",
+                "artifact",
+                "Append to an upload that no artifact names yet; answers {contentRef, size}");
+        queryParameter(parametersOf(append), "offset", schema("integer"), "The size the upload has now.");
+        body(append, "application/octet-stream", schema("string").put("format", "binary"));
+        response(append, "200", "The grown upload", JSON, schema("object"));
+        errors(append, 403, 404, 409);
+
+        ObjectNode contentPath = paths.putObject("/plans/{plan}/artifact/{id}/content");
+        parameters(contentPath, "Plan", "Id");
+        ObjectNode content = operation(
+                contentPath, "get", "getArtifactContent", "artifact", "The content of an artifact, inline or uploaded");
+        response(
+                content,
+                "200",
+                "The bytes",
+                "application/octet-stream",
+                schema("string").put("format", "binary"));
+        errors(content, 403, 404);
+
         ObjectNode tokens = operation(
                 paths.putObject("/tokens"),
                 "post",
@@ -721,6 +758,7 @@ public final class OpenApiGenerator {
         ObjectNode revision = schema("integer").put("format", "int64").put("minimum", 0);
         parameter(parameters, "Plan", "plan", "path", schema("string"), "Dotted path of the plan, e.g. a.b.");
         parameter(parameters, "Id", "id", "path", schema("string"), "Id of the resource.");
+        parameter(parameters, "UploadRef", "ref", "path", schema("string"), "The contentRef of an upload.");
         parameter(parameters, "TypeName", "type", "path", schema("string"), "Name of a registered type.");
         parameter(
                 parameters, "IfMatch", "If-Match", "header", schema("string"), "Expected version, quoted as in ETag.");

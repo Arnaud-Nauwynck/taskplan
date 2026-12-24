@@ -7,6 +7,8 @@ import { API_BASE, MergePatch } from '../../api';
 export interface GenericResource {
   id: string;
   version: number;
+  /** The plan that owns the resource: writes go there, also when it is read from a sub-plan. */
+  plan?: string;
   [field: string]: unknown;
 }
 

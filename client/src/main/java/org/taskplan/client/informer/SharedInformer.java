@@ -319,6 +319,7 @@ public final class SharedInformer<T> implements AutoCloseable {
                         listOptions.plan(),
                         List.of(listOptions.type()),
                         listOptions.inherit(),
+                        listOptions.subtree(),
                         listOptions.labelSelector(),
                         listOptions.fieldSelector(),
                         lastVersion));

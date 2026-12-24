@@ -214,6 +214,17 @@ public final class ApiExceptions {
         public AdmissionDeniedException(ErrorCode code, int status, String hook, String detail) {
             super(code, status, detail, List.of(), null, Map.of("hook", hook));
         }
+
+        /** As above; a non-null {@code owningPlan} is added to the problem, so clients can retry there. */
+        public AdmissionDeniedException(ErrorCode code, int status, String hook, String detail, String owningPlan) {
+            super(
+                    code,
+                    status,
+                    detail,
+                    List.of(),
+                    null,
+                    owningPlan == null ? Map.of("hook", hook) : Map.of("hook", hook, "owningPlan", owningPlan));
+        }
     }
 
     /** 422 {@code idempotency_mismatch}: an {@code Idempotency-Key} was reused with a different request. */

@@ -32,6 +32,12 @@ public final class SchedulerRules {
     /** Value of {@link #SCHEDULE_LABEL} for an exhausted task. */
     public static final String EXHAUSTED = "exhausted";
 
+    /**
+     * Label holding the number of failed taskruns a task had when it was last marked exhausted. It stays when a human
+     * clears {@link #SCHEDULE_LABEL}: those failures no longer count against {@code maxAttempts}.
+     */
+    public static final String FORGIVEN_LABEL = "scheduleForgivenFailures";
+
     /** Default {@code maxAttempts} when the task does not set one. */
     public static final int DEFAULT_MAX_ATTEMPTS = 3;
 

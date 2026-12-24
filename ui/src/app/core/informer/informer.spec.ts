@@ -1,7 +1,7 @@
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
-import { EVENT_SOURCE_FACTORY } from './event-source';
+import { EVENT_SOURCE_FACTORY, WatchSource } from './event-source';
 import { InformerRegistry } from './informer.registry';
 import { StoredResource } from './resource-store';
 
@@ -66,7 +66,7 @@ describe('InformerRegistry', () => {
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: EVENT_SOURCE_FACTORY, useValue: (url: string) => new FakeEventSource(url) as unknown as EventSource },
+        { provide: EVENT_SOURCE_FACTORY, useValue: (url: string) => new FakeEventSource(url) as unknown as WatchSource },
       ],
     });
     http = TestBed.inject(HttpTestingController);

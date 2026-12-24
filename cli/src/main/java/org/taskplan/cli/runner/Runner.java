@@ -22,6 +22,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -55,7 +56,15 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>Each workspace and each running taskrun carries the finalizer {@code runner.taskplan/cleanup}. A deleted workspace
  * stops its run; the runner then keeps the work found in the slot, removes the slot directory and the finalizers,
- * releases the lease (which may already be gone) and stops serving the slot.
+ * releases the lease (which may already be gone) and stops serving the deleted workspace.
+ *
+ * <p>Run logs and kept diffs older than the retention are deleted from the runner's root, at start and then every hour
+ * ({@link Retention}).
+ *
+ * <p>A slot is never given up: one that could not be registered or leased at start, whose lease another principal took
+ * (which cancels the run in progress) or whose workspace was deleted is registered and leased again, with a doubling
+ * delay. When no slot is left and each one was refused {@link #MAX_RETRIES} times in a row, {@link #awaitNoSlotLeft}
+ * returns, so that the process can exit and be restarted by its supervisor.
  *
  * <p>{@link #shutdown} (also run from the JVM shutdown hook) stops provisioning, the heartbeat and the informers, sets each
  * workspace that is not {@code broken} to {@code draining}, marked {@code drainReason: runnerShutdown} so that the pool
@@ -94,8 +103,20 @@ public final class Runner {
     /** The most content the server takes inline in an artifact ({@code taskplan.artifact.maxInline}). */
     static final int MAX_INLINE_ARTIFACT = 256 * 1024;
 
+    /** The most content of an uploaded artifact ({@code taskplan.artifact.maxSize}). */
+    static final long MAX_ARTIFACT = 64L * 1024 * 1024;
+
     /** The field of a task naming its bound workspace. */
     static final String TASK_WORKSPACE_FIELD = "workspace";
+
+    /** The attempts to take each slot again that must fail before a runner without any slot is reported. */
+    static final int MAX_RETRIES = 5;
+
+    /** How often the files past the retention are deleted. */
+    private static final Duration RETENTION_PERIOD = Duration.ofHours(1);
+
+    /** The longest delay between two attempts to take a slot again, unless the heartbeat period is longer. */
+    private static final Duration MAX_RETRY_DELAY = Duration.ofMinutes(5);
 
     /** The pool {@code mode} in which runners claim their own work (PRD.md, Actors and execution modes, mode (c)). */
     static final String MODE_PULL = "pull";
@@ -110,9 +131,26 @@ public final class Runner {
      * @param host the machine name; a workspace registered by another host is never adopted
      * @param labels the labels set on top of the pool template's labels (they win over {@code pool}, {@code os}, {@code arch})
      * @param ttl the lease lifetime; heartbeats run every ttl/3
+     * @param retention how long run logs and kept diffs stay under the root; zero keeps them forever
      */
     public record Config(
-            String plan, String pool, int slots, Path root, String host, Map<String, String> labels, Duration ttl) {
+            String plan,
+            String pool,
+            int slots,
+            Path root,
+            String host,
+            Map<String, String> labels,
+            Duration ttl,
+            Duration retention) {
+
+        /** The retention when none is set. */
+        public static final Duration DEFAULT_RETENTION = Duration.ofDays(30);
+
+        /** As the canonical constructor, with the {@link #DEFAULT_RETENTION}. */
+        public Config(
+                String plan, String pool, int slots, Path root, String host, Map<String, String> labels, Duration ttl) {
+            this(plan, pool, slots, root, host, labels, ttl, DEFAULT_RETENTION);
+        }
 
         public Config {
             Objects.requireNonNull(plan, "plan");
@@ -120,6 +158,10 @@ public final class Runner {
             Objects.requireNonNull(root, "root");
             Objects.requireNonNull(host, "host");
             Objects.requireNonNull(ttl, "ttl");
+            Objects.requireNonNull(retention, "retention");
+            if (retention.isNegative()) {
+                throw new IllegalArgumentException("retention must not be negative, got " + retention);
+            }
             labels = labels == null ? Map.of() : Map.copyOf(labels);
             if (slots < 1 || slots > 64) {
                 throw new IllegalArgumentException("slots must be between 1 and 64, got " + slots);
@@ -159,6 +201,14 @@ public final class Runner {
     private final List<Thread> provisioning = new ArrayList<>(); // guarded by lifecycle
     /** The reconcile threads now in {@link TaskRuns}, which a shutdown does not interrupt. */
     private final Set<Thread> runningTasks = new HashSet<>(); // guarded by lifecycle
+
+    /** The failed attempts in a row to take a slot again, by workspace. */
+    private final Map<String, Integer> retries = new ConcurrentHashMap<>();
+
+    private final CountDownLatch noSlotLeft = new CountDownLatch(1);
+
+    /** The delay before the first attempt to take a slot again; shortened by tests. */
+    Duration retryDelay;
 
     private final List<String> workspaces = new ArrayList<>();
     private final Set<String> held = ConcurrentHashMap.newKeySet();
@@ -211,6 +261,7 @@ public final class Runner {
         this.config = Objects.requireNonNull(config, "config");
         this.log = Objects.requireNonNull(log, "log");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.retryDelay = config.heartbeatPeriod();
         this.taskRuns = serverUrl == null
                 ? null
                 : new TaskRuns(
@@ -222,7 +273,8 @@ public final class Runner {
                         serverUrl,
                         tokens,
                         this::recordRun,
-                        this::stopping);
+                        this::stopping,
+                        held::contains);
         for (int n = 1; n <= config.slots(); n++) {
             workspaces.add(workspaceId(config.host(), config.pool(), n));
         }
@@ -257,25 +309,7 @@ public final class Runner {
             started = true;
         }
         JsonNode template = poolTemplate();
-        for (String workspace : workspaces) {
-            try {
-                if (register(workspace, template) && acquireLease(workspace)) {
-                    held.add(workspace);
-                    log.info(
-                            "workspace.leased",
-                            "workspace",
-                            workspace,
-                            "ttl",
-                            config.ttl().toString());
-                } else {
-                    log.warn("workspace.skipped", "workspace", workspace);
-                }
-            } catch (ApiException e) {
-                log.error("workspace.failed", "workspace", workspace, "status", e.status(), "message", e.getMessage());
-            } catch (UncheckedIOException e) {
-                log.error("workspace.failed", "workspace", workspace, "message", e.getMessage());
-            }
-        }
+        workspaces.forEach(workspace -> take(workspace, template));
         if (held.isEmpty()) {
             throw new IllegalStateException(
                     "no workspace of pool " + config.pool() + " could be registered and leased");
@@ -287,44 +321,116 @@ public final class Runner {
             heartbeats.scheduleAtFixedRate(
                     this::heartbeatSafely, period.toMillis(), period.toMillis(), TimeUnit.MILLISECONDS);
         }
-        for (String workspace : workspaces) {
-            if (!held.contains(workspace)) {
-                continue;
-            }
-            SharedInformer<Resource> informer = new SharedInformer<>(
-                    api,
-                    new ListOptions(config.plan(), TASK, true, null, TASK_WORKSPACE_FIELD + "=" + workspace, 0, null),
-                    Function.identity(),
-                    SharedInformer.Settings.defaults());
-            informer.addHandler(new SharedInformer.EventHandler<>() {
-                @Override
-                public void onAdd(Resource task) {
-                    log.info("task.bound", "task", task.id(), "workspace", workspace);
-                }
-
-                @Override
-                public void onDelete(Resource task) {
-                    log.info("task.unbound", "task", task.id(), "workspace", workspace);
-                }
-            });
-            informer.start();
-            synchronized (lifecycle) {
-                informers.put(workspace, informer);
-            }
-        }
+        workspaces.stream().filter(held::contains).forEach(this::startInformer);
         log.info("runner.started", "plan", config.plan(), "pool", config.pool(), "workspaces", held.size());
         synchronized (lifecycle) {
+            if (stopped) {
+                return;
+            }
+            if (!config.retention().isZero()) {
+                // Ends with the provisioning threads, which a shutdown interrupts.
+                provisioning.add(Thread.ofVirtual().name("runner-retention").start(this::retentionLoop));
+            }
             for (String workspace : workspaces) {
-                if (held.contains(workspace) && !stopped) {
-                    provisioning.add(Thread.ofVirtual().name("runner-provision").start(() -> reconcileLoop(workspace)));
-                }
+                provisioning.add(Thread.ofVirtual().name("runner-provision").start(() -> reconcileLoop(workspace)));
             }
         }
     }
 
+    private void retentionLoop() {
+        try {
+            while (true) {
+                Retention.prune(config.root(), config.retention(), clock.instant(), log);
+                Thread.sleep(RETENTION_PERIOD);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Blocks until the runner serves no slot and every one was refused {@link #MAX_RETRIES} times in a row. The attempts
+     * go on: the caller is expected to stop the runner.
+     */
+    public void awaitNoSlotLeft() throws InterruptedException {
+        noSlotLeft.await();
+    }
+
+    /**
+     * Registers a slot and takes its lease; a failure is logged.
+     *
+     * @return whether the slot is now held
+     */
+    private boolean take(String workspace, JsonNode template) {
+        try {
+            if (register(workspace, template) && acquireLease(workspace)) {
+                // Whatever ran on it while it was not held is over: the next pass looks for it again.
+                recovered.remove(workspace);
+                held.add(workspace);
+                log.info(
+                        "workspace.leased",
+                        "workspace",
+                        workspace,
+                        "ttl",
+                        config.ttl().toString());
+                return true;
+            }
+            log.warn("workspace.skipped", "workspace", workspace);
+        } catch (ApiException e) {
+            log.error("workspace.failed", "workspace", workspace, "status", e.status(), "message", e.getMessage());
+        } catch (UncheckedIOException e) {
+            log.error("workspace.failed", "workspace", workspace, "message", e.getMessage());
+        }
+        return false;
+    }
+
+    /** Logs the tasks bound to a held workspace, until {@link #closeInformer}. */
+    private void startInformer(String workspace) {
+        synchronized (lifecycle) {
+            if (stopped || informers.containsKey(workspace)) {
+                return;
+            }
+        }
+        SharedInformer<Resource> informer = new SharedInformer<>(
+                api,
+                ListOptions.subtreeOf(config.plan(), TASK, null, TASK_WORKSPACE_FIELD + "=" + workspace),
+                Function.identity(),
+                SharedInformer.Settings.defaults());
+        informer.addHandler(new SharedInformer.EventHandler<>() {
+            @Override
+            public void onAdd(Resource task) {
+                log.info("task.bound", "task", task.id(), "workspace", workspace);
+            }
+
+            @Override
+            public void onDelete(Resource task) {
+                log.info("task.unbound", "task", task.id(), "workspace", workspace);
+            }
+        });
+        informer.start();
+        synchronized (lifecycle) {
+            informers.put(workspace, informer);
+        }
+    }
+
+    private void closeInformer(String workspace) {
+        SharedInformer<Resource> informer;
+        synchronized (lifecycle) {
+            informer = informers.remove(workspace);
+        }
+        if (informer != null) {
+            informer.close();
+        }
+    }
+
+    /** Serves one slot until the runner stops: provisions it and runs its tasks while held, else takes it again. */
     private void reconcileLoop(String workspace) {
         try {
-            while (!stopping() && held.contains(workspace)) {
+            while (!stopping()) {
+                if (!held.contains(workspace)) {
+                    takeAgain(workspace);
+                    continue;
+                }
                 try {
                     reconcile(workspace);
                     if (taskRuns != null && held.contains(workspace)) {
@@ -344,6 +450,39 @@ public final class Runner {
             }
         } catch (InterruptedException e) {
             // shutdown
+        }
+    }
+
+    /**
+     * One attempt to take a slot that is not held, after a delay that doubles with each failure. The first delay also
+     * leaves the pool operator the time to create the replacement of a workspace it deleted, which is then adopted.
+     */
+    private void takeAgain(String workspace) throws InterruptedException {
+        closeInformer(workspace);
+        int failures = retries.getOrDefault(workspace, 0);
+        Duration delay = retryDelay.multipliedBy(1L << Math.min(failures, 16));
+        Duration max = retryDelay.compareTo(MAX_RETRY_DELAY) > 0 ? retryDelay : MAX_RETRY_DELAY;
+        Thread.sleep(delay.compareTo(max) < 0 ? delay : max);
+        if (stopping()) {
+            return;
+        }
+        boolean taken = false;
+        try {
+            taken = take(workspace, poolTemplate());
+        } catch (RuntimeException e) {
+            log.error("workspace.failed", "workspace", workspace, "message", String.valueOf(e.getMessage()));
+        }
+        if (taken) {
+            retries.remove(workspace);
+            startInformer(workspace);
+            return;
+        }
+        retries.merge(workspace, 1, Integer::sum);
+        if (noSlotLeft.getCount() > 0
+                && held.isEmpty()
+                && workspaces.stream().allMatch(id -> retries.getOrDefault(id, 0) >= MAX_RETRIES)) {
+            log.error("runner.noSlot", "pool", config.pool(), "attempts", MAX_RETRIES);
+            noSlotLeft.countDown();
         }
     }
 
@@ -382,8 +521,8 @@ public final class Runner {
 
     /**
      * Tells which read-write run uses a workspace, to be called before its usage is released: the work found when cleaning
-     * is filed under it. Without this (after a restart) it is looked up among the taskruns visible from the runner's plan,
-     * which do not include those of sub-plans.
+     * is filed under it. Without this (after a restart) it is looked up among the taskruns of the runner's plan and its
+     * sub-plans.
      */
     void recordRun(String workspace, RunRef run) {
         lastRuns.put(workspace, run);
@@ -404,6 +543,10 @@ public final class Runner {
         synchronized (slotLocks.computeIfAbsent(workspace, id -> new Object())) {
             Resource current = find(WORKSPACE, workspace);
             if (current == null) {
+                // Removed without waiting for our finalizer.
+                if (held.contains(workspace)) {
+                    finalizeWorkspace(workspace, null);
+                }
                 return;
             }
             if (!recovered.contains(workspace)) {
@@ -420,7 +563,7 @@ public final class Runner {
                 }
             }
             if (current.deletionTime() != null) {
-                finalizeWorkspace(current);
+                finalizeWorkspace(workspace, current);
                 return;
             }
             reconcileSlot(CleanupFinalizer.add(api, current));
@@ -483,7 +626,7 @@ public final class Runner {
      */
     private void requeue(String workspace, Set<String> ids) {
         // Listed, not read by id: a task may be in a sub-plan of the runner's plan.
-        ListOptions options = new ListOptions(config.plan(), TASK, true, null, "status=started", 0, null);
+        ListOptions options = ListOptions.subtreeOf(config.plan(), TASK, null, "status=started");
         List<Resource> started = new ArrayList<>();
         String token = null;
         do {
@@ -591,14 +734,18 @@ public final class Runner {
      * The cleanup of a deleted workspace: the work found in the slot is kept and the slot removed, then the finalizers of
      * its taskruns and its own are removed and the slot is no longer served. When the work cannot be kept, the slot and the
      * finalizers stay, and the next pass tries again. Needs neither the lease nor the pool, which may both be gone.
+     *
+     * @param current the workspace being deleted, or null when it is gone already (the pool is then needed)
      */
-    private void finalizeWorkspace(Resource current) throws InterruptedException {
-        String workspace = current.id();
+    private void finalizeWorkspace(String workspace, Resource current) throws InterruptedException {
         int slot = workspaces.indexOf(workspace) + 1;
         Provisioner.Spec spec;
         try {
             spec = spec(readPool().path("template"));
         } catch (IllegalStateException e) {
+            if (current == null) {
+                throw e;
+            }
             spec = spec(Json.mapper().valueToTree(current.additionalProperties()));
         }
         try {
@@ -613,20 +760,16 @@ public final class Runner {
                 CleanupFinalizer.remove(api, run.plan(), TASKRUN, run.id());
             }
         }
-        CleanupFinalizer.remove(api, config.plan(), WORKSPACE, workspace);
+        if (current != null) {
+            CleanupFinalizer.remove(api, config.plan(), WORKSPACE, workspace);
+        }
         forget(workspace);
         log.info("workspace.finalized", "workspace", workspace);
     }
 
-    /** Stops serving a deleted workspace and drops its lease, when it is still there. */
+    /** Stops serving a deleted workspace (its slot is then taken again) and drops its lease, when it is still there. */
     private void forget(String workspace) {
-        SharedInformer<Resource> informer;
-        synchronized (lifecycle) {
-            informer = informers.remove(workspace);
-        }
-        if (informer != null) {
-            informer.close();
-        }
+        closeInformer(workspace);
         synchronized (leases) {
             held.remove(workspace);
             try {
@@ -710,7 +853,7 @@ public final class Runner {
 
     private void storeDiff(String workspace, RunRef run, Path diff) {
         try {
-            if (run == null || Files.size(diff) > MAX_INLINE_ARTIFACT) {
+            if (run == null || Files.size(diff) > MAX_ARTIFACT) {
                 log.warn("work.kept.locally", "workspace", workspace, "file", diff.toString());
                 return;
             }
@@ -722,16 +865,20 @@ public final class Runner {
             }
             body.put("kind", "diff");
             body.put("contentType", "text/x-diff");
-            try {
-                body.put(
-                        "content",
-                        StandardCharsets.UTF_8
-                                .newDecoder()
-                                .decode(ByteBuffer.wrap(content))
-                                .toString());
-            } catch (CharacterCodingException notText) {
-                body.put("content", Base64.getEncoder().encodeToString(content));
-                body.put("contentEncoding", "base64");
+            if (content.length > MAX_INLINE_ARTIFACT) {
+                body.put("contentRef", api.upload(run.plan(), content));
+            } else {
+                try {
+                    body.put(
+                            "content",
+                            StandardCharsets.UTF_8
+                                    .newDecoder()
+                                    .decode(ByteBuffer.wrap(content))
+                                    .toString());
+                } catch (CharacterCodingException notText) {
+                    body.put("content", Base64.getEncoder().encodeToString(content));
+                    body.put("contentEncoding", "base64");
+                }
             }
             body.putArray("ownerReferences").addObject().put("type", TASKRUN).put("id", run.id());
             String artifact = api.create(run.plan(), ARTIFACT, body).id();
@@ -739,7 +886,7 @@ public final class Runner {
             log.info("work.stored", "workspace", workspace, "artifact", artifact);
             addOutputRef(run, "artifact", artifact);
             setOutputRef(run, artifact);
-        } catch (IOException | ApiException e) {
+        } catch (IOException | ApiException | UnsupportedOperationException e) {
             log.warn("work.kept.locally", "workspace", workspace, "file", diff.toString(), "message", e.getMessage());
         }
     }
@@ -778,9 +925,9 @@ public final class Runner {
         }
     }
 
-    /** The taskruns of the workspace visible from the runner's plan. */
+    /** The taskruns of the workspace, in the runner's plan and its sub-plans. */
     private List<Resource> taskruns(String workspace) {
-        ListOptions options = new ListOptions(config.plan(), TASKRUN, true, null, "workspace=" + workspace, 0, null);
+        ListOptions options = ListOptions.subtreeOf(config.plan(), TASKRUN, null, "workspace=" + workspace);
         List<Resource> runs = new ArrayList<>();
         String token = null;
         do {
@@ -791,7 +938,7 @@ public final class Runner {
         return runs;
     }
 
-    /** The latest read-write run of the workspace visible from the runner's plan, or null. */
+    /** The latest read-write run of the workspace, in the runner's plan and its sub-plans, or null. */
     private RunRef findLastRun(String workspace) {
         Comparator<Resource> byAge =
                 Comparator.comparing(Resource::createdTime, Comparator.nullsFirst(Comparator.naturalOrder()));
@@ -907,7 +1054,8 @@ public final class Runner {
 
     /**
      * One heartbeat: renews the lease of every held workspace and mirrors {@code lastHeartbeatTime} on the workspace. A
-     * workspace whose lease another principal now holds is dropped from the held set.
+     * workspace whose lease another principal now holds is dropped from the held set: its run is canceled, and its slot is
+     * taken again once the lease is free.
      */
     public void heartbeat() {
         for (String workspace : List.copyOf(held)) {
@@ -1151,8 +1299,7 @@ public final class Runner {
      * back, and left bound they make the health operator mark the workspace broken. A failure is logged.
      */
     private void unbindQueued(String workspace) {
-        ListOptions options =
-                new ListOptions(config.plan(), TASK, true, null, TASK_WORKSPACE_FIELD + "=" + workspace, 0, null);
+        ListOptions options = ListOptions.subtreeOf(config.plan(), TASK, null, TASK_WORKSPACE_FIELD + "=" + workspace);
         try {
             String token = null;
             do {

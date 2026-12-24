@@ -44,7 +44,7 @@ import tools.jackson.databind.node.ObjectNode;
 class ReadyLabelOperatorTopLevelPlanTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    /** Runs as the break-glass admin: role-binding subjects cannot be {@code system} (see role-binding.json). */
+    /** Runs as the break-glass admin, so the test needs no binding. */
     private static final Principal OPERATOR = Principal.user(Authorizer.BREAK_GLASS_ADMIN);
 
     @DynamicPropertySource

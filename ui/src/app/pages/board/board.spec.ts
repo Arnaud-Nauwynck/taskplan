@@ -88,6 +88,11 @@ describe('Board', () => {
     expect(board.pendingClose()).toBeNull();
   });
 
+  it('patches an inherited task through the plan that owns it', () => {
+    dropOn('started', task('t-inherited', { plan: 'parent', status: 'unstarted' }));
+    expect(patchTask).toHaveBeenCalledWith('parent', 't-inherited', { status: 'started' });
+  });
+
   it('does nothing when a card is dropped on its own column', () => {
     dropOn('backlog', tasks()[0]);
     expect(patchTask).not.toHaveBeenCalled();
