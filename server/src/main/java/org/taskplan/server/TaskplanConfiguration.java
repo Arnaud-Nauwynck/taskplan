@@ -488,10 +488,10 @@ class TaskplanConfiguration {
         return new LeaseHolderCheckHook(authorizer);
     }
 
-    /** Refuses a task claim unless the task is ready in the ready operator's DAG index (decision taskplan-hde.13). */
+    /** Refuses a task claim unless the stored task is ready (decision taskplan-hde.13). */
     @Bean
-    AdmissionHook leaseReadyCheckHook(DagIndex index, ResourceStore store, Clock clock, Authorizer authorizer) {
-        return new LeaseReadyCheckHook(index, store, clock, authorizer);
+    AdmissionHook leaseReadyCheckHook(ResourceStore store, Clock clock, Authorizer authorizer) {
+        return new LeaseReadyCheckHook(store, clock, authorizer);
     }
 
     @Bean

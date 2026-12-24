@@ -413,7 +413,7 @@ Each is an `admission-hook` resource in the root plan. A later release upgrades 
 | `close-reason` | `completed` / `canceled` require `closeReason`; `closeReason: duplicate` requires `duplicateOf` |
 | `task-output-required` | Moving a task to `completed` or `canceled` requires `outputSummary` and `outputFiles` |
 | `review-approval-check` | A task with label `review=required` cannot move to `completed` until `labels.review` is `approved`; only a `planner` or `admin` may set it to `approved`, or change or remove `labels.review` once set (see D8) |
-| `lease-task-ready-check` | On lease create for `resourceType: task`: the lease is created in the plan of the task (in a sub-plan of it: 409 `inherited_object` with `owningPlan`, and the client claims there), and the task must still be ready (re-checked against the DAG index), else 409 |
+| `lease-task-ready-check` | On lease create for `resourceType: task`: the lease is created in the plan of the task (in a sub-plan of it: 409 `inherited_object` with `owningPlan`, and the client claims there), and the task must still be ready (re-checked against the stored tasks, again at commit), else 409 |
 | `lease-holder-check` | Renew and release of a lease only by its holder (or an admin), else 409 |
 | `comment-task-label` (mutating) | Sets `labels.task` on a comment from its `task` field |
 | `comment-author-check` | Only the author may replace or merge-patch a comment's `body`, else 409 |
@@ -1180,8 +1180,8 @@ A lease is a lock with an expiry. It is the single claim primitive: a task claim
 
 **Lifecycle**
 
-- **Acquire (create)**: `POST /plans/{plan}/lease`. If a lease with the same id exists and is not expired, the server returns 409 (`code: already_exists`; read the lease to see its holder). An expired lease is absent, so the create replaces it. For `resourceType: task`, the built-in hook `lease-task-ready-check` re-checks readiness against the DAG index and rejects with 409 (`code: not_ready`) when the task is no longer ready (see `next --claim`).
-- **Renew**: the holder reads the lease, then merge-patches `ttl` with `If-Match: <version>`. The server recomputes `renewTime` and `expireTime`. Only `ttl` and `agent` are patchable. Renewal by another principal fails with 409 (`lease-holder-check`); renewing an expired lease returns 404, so the holder must acquire again.
+- **Acquire (create)**: `POST /plans/{plan}/lease`. If a lease with the same id exists and is not expired, the server returns 409 (`code: already_exists`; read the lease to see its holder). An expired lease is absent, so the create replaces it. For `resourceType: task`, the built-in hook `lease-task-ready-check` re-checks readiness against the stored tasks, again at commit, and rejects with 409 (`code: not_ready`) when the task is no longer ready (see `next --claim`).
+- **Renew**: the holder reads the lease, then merge-patches `ttl` with `If-Match: <version>`. The server recomputes `renewTime` and `expireTime`. Only `ttl` and `agent` are patchable: a change of `holder`, `resourceType` or `workspace` is refused with 422. Renewal by another principal fails with 409 (`lease-holder-check`); renewing an expired lease returns 404, so the holder must acquire again.
 - **Release (delete)**: `DELETE /plans/{plan}/lease/{id}` by the holder or an admin (`lease-holder-check`, 409 otherwise). Deleting an expired lease returns 404. Unclaim and close delete the lease after patching the task (Agent CLI).
 - **Expiry**: no operator. The core reaper deletes expired leases later; watchers receive a `DELETED` event at that point. Until then the lease is already absent for every read, list and create.
 - **Leader lock**: `operator.<name>` leases in the root plan are renewed by the server instance that runs the operator, every TTL/3 (PRD-technical.md, Operators and runner).

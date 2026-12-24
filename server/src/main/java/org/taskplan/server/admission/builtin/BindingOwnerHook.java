@@ -4,6 +4,7 @@ import java.util.Objects;
 import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionRequest;
 import org.taskplan.server.admission.AdmissionResponse;
+import org.taskplan.server.core.PlanPath;
 import org.taskplan.server.core.ResourceKey;
 import org.taskplan.server.core.ResourceStore;
 import org.taskplan.server.security.Authorizer;
@@ -19,7 +20,8 @@ import tools.jackson.databind.JsonNode;
  * <p>A runner may release a binding it holds: clearing {@code workspace} (the failure path, back to {@code unstarted}) is also
  * allowed to the principal that holds the {@code lease} of type {@code workspace} named after the bound workspace, that is the
  * runner of that workspace. Such a runner may clear only its own binding; it cannot bind a task or move it to another
- * workspace. The lease lookup uses the plan of the task.
+ * workspace. The lease is looked up in the plan of the
+ * workspace, which is the plan of the task or an ancestor of it.
  *
  * <p>The change is detected on create, replace and patch: a write that leaves {@code workspace} as it was is never refused.
  * A write with no current principal is an in-process call made by the server itself and is not checked, as for
@@ -89,7 +91,11 @@ public final class BindingOwnerHook implements AdmissionHook {
 
     /** Whether {@code principal} holds the lease of {@code workspace}, so it is that workspace's runner. */
     private boolean holdsWorkspaceLease(Principal principal, String plan, String workspace) {
-        return store.get(new ResourceKey(LEASE_TYPE, plan, workspace))
+        return PlanPath.ancestorsOrSelf(plan).stream()
+                .filter(candidate -> store.get(new ResourceKey(WORKSPACE_RESOURCE_TYPE, candidate, workspace))
+                        .isPresent())
+                .findFirst()
+                .flatMap(owner -> store.get(new ResourceKey(LEASE_TYPE, owner, workspace)))
                 .filter(lease ->
                         WORKSPACE_RESOURCE_TYPE.equals(textOf(lease.body().get("resourceType"))))
                 .map(lease -> principal.id().equals(textOf(lease.body().get("holder"))))

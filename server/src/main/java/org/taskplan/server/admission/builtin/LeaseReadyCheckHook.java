@@ -1,7 +1,6 @@
 package org.taskplan.server.admission.builtin;
 
 import java.time.Clock;
-import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import org.taskplan.server.admission.AdmissionHook;
@@ -25,9 +24,14 @@ import tools.jackson.databind.JsonNode;
 /**
  * Built-in hook {@code lease-ready-check} (PRD.md, Claim semantics; decision taskplan-hde.13): a claim of a task is refused
  * unless the task is ready at the time of the write. The lease of a task has the task's id, so the task is the one with the
- * lease's id. A task that is missing from the DAG index, or that the ready computation ({@link ReadyRules}) does not consider
- * ready, is refused with 409 {@code not_ready}. The client then takes the next candidate, which closes the window where the
- * ready label is eventually consistent and a blocker reopened a moment ago.
+ * lease's id. A task that the ready computation ({@link ReadyRules}) does not consider ready is refused with 409
+ * {@code not_ready}. The client then takes the next candidate, which closes the window where the ready label is eventually
+ * consistent and a blocker reopened a moment ago. A task that already has a live lease is refused with 409
+ * {@code already_exists}.
+ *
+ * <p>The task, its blockers (of its plan or an ancestor) and its lease are read from the store, never from an informer
+ * cache, and the hook runs again inside the store's write serialization ({@link AdmissionHook#atCommit()}), so the answer
+ * holds when the lease is written.
  *
  * <p>A lease that names a {@code workspace} must agree with the task's binding (PRD.md, Built-in type: lease): when
  * {@code task.workspace} is set it must be that workspace; when it is not set, the workspace may not belong to a
@@ -65,19 +69,16 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
     private static final String POOL_TYPE = "workspace-pool";
     private static final String POOL_LABEL = "pool";
 
-    private final DagIndex index;
     private final ResourceStore store;
     private final Clock clock;
     private final Authorizer authorizer;
 
     /**
-     * @param index the task graph and lease index, fed by the ready-label operator's informers
-     * @param store reads the task when the index does not hold it yet: a task created a moment ago is not indexed at once
-     * @param clock the server clock, used to tell expired leases and pending {@code notBefore} times apart
+     * @param store holds the task, its blockers, its lease and its workspace
+     * @param clock the server clock, used to tell pending {@code notBefore} times apart
      * @param authorizer decides whether the current principal may take the leader lease of an operator
      */
-    public LeaseReadyCheckHook(DagIndex index, ResourceStore store, Clock clock, Authorizer authorizer) {
-        this.index = Objects.requireNonNull(index, "index");
+    public LeaseReadyCheckHook(ResourceStore store, Clock clock, Authorizer authorizer) {
         this.store = Objects.requireNonNull(store, "store");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
@@ -91,6 +92,11 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
     @Override
     public Phase phase() {
         return Phase.VALIDATING;
+    }
+
+    @Override
+    public boolean atCommit() {
+        return true;
     }
 
     @Override
@@ -118,42 +124,33 @@ public final class LeaseReadyCheckHook implements AdmissionHook {
         if (!binding.allowed()) {
             return binding;
         }
-        Instant now = clock.instant();
-        // The index is the graph the ready computation reads. A task it does not hold yet (its informer lags the store)
-        // is
-        // read from the store instead, with its direct blockers and its lease, so the answer is the same as the index
-        // would give.
-        // The index is keyed by id alone, so a node of another plan does not count.
-        Optional<TaskNode> node =
-                index.task(taskId).filter(found -> found.resource().plan().equals(request.plan()));
-        DagIndex view = index;
-        if (node.isEmpty()) {
-            view = new DagIndex();
-            Optional<Resource> task = store.get(new ResourceKey(TASK_TYPE, request.plan(), taskId));
-            if (task.isEmpty()) {
-                return visible(TASK_TYPE, request.plan(), taskId)
-                        .map(inherited -> AdmissionResponse.denyInherited(
-                                inherited.plan(),
-                                "cannot claim task '" + taskId + "' in plan '" + request.plan()
-                                        + "': it is owned by plan '" + inherited.plan() + "'; claim it there"))
-                        .orElseGet(() -> notReady(taskId, "there is no such task in plan '" + request.plan() + "'"));
-            }
-            view.putTask(task.get());
-            for (JsonNode blocker : task.get().body().path("blockedBy")) {
-                if (blocker.isString()) {
-                    visible(TASK_TYPE, request.plan(), blocker.stringValue()).ifPresent(view::putTask);
-                }
-            }
-            store.get(new ResourceKey(LEASE_TYPE, request.plan(), taskId)).ifPresent(view::putLease);
-            node = view.task(taskId);
+        Optional<Resource> task = store.get(new ResourceKey(TASK_TYPE, request.plan(), taskId));
+        if (task.isEmpty()) {
+            return visible(TASK_TYPE, request.plan(), taskId)
+                    .map(inherited -> AdmissionResponse.denyInherited(
+                            inherited.plan(),
+                            "cannot claim task '" + taskId + "' in plan '" + request.plan() + "': it is owned by plan '"
+                                    + inherited.plan() + "'; claim it there"))
+                    .orElseGet(() -> notReady(taskId, "there is no such task in plan '" + request.plan() + "'"));
         }
-        ReadyRules.Decision decision = ReadyRules.evaluate(node.get(), view, now);
-        if (!decision.ready()) {
+        if (store.get(new ResourceKey(LEASE_TYPE, request.plan(), taskId)).isPresent()) {
+            return AdmissionResponse.deny(
+                    ErrorCode.ALREADY_EXISTS, 409, "cannot claim task '" + taskId + "': it has a live lease");
+        }
+        // the ready computation reads a graph: here, the task and its direct blockers as stored
+        DagIndex graph = new DagIndex();
+        graph.putTask(task.get());
+        for (JsonNode blocker : task.get().body().path("blockedBy")) {
+            if (blocker.isString()) {
+                visible(TASK_TYPE, request.plan(), blocker.stringValue()).ifPresent(graph::putTask);
+            }
+        }
+        TaskNode node = graph.task(taskId).orElseThrow();
+        if (!ReadyRules.evaluate(node, graph, clock.instant()).ready()) {
             return notReady(
                     taskId,
-                    "task '" + taskId + "' is not ready: its status is '"
-                            + node.get().status()
-                            + "', or it has a live claim, an unsatisfied blocker, or a notBefore in the future");
+                    "task '" + taskId + "' is not ready: its status is '" + node.status()
+                            + "', or it has an unsatisfied blocker or a notBefore in the future");
         }
         return AdmissionResponse.allow();
     }

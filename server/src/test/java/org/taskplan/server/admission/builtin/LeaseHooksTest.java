@@ -123,7 +123,7 @@ class LeaseHooksTest {
         ObjectNode renewed = stamped(
                 AdmissionRequest.Verb.PATCH,
                 "user:alice",
-                json("{\"resourceType\":\"task\",\"holder\":\"user:bob\",\"acquiredTime\":\"2000-01-01T00:00:00Z\","
+                json("{\"resourceType\":\"task\",\"holder\":\"user:alice\",\"acquiredTime\":\"2000-01-01T00:00:00Z\","
                         + "\"ttl\":\"PT30M\",\"renewTime\":\"2000-01-01T00:00:00Z\"}"),
                 json(HELD_BY_ALICE));
         assertThat(renewed.get("holder").stringValue()).isEqualTo("user:alice");
@@ -131,6 +131,35 @@ class LeaseHooksTest {
         assertThat(renewed.get("renewTime").stringValue()).isEqualTo(NOW.toString());
         assertThat(renewed.get("expireTime").stringValue())
                 .isEqualTo(NOW.plus(DEFAULT_TTL).toString());
+    }
+
+    @Test
+    void changingOrRemovingTheHolderIsRejectedWith422() {
+        String other = "{\"resourceType\":\"task\",\"holder\":\"user:bob\"}";
+        String none = "{\"resourceType\":\"task\"}";
+        for (AdmissionResponse response : List.of(
+                stamp.review(request(AdmissionRequest.Verb.PATCH, "user:alice", json(other), json(HELD_BY_ALICE))),
+                stamp.review(request(AdmissionRequest.Verb.REPLACE, "user:alice", json(other), json(HELD_BY_ALICE))),
+                stamp.review(request(AdmissionRequest.Verb.PATCH, "user:alice", json(none), json(HELD_BY_ALICE))))) {
+            assertThat(response.allowed()).isFalse();
+            assertThat(response.code()).isEqualTo(422);
+        }
+        ObjectNode replaced = stamped(AdmissionRequest.Verb.REPLACE, "user:alice", json(none), json(HELD_BY_ALICE));
+        assertThat(replaced.get("holder").stringValue()).isEqualTo("user:alice");
+    }
+
+    @Test
+    void workspaceIsImmutableEvenForAnAdmin() {
+        String bound = HELD_BY_ALICE.replace("}", ",\"workspace\":\"ws1\"}");
+        String moved = HELD_BY_ALICE.replace("}", ",\"workspace\":\"ws2\"}");
+        for (String[] change : new String[][] {{moved, bound}, {bound, HELD_BY_ALICE}, {HELD_BY_ALICE, bound}}) {
+            for (Principal principal : List.of(ALICE, ADMIN)) {
+                AdmissionResponse response = holderReview(
+                        principal,
+                        request(AdmissionRequest.Verb.PATCH, principal.id(), json(change[0]), json(change[1])));
+                assertThat(response.code()).isEqualTo(422);
+            }
+        }
     }
 
     @Test

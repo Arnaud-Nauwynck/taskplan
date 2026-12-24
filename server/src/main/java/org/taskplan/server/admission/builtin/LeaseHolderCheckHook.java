@@ -1,5 +1,6 @@
 package org.taskplan.server.admission.builtin;
 
+import java.util.List;
 import java.util.Objects;
 import org.taskplan.server.admission.AdmissionHook;
 import org.taskplan.server.admission.AdmissionRequest;
@@ -13,7 +14,8 @@ import tools.jackson.databind.JsonNode;
 /**
  * Built-in hook {@code lease-holder-check} (PRD.md, Built-in type: lease): only the holder of a lease may renew it (patch or
  * replace) or release it (delete); an admin may do both too. Creating a lease is not checked here: the uniqueness of its id
- * is the lock, and an expired lease is absent. {@code resourceType} is immutable. A non-holder is refused with 409.
+ * is the lock, and an expired lease is absent. A non-holder is refused with 409. {@code resourceType} and {@code workspace}
+ * are immutable for every writer, else 422 ({@code holder} is guarded by {@link LeaseStampHook}).
  *
  * <p>The principal is the one of the current request. A write with no current principal is an in-process call made by the
  * server itself (an operator's leader lock) and is not checked, as for {@link CommentAuthorCheckHook}. Validating: it never
@@ -26,6 +28,9 @@ public final class LeaseHolderCheckHook implements AdmissionHook {
 
     /** Type this hook guards. */
     static final String LEASE_TYPE = "lease";
+
+    /** What a lease locks and where its holder runs: set at create, never changed. */
+    private static final List<String> IMMUTABLE_FIELDS = List.of("resourceType", "workspace");
 
     private final Authorizer authorizer;
 
@@ -50,6 +55,14 @@ public final class LeaseHolderCheckHook implements AdmissionHook {
             // a create takes a free id: nothing is held to guard
             return AdmissionResponse.allow();
         }
+        if (request.object() != null) {
+            for (String field : IMMUTABLE_FIELDS) {
+                if (!Objects.equals(
+                        request.object().get(field), request.oldObject().get(field))) {
+                    return AdmissionResponse.deny(422, "field '" + field + "' of a lease is immutable");
+                }
+            }
+        }
         Principal principal = Principals.current().orElse(null);
         // The system principal is the server acting for itself (the garbage collector's cascade), not a user.
         if (principal == null || principal.kind() == Principal.PrincipalKind.SYSTEM) {
@@ -66,10 +79,6 @@ public final class LeaseHolderCheckHook implements AdmissionHook {
         }
         if (request.object() == null) {
             return AdmissionResponse.allow();
-        }
-        if (!Objects.equals(
-                request.object().get("resourceType"), request.oldObject().get("resourceType"))) {
-            return AdmissionResponse.deny(422, "field 'resourceType' of a lease is immutable");
         }
         if (!holder && !admin) {
             return AdmissionResponse.deny(

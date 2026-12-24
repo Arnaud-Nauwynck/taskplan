@@ -63,7 +63,35 @@ class BindingOwnerHookTest {
         body.put("resourceType", "workspace");
         body.put("holder", holder.id());
         store.create(new Resource(
+                "workspace",
+                TypeCatalog.ROOT_PLAN,
+                workspace,
+                0,
+                NOW,
+                NOW,
+                "test",
+                "test",
+                Map.of(),
+                null,
+                JSON.createObjectNode()));
+        store.create(new Resource(
                 "lease", TypeCatalog.ROOT_PLAN, workspace, 0, NOW, NOW, "test", "test", Map.of(), null, body));
+    }
+
+    @Test
+    void runnerMayClearTheBindingOfASubPlanTask() {
+        AdmissionRequest unbind = new AdmissionRequest(
+                "uid",
+                AdmissionRequest.Verb.PATCH,
+                "task",
+                "proj.sub",
+                "t1",
+                "test",
+                task("{\"title\":\"t\"}"),
+                task("{\"title\":\"t\",\"workspace\":\"ws1\"}"),
+                false);
+        assertThat(reviewAs(RUNNER, unbind).allowed()).isTrue();
+        assertThat(reviewAs(OTHER_RUNNER, unbind).allowed()).isFalse();
     }
 
     private static ObjectNode task(String json) {

@@ -69,6 +69,12 @@ public final class TaskHolderCheckHook implements AdmissionHook {
         return Phase.VALIDATING;
     }
 
+    /** A claim can be taken or lost while the write is on its way. */
+    @Override
+    public boolean atCommit() {
+        return true;
+    }
+
     @Override
     public AdmissionResponse review(AdmissionRequest request) {
         if (!TASK_TYPE.equals(request.type()) || request.object() == null || request.oldObject() == null) {

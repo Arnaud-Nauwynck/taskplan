@@ -83,26 +83,25 @@ public final class Authorizer {
      * The current table, recompiled first when a role or binding changed since it was compiled. A caller never sees a table
      * older than the last change it was notified of: the generation is read before the compile, so the compile sees at least
      * that change (the store applies a write before it publishes the event), and a later event makes the table stale again.
-     * Concurrent callers wait for one compile instead of reading a table that is being rebuilt.
+     * Concurrent callers may each compile. No lock is held while the store is read: commit-time hooks ask for the table
+     * while they hold the store's write lock.
      */
     public PermissionTable table() {
         Compiled current = compiled;
         if (current.generation() == generation.get()) {
             return current.table();
         }
+        long wanted = generation.get();
+        Compiled fresh = new Compiled(
+                wanted,
+                PermissionTable.compile(
+                        listRootPlan(PermissionTable.ROLE_TYPE), listRootPlan(PermissionTable.ROLE_BINDING_TYPE)));
         synchronized (this) {
-            long wanted = generation.get();
-            current = compiled;
-            if (current.generation() != wanted) {
-                current = new Compiled(
-                        wanted,
-                        PermissionTable.compile(
-                                listRootPlan(PermissionTable.ROLE_TYPE),
-                                listRootPlan(PermissionTable.ROLE_BINDING_TYPE)));
-                compiled = current;
+            if (compiled.generation() < wanted) {
+                compiled = fresh;
             }
-            return current.table();
         }
+        return fresh.table();
     }
 
     /** A compiled table and the generation it was built for. */

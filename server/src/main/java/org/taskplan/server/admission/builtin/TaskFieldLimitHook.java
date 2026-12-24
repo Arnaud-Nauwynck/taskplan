@@ -61,6 +61,12 @@ public final class TaskFieldLimitHook implements AdmissionHook {
         return Phase.VALIDATING;
     }
 
+    /** An agent's claim can be taken or lost while the write is on its way. */
+    @Override
+    public boolean atCommit() {
+        return true;
+    }
+
     @Override
     public AdmissionResponse review(AdmissionRequest request) {
         ObjectNode object = request.object();
